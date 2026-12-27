@@ -1,0 +1,115 @@
+"""Exercise the dashboard against an isolated server. Requires Playwright and Chromium."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+import httpx
+from playwright.sync_api import sync_playwright
+
+
+def check(base, team):
+    def post(op, actor, **data):
+        response = httpx.post(
+            base + "/api/" + op,
+            json=data,
+            headers={"Authorization": "Bearer " + team[actor]},
+            trust_env=False,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    post("ingest/nexus-next-web", "owner", summary="abcdef1234 · PASS · 3/3")
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=shutil.which("chromium"))
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        errors = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(base)
+        page.fill("#auth input", team["owner"])
+        page.click("#auth button")
+        page.wait_for_selector(".score")
+        assert page.inner_text(".score") == "3"
+        page.click("#theme")
+        page.reload()
+        page.wait_for_selector("html.dark #add")
+        for title in ["one", "two"]:
+            page.click("#add")
+            page.fill("textarea", title)
+            page.select_option("select[name=grade]", "S")
+            page.click("#newtask button")
+            page.wait_for_selector("dialog", state="hidden")
+        page.locator("nav button").nth(1).click()
+        rows = page.locator("[draggable=true]")
+        rows.nth(1).drag_to(rows.first)
+        page.locator("[draggable=true]").first.get_by_text("two", exact=True).wait_for()
+        page.fill("#search", "one")
+        assert rows.count() == 1
+        page.fill("#search", "")
+        job = post("claim", "worker", projects=["nexus-next"])
+        assert job["task"]["title"] == "two"
+        post(
+            "result",
+            "worker",
+            run=job["run"],
+            lease=job["lease"],
+            session="check",
+            model="fixture",
+            verdict="PASS",
+            report="<b>report</b>",
+        )
+        page.reload()
+        page.locator("nav button").nth(5).click()
+        page.locator("#body .row button").first.click()
+        assert page.inner_text("dialog pre") == "<b>report</b>"
+        page.keyboard.press("Escape")
+        for width in [1366, 390]:
+            page.set_viewport_size({"width": width, "height": 844})
+            for i in range(7):
+                page.locator("nav button").nth(i).click()
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth <= innerWidth"
+                )
+        assert not errors, errors
+        browser.close()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as data, socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        base = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "app:app",
+                "--fd",
+                str(sock.fileno()),
+                "--log-level",
+                "warning",
+            ],
+            env=dict(os.environ, DATA=data),
+            pass_fds=(sock.fileno(),),
+        )
+        try:
+            for _ in range(100):
+                try:
+                    if httpx.get(base, trust_env=False, timeout=0.5).is_success:
+                        break
+                except httpx.TransportError:
+                    time.sleep(0.1)
+            else:
+                raise RuntimeError("Isolated UI server unavailable")
+            check(base, json.loads((Path(data) / "team.json").read_text()))
+            print("Dashboard checks passed")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
