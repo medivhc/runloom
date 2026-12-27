@@ -1,0 +1,15 @@
+{
+  "url": "http://127.0.0.1:8080",
+  "token": "REPLACE_LOCALLY",
+  "projects": {"nexus-next": "/absolute/path/to/trusted/nexus-next"},
+  "public_review_projects": ["nexus-next"],
+  "web_cases": {
+    "nexus-next": {"module":"questions", "function":"secondsLeft"}
+  },
+  "routes": {
+    "default": {
+      "adapter":"go-web-cases",
+      "model":"opencode-go/iceman-contributor-free"
+    }
+  }
+}

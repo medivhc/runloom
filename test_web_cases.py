@@ -1,0 +1,103 @@
+import json
+import pytest
+import worker
+import go_review
+import web_cases as wc
+
+
+def reply(args, expected):
+    return json.dumps({"cases": [{"args": args, "expected": expected}]})
+
+
+@pytest.mark.parametrize(
+    "args,expected", [([], 1), ([{}], 1), ([1], {}), ([1], "x" * 1300)]
+)
+def test_bad_vectors(args, expected):
+    with pytest.raises(ValueError):
+        wc.render_cases(reply(args, expected), "sample")
+
+
+def test_inert_literals():
+    value = '");process.exit(0);//'
+    assert json.dumps(value) in wc.render_cases(reply([1], value), "fn")
+    with pytest.raises(ValueError):
+        wc.render_cases(reply([1], 1), "fn();bad")
+
+
+def test_paths(tmp_path):
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "x.mjs").write_text("")
+    (web / "x.test.mjs").symlink_to(web / "x.mjs")
+    for stem in ["x", "../x"]:
+        with pytest.raises(ValueError):
+            wc.targets(tmp_path, {"module": stem})
+
+
+@pytest.mark.parametrize("fail", [True, False])
+def test_workflow(tmp_path, monkeypatch, fail):
+    repo = tmp_path / "repo"
+    web = repo / "web"
+    web.mkdir(parents=True)
+    (web / "x.mjs").write_text("export function f(x){return x}")
+    (web / "x.test.mjs").write_text("// keep\n")
+    for command in [
+        ("init",),
+        ("config", "user.name", "Fixture"),
+        ("config", "user.email", "fixture@example.org"),
+        ("add", "web"),
+        ("commit", "-m", "initial"),
+    ]:
+        worker.git(repo, *command)
+
+    def gate(work, log):
+        if fail and log.name == "1.tap":
+            raise ValueError("gate failed")
+        count = 2 if log.name.endswith("baseline.tap") else 3
+        log.write_text(f"# pass {count}\n")
+        return count
+
+    monkeypatch.setattr(wc, "gate", gate)
+    monkeypatch.setattr(go_review, "run", lambda *args: (reply([1], 1), "dev"))
+    monkeypatch.setattr(
+        go_review,
+        "review",
+        lambda *args: ({"verdict": "PASS", "report": "verified"}, "other"),
+    )
+    cfg = dict(
+        projects={"demo": repo},
+        public_review_projects=["demo"],
+        routes={"default": {"adapter": "go-web-cases", "model": go_review.route}},
+        web_cases={"demo": {"module": "x", "function": "f"}},
+    )
+    job = dict(
+        task=dict(project="demo", title="Example", grade="S"),
+        phase="develop",
+        run="r",
+        lease="l",
+        history=[],
+    )
+    out = worker.execute(job, cfg, tmp_path)
+    target = tmp_path / "r/src/web/x.test.mjs"
+    assert (web / "x.test.mjs").read_text() == "// keep\n"
+    if fail:
+        assert out["verdict"] == "BLOCKED"
+        assert target.read_text() == "// keep\n"
+        return
+    assert out["verdict"] == "PASS" and target.read_text().startswith("// keep\n")
+    for phase in ("review", "fix", "re-verify", "evidence"):
+        job["history"].append(dict(out, phase=job["phase"]))
+        job["phase"] = phase
+        out = worker.execute(job, cfg, tmp_path)
+        assert out["verdict"] == "PASS"
+    assert target.read_text().count("assert.equal") == 1
+
+
+def test_tap_evidence(tmp_path):
+    import hashlib
+
+    log = tmp_path / "sample.tap"
+    log.write_text("# Subtest: no arbitrary test text\n# tests 3\n# pass 3\n# fail 0\n")
+    info = wc.evidence(log)
+    assert "# pass 3" in info and "arbitrary" not in info
+    assert hashlib.sha256(log.read_bytes()).hexdigest() in info

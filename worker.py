@@ -91,7 +91,23 @@ def execute(job, cfg, base):
         )
         (folder / f"{n}.prompt").write_text(prompt)
         writable = p in ["develop", "fix"]
-        if route.get("adapter") == "go-review":
+        if route.get("adapter") == "go-web-cases":
+            from web_cases import stage
+
+            if t["project"] not in cfg.get("public_review_projects", []):
+                raise ValueError("项目未授权外部评审")
+            data, out["session"] = stage(
+                job,
+                work,
+                folder,
+                cfg["web_cases"][t["project"]],
+                out["model"],
+                os.environ.get("RUNLOOM_GO_KEY", ""),
+                prompt,
+                git,
+            )
+            (folder / f"{n}.raw").write_text(json.dumps(data, ensure_ascii=False))
+        elif route.get("adapter") == "go-review":
             from go_review import review
 
             if t["project"] not in cfg.get("public_review_projects", []):
@@ -139,8 +155,17 @@ def execute(job, cfg, base):
         ):
             raise ValueError("报告无效")
         if writable and git(work, "status", "--porcelain"):
-            git(work, "add", "-A")
-            git(work, "commit", "-m", f"{p} {job['run']}")
+            if route.get("adapter") == "go-web-cases":
+                from web_cases import targets
+
+                _, target = targets(work, cfg["web_cases"][t["project"]])
+                rel = str(target.relative_to(work))
+                if git(work, "diff", "HEAD", "--name-only").splitlines() != [rel]:
+                    raise ValueError("测试文件以外存在变更")
+                git(work, "commit", "-m", f"{p} {job['run']}", "--", rel)
+            else:
+                git(work, "add", "-A")
+                git(work, "commit", "-m", f"{p} {job['run']}")
         if (
             p == "develop"
             and data["verdict"] in ("PASS", "APPROVED")
