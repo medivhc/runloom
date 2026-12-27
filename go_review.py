@@ -2,6 +2,10 @@
 
 import json, os, subprocess, tempfile, urllib.request
 from pathlib import Path
+from contextvars import ContextVar
+import math
+
+usage = ContextVar("usage", default=None)
 
 cli = Path(__file__).resolve().parent / "node_modules/.bin/opencode2"
 model = "iceman-contributor-free"
@@ -59,6 +63,26 @@ def parse_events(result, key):
     ).strip()
     if not answer:
         raise ValueError("Missing final text")
+    usage.set(None)
+    parts = [e.get("part", {}) for e in events if e.get("type") == "step_finish"]
+    if parts:
+        tokens = [x.get("tokens") for x in parts]
+        if all(
+            isinstance(t, dict)
+            and all(
+                type(t.get(k)) is int and 0 <= t[k] < 10**10
+                for k in ("input", "output")
+            )
+            for t in tokens
+        ):
+            counts = {k: sum(t[k] for t in tokens) for k in ("input", "output")}
+            costs = [x.get("cost") for x in parts]
+            if all(
+                type(c) in (float, int) and 0 <= c < 10**6 and math.isfinite(c)
+                for c in costs
+            ):
+                counts["usd"] = sum(costs)
+            usage.set(counts)
     return answer, ids.pop()
 
 

@@ -1035,10 +1035,44 @@
         "Agent 中心",
       );
     }
+    function usagePanel() {
+      const models = new Map();
+      for (const h of state.runs.flatMap((r) => r.history)) {
+        if (!models.has(h.model))
+          models.set(h.model, {
+            total: 0,
+            fail: 0,
+            tokens: 0,
+            costs: 0,
+            input: 0,
+            output: 0,
+            usd: 0,
+          });
+        const m = models.get(h.model);
+        m.total++;
+        if (["BLOCKED", "FAIL", "PARTIAL"].includes(h.verdict)) m.fail++;
+        if (!h.usage) continue;
+        m.tokens++;
+        m.input += h.usage.input;
+        m.output += h.usage.output;
+        if (h.usage.usd != null) {
+          m.usd += h.usage.usd;
+          m.costs++;
+        }
+      }
+      return group(
+        "执行阶段用量 · 仅统计已上报数据",
+        [...models].map(
+          ([name, m]) =>
+            `<div class=row><div class=grow><b>${esc(name)}</b><p>${m.tokens ? "输入 " + m.input + " · 输出 " + m.output + " tokens（" + m.tokens + "/" + m.total + " 阶段）" : "Token 未上报"} · ${m.costs ? "$" + m.usd.toFixed(6) + "（" + m.costs + "/" + m.total + " 阶段）" : "费用未上报"}</p><small>失败、阻塞或部分完成 ${m.fail}/${m.total}</small></div></div>`,
+        ),
+      );
+    }
     function agents() {
       return (
         operatorCard() +
         fleetSummary() +
+        usagePanel() +
         state.agents
           .map((a, i) => {
             const r = state.runs.find((r) => r.id === a.run);
@@ -1057,6 +1091,16 @@
             return (
               "<section>" +
               title +
+              (a.metrics
+                ? `<div class=row><small>上次采样 · 磁盘可用 ${(a.metrics.disk_free_mb / 1024).toFixed(1)} / ${(a.metrics.disk_total_mb / 1024).toFixed(1)} GiB · 每核一分钟负载 ${a.metrics.load_pct}%</small>${a.metrics.disk_free_mb * 10 < a.metrics.disk_total_mb ? '<span class="tag warn">磁盘不足 10%</span>' : ""}</div>`
+                : "") +
+              (state.watches || [])
+                .filter((w) => w.run === a.run)
+                .map(
+                  (w) =>
+                    `<div class="notice warn">${esc(w.issue)} · ${fmt(w.since * 1000)} · 未自动重派</div>`,
+                )
+                .join("") +
               current +
               (routes
                 ? "<h3>上次上报的模型路由</h3>" + routes

@@ -1,6 +1,7 @@
 import sqlite3, json, os, secrets, time, uuid, subprocess, sys
 import evolution
 import ledger
+import monitoring
 from contextlib import asynccontextmanager
 from contextlib import contextmanager
 from pathlib import Path
@@ -103,6 +104,8 @@ with db() as q:
     q(
         "create table if not exists batches(id text primary key,actor text,items text,created real,confirmed text)"
     )
+    q("create table if not exists watches(run text primary key,issue text,since real)")
+    q("create table if not exists resources(worker text primary key,metrics text)")
     evolution.init(q)
     evolution.backfill(q)
 
@@ -153,6 +156,9 @@ def worker_names():
 
 
 def agent_view(q):
+    resources = {
+        r["worker"]: json.loads(r["metrics"]) for r in q("select * from resources")
+    }
     records = {r["name"]: r for r in q("select * from agents")}
     active = {
         r["worker"]: r["id"]
@@ -167,6 +173,7 @@ def agent_view(q):
             dict(
                 name=name,
                 age=age,
+                metrics=resources.get(name),
                 online=age is not None and age < HEARTBEAT_TTL,
                 paused=bool(record and record["paused"]),
                 run=active.get(name),
@@ -200,6 +207,19 @@ def heartbeat(q, actor, b):
         "心跳仅接受项目标识与阶段模型名",
         422,
     )
+    metrics = b.get("metrics")
+    if metrics is not None:
+        check(
+            isinstance(metrics, dict)
+            and set(metrics) == {"disk_free_mb", "disk_total_mb", "load_pct"}
+            and all(type(n) is int and 0 <= n < 10**12 for n in metrics.values())
+            and metrics["disk_total_mb"] >= metrics["disk_free_mb"],
+            "无效资源指标",
+            422,
+        )
+        q("insert or replace into resources values(?,?)", (actor, json.dumps(metrics)))
+    else:
+        q("delete from resources where worker=?", (actor,))
     old = q("select * from agents where name=?", (actor,)).fetchone()
     values = (json.dumps(sorted(set(projects))), json.dumps(routes, sort_keys=True))
     if not old or not old["seen"] or time.time() - old["seen"] >= HEARTBEAT_TTL:
@@ -344,6 +364,8 @@ def api(
             check(role in ("owner", "member", "viewer"), "无权限", 403)
             return live_run(q, op[5:])
         ts = tasks(q)
+        if role == "coordinator" and op == "agent/report":
+            monitoring.watch(q, HEARTBEAT_TTL, audit)
         if op == "goals" or op.startswith(("agent/", "evolution/", "goals/")):
             return evolution.handle(q, a, op, b, ts)
         if op in (
@@ -374,6 +396,7 @@ def api(
             agents = agent_view(q)
             return dict(
                 actor=a,
+                watches=rows(q, "select * from watches"),
                 evolution=evolution.overview(q),
                 agents=agents,
                 projects=project_view(q, ts, agents),
@@ -687,8 +710,23 @@ def api(
                 }
                 and any(x["id"] == learning["experiment"] for x in learning["rules"])
             )
+            usage = b.get("usage")
+            if usage is not None:
+                check(
+                    isinstance(usage, dict)
+                    and set(usage) <= {"input", "output", "usd"}
+                    and all(
+                        type(usage.get(k)) is int and 0 <= usage[k] < 10**12
+                        for k in ("input", "output")
+                    )
+                    and type(usage.get("usd", 0)) in (int, float)
+                    and 0 <= usage.get("usd", 0) < 10**8,
+                    "无效用量",
+                    422,
+                )
             h.append(
                 dict(
+                    usage=usage,
                     context_ack=ack,
                     phase=p,
                     started=r["started"],

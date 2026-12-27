@@ -426,3 +426,27 @@ def test_batch_once(board, monkeypatch):
     assert not board("queue")
     board("batch/confirm", "owner", 409, ticket=ticket, confirm=True)
     assert all(t["status"] == "dropped" for t in board("state")["tasks"])
+
+
+def test_watchdog_and_metrics(board, tmp_path):
+    import sqlite3
+    import monitoring
+
+    metrics = monitoring.snapshot()
+    info = dict(projects=["core"], routes={"default": "test"})
+    board("heartbeat", "worker", 422, metrics=dict(metrics, secret="x"), **info)
+    board("heartbeat", "worker", metrics=metrics, **info)
+    assert board("state")["agents"][0]["metrics"] == metrics
+    job = start(board)
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("update agents set seen=seen-60")
+    cycle(board)
+    cycle(board)
+    state = board("state")
+    assert state["watches"][0]["run"] == job["run"]
+    assert sum("心跳中断" in x["event"] for x in state["events"]) == 1
+    assert not board("claim", "worker", projects=["core"])
+    board("heartbeat", "worker", metrics=metrics, **info)
+    cycle(board)
+    assert not board("state")["watches"]
+    submit(board, job)

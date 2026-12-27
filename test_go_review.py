@@ -98,3 +98,21 @@ def test_go_environment(monkeypatch):
     assert g.credential() == "alternate"
     monkeypatch.setenv("RUNLOOM_GO_KEY", "preferred")
     assert g.credential() == "preferred"
+
+
+def test_usage_no_estimated_zeros():
+    def finish(tokens, cost=None):
+        return json.dumps(
+            dict(
+                type="step_finish", sessionID="s1", part=dict(tokens=tokens, cost=cost)
+            )
+        )
+
+    parse(
+        event(), finish(dict(input=4, output=1), 0), finish(dict(input=3, output=2), 0)
+    )
+    assert g.usage.get() == dict(input=7, output=3, usd=0)
+    parse(event(), finish(dict(input=2, output=1)))
+    assert "usd" not in g.usage.get()
+    parse(event())
+    assert g.usage.get() is None
