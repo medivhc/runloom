@@ -1,0 +1,76 @@
+"""Single worker per run directory. Save the exact submission before network I/O."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import time
+import urllib.error
+import uuid
+
+
+def atomic(path, data):
+    temp = path.with_name("." + uuid.uuid4().hex + ".tmp")
+    fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temp, path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def stage(folder, job, result, url):
+    packet = dict(
+        destination=url,
+        phase=job["phase"],
+        body={**result, "delivery": uuid.uuid4().hex},
+    )
+    path = folder / "pending.json"
+    if path.exists():
+        raise RuntimeError("Unresolved submission")
+    atomic(path, json.dumps(packet, ensure_ascii=False).encode())
+    return path
+
+
+def digest(body):
+    return hashlib.sha256(
+        json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def send(path, url, files, call):
+    packet = json.loads(path.read_bytes())
+    body = packet["body"]
+    if (
+        packet["destination"] != url
+        or body.get("run", path.parent.name) != path.parent.name
+        or packet["phase"] not in files
+    ):
+        raise ValueError("Pending result scope mismatch")
+    for delay in (1, 2, 4, 8, None):
+        try:
+            ack = call("result", body)
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code == 409:
+                path.rename(path.with_name("unconfirmed-" + body["delivery"] + ".json"))
+                print(
+                    "Lease or payload conflict; isolated result",
+                    path.parent.name,
+                    flush=True,
+                )
+                return
+            if exc.code < 500 or delay is None:
+                raise
+        except (OSError, json.JSONDecodeError):
+            if delay is None:
+                raise
+        time.sleep(delay)
+    if body["verdict"] != "BLOCKED" and ack != "historical":
+        atomic(path.parent / files[packet["phase"]], body["report"].encode())
+    path.unlink()

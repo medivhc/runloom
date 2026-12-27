@@ -2,6 +2,7 @@ import sqlite3, json, os, secrets, time, uuid, subprocess, sys
 import evolution
 import ledger
 import monitoring
+import delivery
 from web_policy import policy
 from contextlib import asynccontextmanager
 from contextlib import contextmanager
@@ -108,6 +109,9 @@ with db() as q:
     q("create table if not exists watches(run text primary key,issue text,since real)")
     q("create table if not exists resources(worker text primary key,metrics text)")
     q("create table if not exists web_scopes(task text primary key,policy text)")
+    q(
+        "create table if not exists receipts(worker text,id text,digest text,run text,n integer,primary key(worker,id))"
+    )
     evolution.init(q)
     evolution.backfill(q)
 
@@ -698,6 +702,23 @@ def api(
             decision(q, r["id"], "人工中止已确认，重新派发 " + r["phase"], r["phase"])
             audit(q, a, "撤销领取凭证", r["id"])
         elif op == "result":
+            ticket = b.get("delivery")
+            if ticket is not None:
+                check(
+                    isinstance(ticket, str) and len(ticket) == 32 and ticket.isalnum(),
+                    "无效交卷编号",
+                    422,
+                )
+                previous = q(
+                    "select * from receipts where worker=? and id=?", (a, ticket)
+                ).fetchone()
+                if previous:
+                    check(previous["digest"] == delivery.digest(b), "交卷内容发生变化")
+                    count = q(
+                        "select json_array_length(history) from runs where id=?",
+                        (previous["run"],),
+                    ).fetchone()[0]
+                    return True if count == previous["n"] else "historical"
             r = q(
                 "select * from runs where id=? and worker=? and lease=?",
                 (b.get("run"), a, b.get("lease")),
@@ -775,6 +796,11 @@ def api(
             )
             i = r["id"]
             q("update runs set history=? where id=?", (json.dumps(h), i))
+            if ticket is not None:
+                q(
+                    "insert into receipts values(?,?,?,?,?)",
+                    (a, ticket, delivery.digest(b), i, len(h)),
+                )
             evolution.capture(q, i, len(h), h[-1])
             audit(q, a, p + " " + v, i)
             seq = chain(t["grade"])

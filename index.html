@@ -1172,7 +1172,26 @@
           : owner && ["retained", "trial", "active"].includes(p.status)
             ? `<button onclick="handleIdea('${p.id}','revert')">${p.kind === "knowledge" ? "撤回" : "回滚"}</button>`
             : "";
-      return `<div class=row><div class=grow><span class=tag>${kinds[p.kind]}</span> ${p.task ? followup(p.task) : statusTag(p.status)} <small>${esc(p.project)}</small><p><b>${esc(p.summary)}</b></p>${p.kind === "experiment" ? `<p>${esc(p.change)}</p><small>异常运行占比　基线 ${rate(p.baseline)}（${p.baseline.length}） → 观察 ${rate(p.observed)}（${p.observed.length}/3）</small><br>` : ""}<small>${esc(p.author)} · ${phaseName(proof[1])} · ${fmt(p.created)}<br>${esc(p.reason)}${p.kind === "knowledge" ? " · 匹配 " + (p.scope === "*" ? "整个项目" : esc(p.scope)) : ""}</small></div><div class=actions><button class=link onclick="details('${p.source}')">来源 ↗</button>${control}</div></div>`;
+      return `<div class=row><div class=grow><span class=tag>${kinds[p.kind]}</span> ${p.task ? followup(p.task) : statusTag(p.status)} <small>${esc(p.project)}</small><p><b>${esc(p.summary)}</b></p>${p.kind === "experiment" ? `<p>${esc(p.change)}</p><small>异常运行占比　基线 ${rate(p.baseline)}（${p.baseline.length}） → 观察 ${rate(p.observed)}（${p.observed.length}/3）</small><br>` : ""}<small>${esc(p.author)} · ${phaseName(proof[1])} · ${fmt(p.created)}<br>${esc(p.reason)}${p.category ? " · " + knowledgeLabels[p.category] + " · " + knowledgeLabels[p.confidence] + " · " + esc(p.reviewer) : ""}${p.kind === "knowledge" ? " · 匹配 " + (p.scope === "*" ? "整个项目" : esc(p.scope)) : ""}</small></div><div class=actions><button class=link onclick="details('${p.source}')">来源 ↗</button>${control}</div></div>`;
+    }
+    const knowledgeLabels = {
+      fact: "事实",
+      decision: "决策",
+      pattern: "模式",
+      "anti-pattern": "反模式",
+      procedure: "操作步骤",
+      question: "开放问题",
+      verified: "已验证",
+      observed: "已观察",
+      hypothesized: "未验证假设",
+    };
+    function classify(p) {
+      if (p.kind !== "knowledge") return "";
+      const options = (keys) =>
+        keys
+          .map((k) => `<option value="${k}">${knowledgeLabels[k]}</option>`)
+          .join("");
+      return `<div class=flex><label>类别<select id=knowledgeType>${options(["pattern", "fact", "decision", "anti-pattern", "procedure", "question"])}</select></label><label>置信度<select id=confidence>${options(["observed", "verified", "hypothesized"])}</select></label></div><small>开放问题须选未验证假设。核对适用范围后再批准。</small>`;
     }
     function inspectIdea(id) {
       const p = state.evolution.proposals.find((x) => x.id === id);
@@ -1196,7 +1215,7 @@
               ? "将替代 " + esc(prior.summary)
               : "将在下次匹配的任务书中注入摘要，90 天后重新核查。";
       show(
-        `<h3>核查${kinds[p.kind]}</h3><b>${esc(p.summary)}</b><p>${effect}</p><small>${esc(p.project)} / ${p.source} · 第 ${n} 份报告 · ${phaseName(report.phase)}</small><pre>${esc(report.report)}</pre><small>SHA-256 · ${esc(p.proof.split(":")[2])}</small><p><label><input type=checkbox id=verified style="width:auto"> 已独立核对原始证据、隐私及变更范围</label></p><div class=flex><button onclick="handleIdea('${id}','reject')">拒绝</button><button class=main onclick="handleIdea('${id}','approve','${prior?.id || ""}')">批准${kinds[p.kind]}</button></div>`,
+        `<h3>核查${kinds[p.kind]}</h3><b>${esc(p.summary)}</b><p>${effect}</p>${classify(p)}<small>${esc(p.project)} / ${p.source} · 第 ${n} 份报告 · ${phaseName(report.phase)}</small><pre>${esc(report.report)}</pre><small>SHA-256 · ${esc(p.proof.split(":")[2])}</small><p><label><input type=checkbox id=verified style="width:auto"> 已独立核对原始证据、隐私及变更范围</label></p><div class=flex><button onclick="handleIdea('${id}','reject')">拒绝</button><button class=main onclick="handleIdea('${id}','approve','${prior?.id || ""}')">批准${kinds[p.kind]}</button></div>`,
       );
     }
     function handleIdea(id, action, replace) {
@@ -1213,6 +1232,8 @@
         id,
         action,
         replace,
+        category: $("knowledgeType")?.value,
+        confidence: $("confidence")?.value,
         verified: action === "approve",
       });
     }

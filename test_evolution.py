@@ -503,3 +503,67 @@ def test_telemetry_counts_distinct_runs(board):
     assert stats["pending"] == 0 and stats["decisions"] == 4
     assert len(stats["repeated"][0]["runs"]) == 2
     assert all(m["usd"] is None for m in stats["models"].values())
+
+
+def test_knowledge_release(board, tmp_path):
+    import knowledge_release
+    import sqlite3
+
+    complete(board, True)
+    cycle(board)
+    key = next(
+        x["id"]
+        for x in board("state")["evolution"]["proposals"]
+        if x["kind"] == "knowledge"
+    )
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    worker.git(repo, "init", "-q")
+    db = sqlite3.connect(tmp_path / "state.db")
+    with pytest.raises(ValueError, match="No reviewed"):
+        knowledge_release.prepare(db, "core", repo)
+    board(
+        "evolution/resolve",
+        "owner",
+        422,
+        id=key,
+        action="approve",
+        verified=True,
+        category="question",
+        confidence="verified",
+    )
+    board(
+        "evolution/resolve",
+        id=key,
+        action="approve",
+        verified=True,
+        category="question",
+        confidence="hypothesized",
+    )
+    target = knowledge_release.prepare(db, "core", repo)
+    entry = json.loads(target.read_text())["entries"][0]
+    assert (
+        entry["provenance"]["reviewed_by"] == "owner" and entry["evidence"][0]["sha256"]
+    )
+    assert entry["confidence"] == "hypothesized"
+    with pytest.raises(ValueError, match="outstanding"):
+        knowledge_release.prepare(db, "core", repo)
+    worker.git(repo, "add", "docs")
+    worker.git(
+        repo,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "-qm",
+        "reviewed fixture",
+    )
+    job = start(board)
+    assert key in worker.learning_text(
+        job["learning"]
+    ) and "hypothesized" in worker.learning_text(job["learning"])
+    board("evolution/feedback", "member", entry=key, run=job["run"], feedback="wrong")
+    data = json.loads(knowledge_release.prepare(db, "core", repo).read_text())
+    assert data["entries"] == [dict(id=key, status="stale")]
+    db.close()

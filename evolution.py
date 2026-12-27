@@ -60,6 +60,7 @@ def init(q):
         id text primary key,kind text,project text,summary text,scope text,source text,proof text,
         author text,status text,created text,updated text,rule text,baseline text,reason text,task text,
         unique(kind,source,summary))""",
+        "create table if not exists knowledge_reviews(entry text primary key, category text, confidence text, reviewer text, reviewed text, supersedes text)",
         "create table if not exists learning(run text primary key,project text,version integer,experiment text,created text)",
         "create table if not exists injections(run text,entry text,feedback text,primary key(run,entry))",
         "create table if not exists captures(run text,n integer,phase text,signal text,at text,digest text,primary key(run,n))",
@@ -344,6 +345,24 @@ def resolve(q, actor, b):
             < LIMIT,
             "知识预算已满",
         )
+        category = b.get("category", "pattern")
+        confidence = b.get("confidence", "observed")
+        check(
+            category
+            in ("fact", "decision", "pattern", "anti-pattern", "procedure", "question")
+            and confidence in ("observed", "verified", "hypothesized"),
+            "知识类别或置信度无效",
+            422,
+        )
+        check(
+            category != "question" or confidence == "hypothesized",
+            "开放问题不能当作已确认结论",
+            422,
+        )
+        q(
+            "insert into knowledge_reviews values(?,?,?,?,?,?)",
+            (p["id"], category, confidence, actor, now(), prev["id"] if prev else None),
+        )
         finish(q, p, "active", "已核查证据，90 天复核", actor)
     else:
         check(
@@ -408,8 +427,8 @@ def binding(q, run, grade):
         return dict(version=0, knowledge=[], rules=[], experiment=None)
     knowledge = rows(
         q,
-        """select p.id,p.summary,p.source,p.status,i.feedback from injections i
-        join proposals p on p.id=i.entry where i.run=?""",
+        """select p.id,p.summary,p.source,p.status,i.feedback,k.category,coalesce(k.confidence,'observed') as confidence from injections i
+        join proposals p on p.id=i.entry left join knowledge_reviews k on k.entry=p.id where i.run=?""",
         run,
     )
     rules = []
@@ -454,7 +473,10 @@ def feedback(q, actor, b):
 
 
 def overview(q):
-    items = rows(q, "select * from proposals order by created desc")
+    items = rows(
+        q,
+        "select p.*,k.category,k.confidence,k.reviewer,k.supersedes from proposals p left join knowledge_reviews k on p.id=k.entry order by p.created desc",
+    )
     for p in items:
         if p["kind"] == "experiment":
             p["change"] = RULES[p["rule"]]
