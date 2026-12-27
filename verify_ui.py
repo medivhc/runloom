@@ -26,6 +26,12 @@ def check(base, team):
         return response.json()
 
     post("ingest/nexus-next-web", "owner", summary="abcdef1234 · PASS · 3/3")
+    post(
+        "heartbeat",
+        "worker",
+        projects=["nexus-next"],
+        routes={"default": "test-model", "review": "review-model"},
+    )
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=shutil.which("chromium"))
         page = browser.new_page()
@@ -70,9 +76,15 @@ def check(base, team):
         page.locator("#body .row button").first.click()
         assert page.inner_text("dialog pre") == "<b>report</b>"
         page.keyboard.press("Escape")
+        page.locator("nav button").last.click()
+        page.get_by_text("review-model").wait_for()
+        page.on("dialog", lambda d: d.accept())
+        page.get_by_text("暂停派发", exact=True).click()
+        page.get_by_text("恢复派发", exact=True).click()
+        page.get_by_text("暂停派发", exact=True).wait_for()
         for width in [1366, 390]:
             page.set_viewport_size({"width": width, "height": 844})
-            for i in range(7):
+            for i in range(8):
                 page.locator("nav button").nth(i).click()
                 assert page.evaluate(
                     "document.documentElement.scrollWidth <= innerWidth"

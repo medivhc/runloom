@@ -630,6 +630,7 @@
         "运行记录",
         "审计日志",
         "项目中心",
+        "Agent 中心",
       ],
       labels = {
         queued: "排队",
@@ -833,7 +834,70 @@
                 "</span>暂无待处理决策</div>",
           3,
           "决策中心",
-        )}${panel("最近活动", events || "<div class=empty>暂无活动</div>", 5, "审计日志")}</div></div>`
+        )}${fleetSummary()}${panel("最近活动", events || "<div class=empty>暂无活动</div>", 5, "审计日志")}</div></div>`
+      );
+    }
+    function toggleAgent(i) {
+      const agent = state.agents[i];
+      if (
+        confirm(
+          (agent.paused ? "恢复" : "暂停") +
+            "向 " +
+            agent.name +
+            " 派发新阶段？当前阶段不受影响。",
+        )
+      )
+        act("agents/pause", { name: agent.name, paused: !agent.paused });
+    }
+    function agentStatus(a) {
+      return a.age === null
+        ? "未连接"
+        : !a.online
+          ? "心跳超时"
+          : a.run
+            ? "执行中"
+            : "在线";
+    }
+    function fleetSummary() {
+      const all = state.agents,
+        online = all.filter((a) => a.online),
+        ready = online.filter((a) => !a.paused && !a.run);
+      return panel(
+        "执行机",
+        `<div class=row><span class="symbol">${icon(7)}</span><div class=grow><strong>${online.length} / ${all.length} 在线</strong><br><small>${ready.length} 台空闲可派发 · ${all.filter((a) => a.paused).length} 台已暂停</small></div></div>`,
+        page === 7 ? null : 7,
+        "Agent 中心",
+      );
+    }
+    function agents() {
+      return (
+        fleetSummary() +
+        state.agents
+          .map((a, i) => {
+            const r = state.runs.find((r) => r.id === a.run);
+            const t = state.tasks.find((t) => t.run === a.run && a.run);
+            const status = `<span class="tag ${a.online ? "ok" : "warn"}"><i class=dot></i>${agentStatus(a)}</span>`;
+            const title = `<div class=row><span class=symbol>${icon(7)}</span><div class=grow><strong>${esc(a.name)}</strong>　${status} ${a.paused ? '<span class="tag warn">已暂停派发</span>' : ""}<br><small>${a.age === null ? "尚未收到执行机心跳" : "上次心跳距同步时 " + a.age + " 秒"} · ${a.projects.length ? esc(a.projects.join(" / ")) : "暂无项目上报"}</small></div>${owner ? `<button onclick="toggleAgent(${i})">${a.paused ? "恢复派发" : "暂停派发"}</button>` : ""}</div>`;
+            const current = r
+              ? `<div class=row><div class=grow><b>${esc(t?.title)}</b><br><small>${phaseName(r.phase)} · ${fmt(r.started)} 开始 · ${a.online ? "等待交卷" : "执行状态待核查，未自动重派"}</small></div><button onclick="details('${r.id}')">运行详情 ↗</button></div>`
+              : "";
+            const routes = Object.entries(a.routes)
+              .map(
+                ([k, v]) =>
+                  `<div class=row><span class=tag>${k === "default" ? "默认模型" : phaseName(k)}</span><code class=grow>${esc(v)}</code></div>`,
+              )
+              .join("");
+            return (
+              "<section>" +
+              title +
+              current +
+              (routes
+                ? "<h3>上次上报的模型路由</h3>" + routes
+                : "<div class=empty>启动 worker.py 后显示项目与模型路由</div>") +
+              "</section>"
+            );
+          })
+          .join("")
       );
     }
     function render() {
@@ -854,7 +918,7 @@
         ] +
         "</small></div>";
       $("add").hidden = !owner && !state.actor.startsWith("member");
-      document.querySelector("nav").innerHTML = [0, 1, 2, 3, 6, 4, 5]
+      document.querySelector("nav").innerHTML = [0, 1, 2, 3, 6, 4, 5, 7]
         .map(
           (i) =>
             (i === 0
@@ -875,6 +939,7 @@
         "按阶段核查报告与评审结论",
         "查看数据来源和团队操作",
         "按项目查看测试结果与任务",
+        "每 10 秒同步一次，连续 45 秒未收到心跳时标记超时",
       ][page];
       $("body").innerHTML = [
         overview,
@@ -934,6 +999,7 @@
               ),
             )
             .join(""),
+        agents,
       ][page]();
     }
     function gantt() {

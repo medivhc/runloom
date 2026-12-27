@@ -60,6 +60,9 @@ with db() as q:
         "create table if not exists decisions(id primary key,run,reason,target,choice,created)"
     )
     q("create table if not exists audit(at,actor,event,detail)")
+    q(
+        "create table if not exists agents(name primary key,seen real,projects text default '[]',routes text default '{}',paused integer default 0)"
+    )
     q("create table if not exists sources(name primary key,at,payload)")
 
 
@@ -101,6 +104,75 @@ def decision(q, r, reason, target):
     q("update runs set lease=null where id=?", (r,))
 
 
+HEARTBEAT_TTL = 45
+
+
+def worker_names():
+    return sorted(k for k in team if k.split(":")[0] == "worker")
+
+
+def agent_view(q):
+    records = {r["name"]: r for r in q("select * from agents")}
+    active = {
+        r["worker"]: r["id"]
+        for r in q("select id,worker from runs where lease is not null")
+    }
+    result = []
+    for name in worker_names():
+        record = records.get(name)
+        seen = record and record["seen"]
+        age = max(0, int(time.time() - seen)) if seen else None
+        result.append(
+            dict(
+                name=name,
+                age=age,
+                online=age is not None and age < HEARTBEAT_TTL,
+                paused=bool(record and record["paused"]),
+                run=active.get(name),
+                projects=json.loads(record["projects"]) if record else [],
+                routes=json.loads(record["routes"]) if record else {},
+            )
+        )
+    return result
+
+
+def heartbeat(q, actor, b):
+    projects = b.get("projects")
+    routes = b.get("routes")
+
+    def label(x):
+        return (
+            isinstance(x, str)
+            and 0 < len(x) <= 128
+            and x.isprintable()
+            and not x.startswith(("oc_sk_", "ghp_", "sk-"))
+        )
+
+    check(
+        isinstance(projects, list)
+        and 0 < len(projects) <= 100
+        and all(map(label, projects))
+        and isinstance(routes, dict)
+        and "default" in routes
+        and set(routes) <= set(chain("L")) | {"default"}
+        and all(map(label, routes.values())),
+        "心跳仅接受项目标识与阶段模型名",
+        422,
+    )
+    old = q("select * from agents where name=?", (actor,)).fetchone()
+    values = (json.dumps(sorted(set(projects))), json.dumps(routes, sort_keys=True))
+    if not old or not old["seen"] or time.time() - old["seen"] >= HEARTBEAT_TTL:
+        audit(q, actor, "执行机上线", actor)
+    elif (old["projects"], old["routes"]) != values:
+        audit(q, actor, "执行机配置更新", actor)
+    q(
+        """insert into agents(name,seen,projects,routes) values(?,?,?,?)
+         on conflict(name) do update set seen=excluded.seen,projects=excluded.projects,routes=excluded.routes""",
+        (actor, time.time(), *values),
+    )
+    return True
+
+
 @app.get("/")
 def index():
     return FileResponse(Path(__file__).with_name("index.html"))
@@ -133,6 +205,7 @@ def api(
                 r["history"] = json.loads(r["history"])
             return dict(
                 actor=a,
+                agents=agent_view(q),
                 tasks=ts,
                 runs=rs,
                 decisions=rows(q, "select * from decisions order by created desc"),
@@ -147,12 +220,28 @@ def api(
             or role == "member"
             and op == "tasks"
             or role == "worker"
-            and op in ["claim", "result"]
+            and op in ["claim", "result", "heartbeat"]
             or role == "collector"
             and op.startswith("ingest/"),
             "无权限",
             403,
         )
+        if op == "heartbeat":
+            check(role == "worker", "需要执行机身份", 403)
+            return heartbeat(q, a, b)
+        if op == "agents/pause":
+            name = b.get("name")
+            paused = b.get("paused")
+            check(role == "owner", "无权限", 403)
+            check(
+                name in worker_names() and type(paused) is bool, "执行机或状态无效", 422
+            )
+            q(
+                "insert into agents(name,paused) values(?,?) on conflict(name) do update set paused=excluded.paused",
+                (name, paused),
+            )
+            audit(q, a, "暂停派发" if paused else "恢复派发", name)
+            return True
         if op == "tasks":
             i = uid()
             check(
@@ -206,10 +295,20 @@ def api(
             audit(q, a, op, "同步快照")
         elif op == "claim":
             check(role == "worker", "需要执行机身份", 403)
+            if q("select 1 from agents where name=? and paused=1", (a,)).fetchone():
+                return
+            if q(
+                "select 1 from runs where worker=? and lease is not null", (a,)
+            ).fetchone():
+                return
             for t in ts:
                 if t["status"] == "running":
                     r = q("select * from runs where id=?", (t["run"],)).fetchone()
-                    if r["worker"] == a and not r["lease"]:
+                    if (
+                        r["worker"] == a
+                        and not r["lease"]
+                        and t["project"] in b.get("projects", [])
+                    ):
                         break
             else:
                 if q(

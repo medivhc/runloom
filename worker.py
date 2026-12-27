@@ -2,6 +2,7 @@
 
 import json, os, subprocess as sp, sys, time, uuid, urllib.request
 from pathlib import Path
+import threading, urllib.error
 
 files = dict(
     zip(
@@ -157,17 +158,61 @@ def execute(job, cfg, base):
     return out
 
 
-if __name__ == "__main__":
-    os.umask(0o077)
-    cfg = json.loads(Path(sys.argv[1]).read_text())
-    while True:
-        job = call("claim", dict(projects=list(cfg["projects"])))
-        if job:
+def capabilities(config):
+    # Never forward adapter commands, credentials, repository paths or environment.
+    return dict(
+        projects=sorted(config["projects"]),
+        routes={phase: route["model"] for phase, route in config["routes"].items()},
+    )
+
+
+def monitor(stop, payload):
+    while not stop.wait(10):
+        try:
+            call("heartbeat", payload)
+        except (OSError, ValueError) as exc:
+            print("heartbeat failed:", type(exc).__name__, file=sys.stderr, flush=True)
+
+
+def serve():
+    payload = capabilities(cfg)
+    call("heartbeat", payload)
+    stop = threading.Event()
+    threading.Thread(target=monitor, args=(stop, payload), daemon=True).start()
+    try:
+        while True:
+            try:
+                job = call("claim", dict(projects=payload["projects"]))
+            except urllib.error.HTTPError:
+                raise
+            except OSError:
+                time.sleep(5)
+                continue
+            if not job:
+                time.sleep(5)
+                continue
             result = execute(job, cfg, Path("runs").resolve())
-            call("result", result)
+            # Retry delivery of this exact lease only. Never re-run the adapter.
+            for delay in (1, 2, 4, 8, None):
+                try:
+                    call("result", result)
+                    break
+                except urllib.error.HTTPError as exc:
+                    if exc.code < 500 or delay is None:
+                        raise
+                except OSError:
+                    if delay is None:
+                        raise
+                time.sleep(delay)
             if result["verdict"] != "BLOCKED":
                 (Path("runs") / job["run"] / files[job["phase"]]).write_text(
                     result["report"]
                 )
-        else:
-            time.sleep(5)
+    finally:
+        stop.set()
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    cfg = json.loads(Path(sys.argv[1]).read_text())
+    serve()
