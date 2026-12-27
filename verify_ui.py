@@ -134,6 +134,19 @@ def check(base, team):
         page.check("#verified")
         page.locator("#modal .main").click()
         page.wait_for_selector("dialog", state="hidden")
+        post(
+            "tasks",
+            "member",
+            title="secondsLeft 边界测试",
+            project="nexus-next",
+            grade="S",
+            eta=10,
+        )
+        page.click("#refresh")
+        page.locator("nav button").nth(1).click()
+        page.get_by_text("授权公开测试", exact=True).first.click()
+        page.get_by_text("撤回测试授权", exact=True).first.click()
+        page.get_by_text("授权公开测试", exact=True).first.wait_for()
         for width in [1366, 390]:
             page.set_viewport_size({"width": width, "height": 844})
             for i in range(10):

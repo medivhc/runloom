@@ -600,7 +600,9 @@ def handle(q, actor, op, b, ts):
             ):
                 k = (item["project"], item["phase"], item["signal"])
                 repeats.setdefault(k, set()).add(item["run"])
+        project = b.get("go_project")
         summary = dict(
+            go_project=project if clean(project, 80) else None,
             escalations=[
                 dict(project=k[0], phase=k[1], signal=k[2], count=len(ids))
                 for k, ids in repeats.items()

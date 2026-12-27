@@ -97,6 +97,7 @@ with db() as q:
     )
     q("create index if not exists audit_detail on audit(detail)")
     q("create table if not exists sources(name primary key,at,payload)")
+    q("create table if not exists web_grants(task text primary key,actor text,at text)")
     evolution.init(q)
     evolution.backfill(q)
 
@@ -333,6 +334,17 @@ def api(
         ts = tasks(q)
         if op == "goals" or op.startswith(("agent/", "evolution/", "goals/")):
             return evolution.handle(q, a, op, b, ts)
+        if op in ("state", "queue", "web/grant", "claim/web"):
+            grants = {x[0] for x in q("select task from web_grants")}
+            for t in ts:
+                if (
+                    t["project"] == "nexus-next"
+                    and t["grade"] == "S"
+                    and "secondsLeft" in t["title"]
+                    and "测试" in t["title"]
+                    and evolution.clean(t["title"], 2000)
+                ):
+                    t["web_granted"] = t["id"] in grants
         if op == "state" or op == "queue":
             check(role in ("owner", "member", "viewer"), "无权限", 403)
             if op == "queue":
@@ -360,12 +372,26 @@ def api(
             or role == "member"
             and op == "tasks"
             or role == "worker"
-            and op in ["claim", "result", "heartbeat", "progress"]
+            and op in ["claim", "claim/web", "result", "heartbeat", "progress"]
             or role == "collector"
             and op.startswith("ingest/"),
             "无权限",
             403,
         )
+        if op == "web/grant":
+            t = next((t for t in ts if t["id"] == b.get("id")), None)
+            check(
+                t and t["status"] == "queued" and "web_granted" in t,
+                "仅支持排队中的公开 secondsLeft 测试",
+            )
+            allow = b.get("allow")
+            check(type(allow) is bool and allow != t["web_granted"], "授权状态已变化")
+            if allow:
+                q("insert into web_grants values(?,?,?)", (t["id"], a, now()))
+            else:
+                q("delete from web_grants where task=?", (t["id"],))
+            audit(q, a, "授权公开测试" if allow else "撤回公开测试授权", t["id"])
+            return True
         if op == "projects/save":
             return save_project(q, a, b)
         if op == "progress":
@@ -446,7 +472,11 @@ def api(
                 (op, now(), json.dumps(b)),
             )
             audit(q, a, op, "同步快照")
-        elif op == "claim":
+        elif op in ("claim", "claim/web"):
+            if a == "worker" and os.getenv("RUNLOOM_WEB_ONLY") == "1":
+                check(op == "claim/web", "此执行机仅允许领取已授权的公开测试", 403)
+            if op == "claim/web":
+                ts = [t for t in ts if t.get("web_granted") or t["status"] == "done"]
             check(role == "worker", "需要执行机身份", 403)
             if q("select 1 from agents where name=? and paused=1", (a,)).fetchone():
                 return

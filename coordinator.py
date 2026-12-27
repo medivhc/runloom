@@ -219,7 +219,10 @@ def cycle(call=request):
         except urllib.error.HTTPError as e:
             if e.code not in (409, 422):
                 raise
-    return call("agent/report")
+    return call(
+        "agent/report",
+        {"go_project": os.getenv("RUNLOOM_GO_PROJECT") if credential() else None},
+    )
 
 
 def watch():

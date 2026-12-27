@@ -1,0 +1,5 @@
+services:
+  runloom:
+    environment:
+      RUNLOOM_OPERATOR: "0"
+      RUNLOOM_WEB_ONLY: "1"

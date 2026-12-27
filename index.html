@@ -797,13 +797,22 @@
         "</section>"
       );
     }
+    function webGrant(t) {
+      if (!owner || t.status !== "queued" || typeof t.web_granted !== "boolean") return "";
+      return `<button onclick="toggleWebGrant('${t.id}')">${t.web_granted ? "撤回测试授权" : "授权公开测试"}</button>`;
+    }
+    function toggleWebGrant(id) {
+      const allow = !task(id).web_granted;
+      if (confirm(allow ? "授权执行机将本任务、注入的知识、公开模块和测试、差异及报告发送给 OpenCode Go，可能用于训练。仅生成 secondsLeft 测试，可能立即开始。确认资料均可公开？" : "确认撤回此任务的公开测试授权？"))
+        act("web/grant", {id, allow});
+    }
     function row(t, q = false) {
       let r = run(t),
         late =
           r?.started &&
           t.status == "running" &&
           Date.now() - Date.parse(r.started) > t.eta * 60000;
-      return `<div class=row ${q && owner ? "draggable=true ondragstart=\"drag='" + t.id + '\'" ondragend="drag=null" ondragover="event.preventDefault()" ondrop="moveTo(\'' + t.id + "')\"" : ""}><span class=tag>${q ? "⠿ " : ""}${t.grade}</span><div class=grow><strong>${esc(t.title)}</strong><br><small>${esc(t.project)} · 预计 ${t.eta} 分钟 · ${fmt(t.created)}</small></div><span class="tag ${wait(t) || t.status == "awaiting_decision" ? "warn" : ""}">${wait(t) ? "等待 " + esc(task(t.dep).title) : late ? "已超预估，需核查" : labels[t.status]}</span>${r ? `<button onclick="details('${r.id}')">${phaseName(r.phase)} ↗</button>` : owner ? `<button onclick="act('queue/${t.id}/pin-next')">设为下一个</button>` : ""}</div>`;
+      return `<div class=row ${q && owner ? "draggable=true ondragstart=\"drag='" + t.id + '\'" ondragend="drag=null" ondragover="event.preventDefault()" ondrop="moveTo(\'' + t.id + "')\"" : ""}><span class=tag>${q ? "⠿ " : ""}${t.grade}</span><div class=grow><strong>${esc(t.title)}</strong><br><small>${esc(t.project)} · 预计 ${t.eta} 分钟 · ${fmt(t.created)}</small></div><span class="tag ${wait(t) || t.status == "awaiting_decision" ? "warn" : ""}">${wait(t) ? "等待 " + esc(task(t.dep).title) : late ? "已超预估，需核查" : labels[t.status]}</span>${webGrant(t)}${r ? `<button onclick="details('${r.id}')">${phaseName(r.phase)} ↗</button>` : owner ? `<button onclick="act('queue/${t.id}/pin-next')">设为下一个</button>` : ""}</div>`;
     }
     function moveTo(id) {
       let before = Q.map((t) => t.id),
@@ -1029,7 +1038,7 @@
           .map((op) => {
             const recent = Date.now() - Date.parse(op.seen) < 145000;
             const brief = JSON.parse(op.summary);
-            return `<div class=row><span class=symbol>${icon(7)}</span><div class=grow><b>${esc(op.name)}</b> <span class="tag ${recent ? "ok" : "warn"}">${recent ? "巡检中" : "巡检超时"}</span><br><small>最近巡检 ${fmt(op.seen)} · 队列 ${brief.queue} · 执行中 ${brief.running} · 运行决策 ${brief.decisions} · 改进提案 ${brief.suggested}</small>${(brief.escalations || []).map((x) => `<p class="tag warn">${esc(x.project)} · ${phaseName(x.phase)} · ${esc(x.signal)} 已在 ${x.count} 个运行中出现，请人工复核</p>`).join("")}</div></div>`;
+            return `<div class=row><span class=symbol>${icon(7)}</span><div class=grow><b>${esc(op.name)}</b> <span class="tag ${recent ? "ok" : "warn"}">${recent ? "巡检中" : "巡检超时"}</span><br><small>${brief.go_project ? "OpenCode Go 已配置 · " + esc(brief.go_project) : "规则规划"} · 最近巡检 ${fmt(op.seen)} · 队列 ${brief.queue} · 执行中 ${brief.running} · 运行决策 ${brief.decisions} · 改进提案 ${brief.suggested}</small>${(brief.escalations || []).map((x) => `<p class="tag warn">${esc(x.project)} · ${phaseName(x.phase)} · ${esc(x.signal)} 已在 ${x.count} 个运行中出现，请人工复核</p>`).join("")}</div></div>`;
           })
           .join("") || "<div class=row>尚未收到协调 Agent 巡检结果</div>",
         page === 8 ? null : 8,

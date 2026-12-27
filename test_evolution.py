@@ -316,3 +316,46 @@ def test_single_test_goal_keeps_one_execution(monkeypatch):
     steps = coordinator.model_steps("仅增加回归测试，生产代码不变")
     assert len(steps) == 1 and steps[0]["eta"] == 30
     assert all(i["title"] in steps[0]["title"] for i in items)
+
+
+def test_scoped_web_queue(board):
+    def enqueue(title="secondsLeft 测试", grade="S", dep=None):
+        return board(
+            "tasks",
+            "member",
+            title=title,
+            grade=grade,
+            eta=10,
+            project="nexus-next",
+            dep=dep,
+        )
+
+    def claim():
+        return board("claim/web", "worker", projects=["nexus-next"])
+
+    for i in [
+        enqueue("其他测试"),
+        enqueue(grade="M"),
+        enqueue("secondsLeft 测试 token=unsafe"),
+    ]:
+        board("web/grant", "owner", 409, id=i, allow=True)
+    first = enqueue()
+    second = enqueue(dep=first)
+    board("web/grant", "member", 403, id=first, allow=True)
+    board("web/grant", id=second, allow=True)
+    assert not claim()
+    board("web/grant", id=first, allow=True)
+    board("web/grant", id=first, allow=False)
+    assert not claim()
+    board("web/grant", id=first, allow=True)
+    job = claim()
+    assert job["task"]["id"] == first
+    board("web/grant", "owner", 409, id=first, allow=False)
+    submit(board, job)
+    assert claim()["phase"] == "review"
+
+
+def test_pilot_blocks_legacy_claim(board, monkeypatch):
+    monkeypatch.setenv("RUNLOOM_WEB_ONLY", "1")
+    board("claim", "worker", 403, projects=["nexus-next"])
+    assert not board("claim/web", "worker", projects=["nexus-next"])

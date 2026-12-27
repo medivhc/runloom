@@ -284,7 +284,10 @@ def serve():
     try:
         while True:
             try:
-                job = call("claim", dict(projects=payload["projects"]))
+                job = call(
+                    "claim/web" if cfg.get("web_grants_only") else "claim",
+                    dict(projects=payload["projects"]),
+                )
             except urllib.error.HTTPError:
                 raise
             except OSError:

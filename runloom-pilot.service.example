@@ -1,0 +1,18 @@
+[Unit]
+Description=Runloom public regression pilot
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=runloom
+WorkingDirectory=/opt/runloom
+EnvironmentFile=/etc/runloom/pilot.env
+ExecStart=/opt/runloom/.venv/bin/python /opt/runloom/pilot.py
+Restart=always
+RestartSec=10
+KillMode=control-group
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

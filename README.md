@@ -157,3 +157,25 @@ Compose 默认在 API 容器内启动规则型协调进程，每分钟巡检。�
 主机端的规划、Go 评审及 Web 适配器按顺序读取 RUNLOOM_GO_KEY、OPENCODE_GO、OPNECODE_GO 中首个非空值。最后一个名字兼容已有环境的拼写。请只设置一个。默认容器不继承这些变量。
 
 安装 npm 依赖及 Python 测试依赖后，运行 `python smoke_go.py` 检查模型连通性，再运行 `python verify_planner.py`。第二条命令使用临时数据库和固定的公开倒计时测试目标，真实调用免费模型，要求生成一份包含验收条件的独立任务，处于待审核状态且队列为空。若仅生成规则草案则检查失败。不会自动批准、运行生成的任务或修改团队账本。
+
+## Linux 常驻试用模式
+
+适用于单台可信 Linux 主机、单个公开项目 nexus-next 和自带的 secondsLeft 回归测试适配器。需要 Python 3.12、Git 本地提交身份、npm ci、Docker Compose、已缓存的固定 Node 镜像（见 web_cases.IMAGE）。执行机须能从宿主机路径挂载 runs/，使用专用低权限账号与隔离的 Docker 环境。以下命令在仓库根目录运行。
+
+```sh
+export RUNLOOM_DATA=/absolute/path/to/data
+export NEXUS_REPO=/absolute/path/to/nexus-next
+docker compose -f compose.yaml -f compose.pilot.yaml up -d --build --wait
+python pilot.py
+```
+
+Go 密钥通过宿主进程环境传入。保留原有数据路径及 Compose 项目名。试用覆盖文件关闭内置巡检，禁止默认 worker 使用通用领取接口。普通部署不启用此限制，切勿同时启动其他通用执行机。pilot.py 对数据目录加单实例锁，每五秒检查协调者和执行机子进程，分别传递其角色令牌。主机管理员仍须保护本地目录和进程。支持 systemd 的主机可根据 runloom-pilot.service.example 调整路径和用户，将上述变量和密钥通过权限为 600 的 /etc/runloom/pilot.env 提供，并启用服务。无 systemd 时，宿主进程退出或机器重启后需要重新启动 pilot.py。执行中断遗留的租约需确认旧进程已停止再人工恢复。
+
+1. 「目标与拆解」中负责人可选择外部规划。批准方案仅入队。
+2. 队列中只有项目 nexus-next、S 级、标题含 secondsLeft 和“测试”且通过文本过滤的任务可单独授权公开测试。仅对适合新增字面量断言的公开任务使用。审批前检查项目知识、源文件、历史报告等可发送给免费模型。未领取前可撤回。
+3. 执行机按依赖顺序领取，通过独立工作树追加测试。测试在禁网容器运行。模型评审使用新会话，同一模型仍为弱评审。负责人核查原始 TAP 记录与差异后决定是否归档。不会推送项目代码。
+4. 在「自进化」核查改进提案。M 级跟进任务需要另外配置可处理该等级的执行机，当前专用进程不会领取。
+
+可选真实验收命令 `python verify_web_pilot.py` 要求 NEXUS_REPO 指向公开测试版本 dbb1984f51。使用临时账本和本地克隆，测试固定公开目标，实际调用免费模型生成与评审，最终保留人工验收边界。不会修改团队队列。仅在信任本地测试仓库且允许发送其公开测试模块时运行。
+
+服务启动后，在相同 RUNLOOM_DATA 设置下运行 `python verify_pilot_health.py`，检查协调心跳、执行机模型、项目及通用领取限制。检查不会领取任务或调用模型。暂停状态会单独显示。
