@@ -18,7 +18,12 @@ import web_cases
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        os.environ.update(DATA=tmp, RUNLOOM_OPERATOR="0", RUNLOOM_WEB_ONLY="0")
+        os.environ.update(
+            DATA=tmp,
+            RUNLOOM_OPERATOR="0",
+            RUNLOOM_WEB_ONLY="0",
+            RUNLOOM_LEASE_TTL="240",
+        )
         import app
 
         app.team["worker:b"] = "temporary-fixture"
@@ -50,6 +55,12 @@ def main():
 
             def run(name):
                 role, _ = projects[name]
+                post(
+                    "heartbeat",
+                    role,
+                    projects=list(projects),
+                    routes={"default": "local-suite"},
+                )
                 job = post("claim", role, projects=list(projects))
                 assert job["task"]["project"] == name
                 directory = root / name

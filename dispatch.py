@@ -1,0 +1,112 @@
+"""Dispatch a single phase under the caller's write transaction."""
+
+from typing import Callable
+import json
+import os
+import evolution
+import submissions
+import leases
+from evolution import check, now, uid
+
+
+def claim(
+    q: Callable,
+    a: str,
+    role: str,
+    op: str,
+    b: dict,
+    ts: list[dict],
+    audit: Callable,
+    chain: Callable,
+) -> dict | None:
+    if a == "worker" and os.getenv("RUNLOOM_WEB_ONLY") == "1":
+        check(op == "claim/web", "此执行机仅允许领取已授权的公开测试", 403)
+
+    check(role == "worker", "需要执行机身份", 403)
+    if q("select 1 from agents where name=? and paused=1", (a,)).fetchone():
+        return
+    if q("select 1 from runs where worker=? and lease is not null", (a,)).fetchone():
+        return
+    profile = leases.limits(q, a)
+    if not profile:
+        return
+    check(isinstance(b.get("projects", []), list), "无效项目范围", 422)
+    excluded = {
+        x["name"]
+        for x in q("select name from projects where paused=1 or worker!=?", (a,))
+    }
+    for t in ts:
+        if t["status"] == "running" and t["project"] not in excluded:
+            r = q("select * from runs where id=?", (t["run"],)).fetchone()
+            if (
+                r["worker"] == a
+                and (op != "claim/web" or t.get("web_granted"))
+                and not r["lease"]
+                and leases.permits(profile, t, r["phase"])
+                and t["project"] in b.get("projects", [])
+            ):
+                break
+    else:
+        skips = []
+        for t in ts:
+            if t["status"] != "queued":
+                continue
+            if op == "claim/web" and not t.get("web_granted"):
+                skips.append(
+                    t["id"]
+                    + (" 未授权公开测试" if "web_granted" in t else " 超出公开测试范围")
+                )
+                continue
+            if t["project"] in excluded:
+                skips.append(t["id"] + " 项目暂停或指定其他执行机")
+                continue
+            if t["project"] not in b.get("projects", []):
+                skips.append(t["id"] + " 项目不匹配")
+                continue
+            retry = (
+                q("select * from runs where id=?", (t["run"],)).fetchone()
+                if t["run"]
+                else None
+            )
+            phase = retry["phase"] if retry else chain(t["grade"])[0]
+            if retry and retry["worker"] != a and json.loads(retry["history"]):
+                skips.append(t["id"] + " 已有阶段成果，等待原执行机")
+                continue
+            if not leases.permits(profile, t, phase):
+                skips.append(t["id"] + " 超出执行机项目、阶段或等级范围")
+                continue
+            if t["dep"] and not any(
+                x["id"] == t["dep"] and x["status"] == "done" for x in ts
+            ):
+                skips.append(t["id"] + " 等待依赖")
+                continue
+            break
+        else:
+            return
+        i = t["run"] or uid()
+        audit(q, a, "按队列派发", ", ".join(skips + [t["id"]]))
+        q("delete from queue_order where id=?", (t["id"],))
+        q("update tasks set status='running',run=? where id=?", (i, t["id"]))
+        if retry:
+            q("update runs set worker=? where id=?", (a, i))
+        else:
+            q(
+                "insert into runs values(?,?,?,?,null,null,'[]')",
+                (i, t["id"], chain(t["grade"])[0], a),
+            )
+        r = q("select * from runs where id=?", (i,)).fetchone()
+    token = uid() + uid()
+    q("update runs set lease=?,started=? where id=?", (token, now(), r["id"]))
+    submissions.bind(q, a, r["id"], r["phase"])
+    attempt = leases.issue(q, r["id"])
+    audit(q, a, "领取 " + r["phase"], r["id"])
+    t.update(run=r["id"], status="running")
+    return dict(
+        task=t,
+        run=r["id"],
+        phase=r["phase"],
+        lease=token,
+        attempt=attempt,
+        history=json.loads(r["history"]),
+        learning=evolution.context(q, r["id"], t),
+    )

@@ -34,6 +34,12 @@ def cycle(post):
 
 
 def start(post, project="core", title="boundary test"):
+    post(
+        "heartbeat",
+        "worker",
+        projects=[project],
+        routes={"default": "develop", "review": "review", "evidence": "evidence"},
+    )
     post("tasks", title=title, project=project, grade="S", eta=10)
     return post("claim", "worker", projects=[project])
 
@@ -48,7 +54,7 @@ def submit(post, j, verdict="PASS", report="evidence", ack=True):
         session=str(len(j["history"])),
         model=j["phase"],
         verdict=verdict,
-        report=report,
+        report=report + ("\nTRIAGE: open=0" if j["phase"] == "review" else ""),
         context_ack=dict(
             version=learn["version"], rules=[r["id"] for r in learn["rules"]]
         )
@@ -188,8 +194,13 @@ def test_real_experiment(board, bad, expected):
     missed = complete(post, bad=True, ack=False)
     assert not experiment()["observed"]
     excluded = experiment()["excluded"]
-    assert excluded == [dict(run=missed["run"], bad=True,
-                             missing=["develop", "review", "evidence", "evidence"])]
+    assert excluded == [
+        dict(
+            run=missed["run"],
+            bad=True,
+            missing=["develop", "review", "evidence", "evidence"],
+        )
+    ]
     for _ in range(3):
         assert experiment()["status"] == "trial"
         job = complete(post, bad)
@@ -323,6 +334,8 @@ def test_single_test_goal_keeps_one_execution(monkeypatch):
 
 
 def test_scoped_web_queue(board):
+    board("heartbeat", "worker", projects=["nexus-next"], routes={"default": "develop"})
+
     def enqueue(title="secondsLeft 测试", grade="S", dep=None):
         return board(
             "tasks",
@@ -340,9 +353,17 @@ def test_scoped_web_queue(board):
     for i in [
         enqueue("其他测试"),
         enqueue(grade="M"),
-        enqueue("secondsLeft 测试 token=unsafe"),
     ]:
         board("web/grant", "owner", 409, id=i, allow=True)
+    board(
+        "tasks",
+        "member",
+        422,
+        title="secondsLeft 测试 token=unsafe",
+        project="nexus-next",
+        grade="S",
+        eta=10,
+    )
     first = enqueue()
     second = enqueue(dep=first)
     board("web/grant", "member", 403, id=first, allow=True)
@@ -371,6 +392,8 @@ def test_pilot_blocks_legacy_claim(board, monkeypatch):
 
 
 def test_pin_web_skip_reason(board):
+    board("heartbeat", "worker", projects=["nexus-next"], routes={"default": "develop"})
+
     def enqueue(s):
         return board(
             "tasks",
@@ -381,7 +404,7 @@ def test_pin_web_skip_reason(board):
         )
 
     a, b = enqueue("A"), enqueue("B")
-    board("queue/" + b + "/pin-next")
+    board("queue/" + b + "/pin-next", before=[a, b])
     board("web/grant", id=a, allow=True)
     job = board("claim/web", "worker", projects=["nexus-next"])
     assert job["task"]["id"] == a
@@ -442,7 +465,7 @@ def test_watchdog_and_metrics(board, tmp_path):
     import monitoring
 
     metrics = monitoring.snapshot()
-    info = dict(projects=["core"], routes={"default": "test"})
+    info = dict(projects=["core"], routes={"default": "develop"})
     board("heartbeat", "worker", 422, metrics=dict(metrics, secret="x"), **info)
     board("heartbeat", "worker", metrics=metrics, **info)
     assert board("state")["agents"][0]["metrics"] == metrics
@@ -471,6 +494,7 @@ def test_configured_web_profile(board, monkeypatch):
     monkeypatch.setenv("RUNLOOM_WEB_FUNCTION", "remaining")
     for k, v in scope().items():
         monkeypatch.setitem(policy, k, v)
+    board("heartbeat", "worker", projects=["alternate"], routes={"default": "develop"})
     i = board("tasks", title="remaining 测试", project="alternate", grade="S", eta=5)
     board("web/grant", "owner", 409, id=i, allow=True, policy=old["key"])
     board("web/grant", id=i, allow=True, policy=policy["key"])
@@ -579,8 +603,11 @@ def test_revert_freezes_exclusions_before_late_archive(board):
     cycle(board)
 
     def experiment():
-        return next(p for p in board("state")["evolution"]["proposals"]
-                    if p["kind"] == "experiment")
+        return next(
+            p
+            for p in board("state")["evolution"]["proposals"]
+            if p["kind"] == "experiment"
+        )
 
     key = experiment()["id"]
     approve(board, key)

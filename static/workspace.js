@@ -1,0 +1,244 @@
+const $ = (id) => document.getElementById(id),
+  esc = (s) =>
+    String(s ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;"),
+  fmt = (s) => new Date(s).toLocaleString("zh-CN"),
+  pages = [
+    "工作总览",
+    "任务队列",
+    "甘特图",
+    "决策中心",
+    "运行记录",
+    "审计日志",
+    "项目中心",
+    "Agent 中心",
+    "自进化",
+    "目标与拆解",
+  ],
+  labels = {
+    queued: "排队",
+    running: "执行中",
+    awaiting_decision: "等拍板",
+    done: "已归档",
+    dropped: "已放弃",
+  };
+let syncTime,
+  state,
+  page = 0,
+  token = sessionStorage.token,
+  drag,
+  owner,
+  Q,
+  R,
+  D,
+  run = (t) => state.runs.find((r) => r.id === t.run),
+  task = (id) => state.tasks.find((t) => t.id === id),
+  wait = (t) => t.dep && task(t.dep)?.status !== "done";
+async function api(path, b) {
+  let r = await fetch("/api/" + path, {
+      method: b ? "POST" : "GET",
+      headers: {
+        Authorization: "Bearer " + token,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(b),
+    }),
+    v = await r.json();
+  if (!r.ok) throw Error(v.detail);
+  return v;
+}
+function logout() {
+  sessionStorage.clear();
+  location.reload();
+}
+$("auth").onsubmit = (e) => {
+  e.preventDefault();
+  token = e.target[0].value;
+  load();
+};
+async function load() {
+  try {
+    state = await api("state");
+    syncTime = new Date().toISOString();
+    sessionStorage.token = token;
+    $("login").hidden = true;
+    $("shell").hidden = false;
+    $("err").textContent = "";
+    render();
+  } catch (e) {
+    $("bad").textContent = $("err").textContent = "同步失败 · " + e.message;
+  }
+}
+async function act(p, b = {}) {
+  try {
+    await api(p, b);
+    $("modal").close();
+    await load();
+  } catch (e) {
+    alert(e.message);
+  }
+}
+function group(name, list, empty = "暂无记录") {
+  return (
+    "<section><h3>" +
+    name +
+    "</h3>" +
+    (list.join("") || "<div class=empty>" + empty + "</div>") +
+    "</section>"
+  );
+}
+function chooseBatch() {
+  show(
+    `<h3>选择要放弃的排队任务</h3><p>将停止派发并保留账本。预览不会暂停执行机。</p>${Q.filter(
+      matches,
+    )
+      .map(
+        (t) =>
+          `<label class=row><input type=checkbox name=dropItem value="${t.id}" style="width:auto">${esc(t.project)} · ${esc(t.title)}</label>`,
+      )
+      .join("")}<button onclick="previewBatch()">核对清单</button>`,
+  );
+}
+async function previewBatch() {
+  const ids = Array.from(
+    document.querySelectorAll("[name=dropItem]:checked"),
+    (x) => x.value,
+  );
+  try {
+    const reply = await api("batch/preview", { ids });
+    show(
+      `<h3>确认放弃 ${reply.items.length} 项任务</h3>${reply.items.map((t) => `<p>${t.id} · ${esc(t.project)} · ${esc(t.title)}</p>`).join("")}<p>确认后将从队列移除，清单 5 分钟内有效。</p><button disabled id=confirmBatch>请等待 10 秒</button>`,
+    );
+    const button = $("confirmBatch");
+    setTimeout(() => {
+      button.disabled = false;
+      button.textContent = "确认放弃清单内全部任务";
+    }, 10000);
+    button.onclick = () =>
+      act("batch/confirm", { ticket: reply.ticket, confirm: true });
+  } catch (err) {
+    alert(err.message);
+  }
+}
+function webGrant(t) {
+  if (!owner || t.status !== "queued" || typeof t.web_granted !== "boolean")
+    return "";
+  return `<button onclick="toggleWebGrant('${t.id}')">${t.web_granted ? "撤回测试授权" : "授权公开测试"}</button>`;
+}
+function toggleWebGrant(id) {
+  const allow = !task(id).web_granted;
+  if (
+    confirm(
+      allow
+        ? "授权执行机将本任务、注入的知识、公开模块和测试、差异及报告发送给 OpenCode Go，可能用于训练。仅生成 " +
+            state.web_policy.module +
+            " 模块的 " +
+            state.web_policy.function +
+            " 测试，可能立即开始。确认资料均可公开？"
+        : "确认撤回此任务的公开测试授权？",
+    )
+  )
+    act("web/grant", { id, allow, policy: state.web_policy.key });
+}
+function row(t, q = false) {
+  let r = run(t),
+    late =
+      r?.started &&
+      t.status == "running" &&
+      Date.now() - Date.parse(r.started) > t.eta * 60000;
+  return `<div class="row ${wait(t) ? "locked" : ""}" ${q && owner ? "draggable=true ondragstart=\"drag='" + t.id + '\'" ondragend="drag=null" ondragover="event.preventDefault()" ondrop="moveTo(\'' + t.id + "')\"" : ""}><span class=tag>${q ? "⠿ " : ""}${t.grade}</span><div class=grow><strong>${esc(t.title)}</strong><br><small>${esc(t.project)} · 预计 ${t.eta} 分钟 · ${fmt(t.created)}</small></div><span class="tag ${wait(t) || t.status == "awaiting_decision" ? "warn" : ""}">${wait(t) ? "🔒 等待 " + esc(task(t.dep)?.title || t.dep) : late ? "已超预估，需核查" : labels[t.status]}</span>${weakTag(r?.history)}${webGrant(t)}${q ? moveButtons(t) : ""}${r ? `<button onclick="details('${r.id}')">${phaseName(r.phase)} ↗</button>` : owner ? `<button onclick="act('queue/${t.id}/pin-next',{before:Q.map(t=>t.id)})">设为下一个</button>` : ""}</div>`;
+}
+function moveTo(id) {
+  let before = Q.map((t) => t.id),
+    ids = before.filter((i) => i !== drag);
+  if (!drag) return;
+  ids.splice(before.indexOf(id), 0, drag);
+  drag = null;
+  act("queue/order", { before, task_ids: ids });
+}
+const paths = [
+  "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+  "M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1",
+  "M3 3v18h18M7 6h8M10 11h10M7 16h5",
+  "M12 3l10 9-10 9L2 12z M9 12l2 2 4-4",
+  "M3 11a9 9 0 1 1 2 7M3 5v6h6 M12 7v5l3 2",
+  "M5 3h10l4 4v14H5z M9 11h6M9 15h5",
+  "M3 5h7l2 3h9v12H3z",
+  "M3 12h4l3-8 4 16 3-8h4",
+  "M21 12a9 9 0 1 1-9-9M9 11l3 3 9-10",
+  "M20 10a8 8 0 1 0-1 7M20 4v6h-6",
+  "M21 13a9 9 0 1 1-10-10 8 8 0 0 0 10 10z",
+  "M3 13l4-9h10l4 9v7H3z M3 13h6l1 3h4l1-3h6",
+  "M5 5v10a4 4 0 0 0 4 4h6 M12 5h6v6 M18 5l-9 9",
+];
+const icon = (i) =>
+  `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[i]}"/></svg>`;
+document
+  .querySelectorAll(".logo")
+  .forEach(
+    (e) =>
+      (e.innerHTML =
+        '<svg viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="#6351df"/><path d="M9 14L19 7H27L9 20ZM9 24L27 11V17L9 30ZM20 23L27 19V29Z" fill="white"/></svg>Runloom'),
+  );
+$("refresh").innerHTML = icon(9);
+$("theme").innerHTML = icon(10);
+document.documentElement.classList.toggle(
+  "dark",
+  localStorage.theme === "dark",
+);
+function toggleTheme() {
+  localStorage.theme = document.documentElement.classList.toggle("dark")
+    ? "dark"
+    : "light";
+}
+function go(i) {
+  if ($("extraTabs")) $("extraTabs").hidden = true;
+  page = i;
+  $("search").value = "";
+  render();
+  window.scrollTo(0, 0);
+}
+const phaseName = (p) =>
+  ({
+    grill: "制定规格",
+    "contract-review": "规格评审",
+    develop: "开发",
+    review: "独立评审",
+    fix: "修复",
+    "re-verify": "复验",
+    "product-review": "产品验收",
+    evidence: "证据归档",
+    done: "已完成",
+    dropped: "已放弃",
+  })[p] || esc(p);
+const matches = (t) =>
+  [t.title, t.project, t.run]
+    .join(" ")
+    .toLowerCase()
+    .includes($("search").value.trim().toLowerCase());
+
+function moveButtons(t) {
+  if (!owner) return "";
+  const i = Q.indexOf(t);
+  if (i < 0) return "";
+  return `<span class=moves>
+    <button aria-label="上移" ${i ? "" : "disabled"} onclick="shiftTask(${i},-1)">↑</button>
+    <button aria-label="下移" ${i + 1 < Q.length ? "" : "disabled"} onclick="shiftTask(${i},1)">↓</button>
+  </span>`;
+}
+function shiftTask(i, offset) {
+  const before = Q.map((t) => t.id);
+  const ids = before.slice();
+  const j = i + offset;
+  if (!ids[i] || !ids[j]) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  act("queue/order", { before, task_ids: ids });
+}
+function weakTag(history) {
+  return history?.some((h) => h.weak)
+    ? '<span class="tag danger">同模型评审 · 独立性不足</span>'
+    : "";
+}

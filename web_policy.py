@@ -1,6 +1,9 @@
 """Deployment-wide public test scope shared by the pilot, collector and API."""
 
-import os, re, json, hashlib
+import os
+import re
+import json
+import hashlib
 
 
 def scope():

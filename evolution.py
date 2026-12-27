@@ -2,6 +2,7 @@
 
 import hashlib
 import diagnostics
+from verdicts import ACCEPTED, triage_open
 import json
 import re
 import uuid
@@ -79,9 +80,9 @@ def init(q):
 def signal(x):
     if "NOT_RUN" in x["report"]:
         return "NOT_RUN"
-    if x["verdict"] not in ("APPROVED", "PASS"):
+    if x["verdict"] not in ACCEPTED:
         return x["verdict"]
-    if x["phase"] == "review" and "TRIAGE" in x["report"]:
+    if x["phase"] == "review" and triage_open(x["report"]):
         return "TRIAGE"
     if re.search(r"(?m)^LESSON: .+", x["report"]):
         return "LESSON"
@@ -279,7 +280,10 @@ def assess(q, project):
         if any(x["dropped"] for x in obs):
             finish(q, p, "reverted", "观察期出现放弃运行，恢复原流程", "system")
         elif len(obs) >= TRIAL_SIZE:
-            rate = lambda data: sum(x["bad"] for x in data) / len(data)
+
+            def rate(data):
+                return sum(x["bad"] for x in data) / len(data)
+
             keep = rate(obs) < rate(base)
             finish(
                 q,
@@ -500,9 +504,12 @@ def overview(q):
             )
             p["excluded"] = []
             p["observed"] = sample(q, p["project"], p["id"], p["excluded"])
-            if p["status"] in ("retained", "reverted") and not q(
-                "select 1 from trial_exclusions where proposal=?", (p["id"],)
-            ).fetchone():
+            if (
+                p["status"] in ("retained", "reverted")
+                and not q(
+                    "select 1 from trial_exclusions where proposal=?", (p["id"],)
+                ).fetchone()
+            ):
                 p["excluded"] = None
     return dict(
         proposals=items,

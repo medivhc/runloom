@@ -14,6 +14,67 @@ import httpx
 from playwright.sync_api import sync_playwright
 
 
+def mobile_order(browser, base, token, errors):
+    page = browser.new_page(
+        viewport={"width": 390, "height": 844},
+        is_mobile=True,
+        has_touch=True,
+        reduced_motion="reduce",
+    )
+    page.set_default_timeout(7000)
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.goto(base)
+    page.fill("#auth input", token)
+    page.tap("#auth button")
+    page.tap("#tabs > button:nth-child(2)")
+    assert page.locator("#tabs > button").all_text_contents() == [
+        "总览",
+        "队列",
+        "甘特",
+        "决策",
+        "进化",
+        "更多",
+    ]
+    assert page.evaluate(
+        'getComputedStyle(document.querySelector("#add")).transitionDuration === "0s"'
+    )
+    rows = page.locator("[draggable=true]")
+    rows.first.get_by_text("two", exact=True).wait_for()
+    rows.first.get_by_role("button", name="下移").tap()
+    rows.first.get_by_text("one", exact=True).wait_for()
+    rows.nth(1).get_by_role("button", name="上移").tap()
+    rows.first.get_by_text("two", exact=True).wait_for()
+    page.close()
+
+
+def forecast_and_age(page):
+    result = page.evaluate("""() => {
+        const now = Date.now();
+        const prior = new Date(now - 180000).toISOString();
+        const tasks = [
+          {id:"done",status:"done",run:"ready"},
+          ...["a","b","c","d","e"].map((id,i) => ({
+            id, project:id, status:"queued", eta:1, dep: i===0 ? "done" : i===4 ? "b" : null
+          }))
+        ];
+        const {forecast,ends} = schedule(now, {
+            tasks, runs:[], projects:[{name:"a",worker:"w"},{name:"b",worker:"w"}],
+            decisions:[{run:"ready",target:"done",choice:"approve",resolved:prior}]
+        });
+        const ago = hours => new Date(now - hours*3600000).toISOString();
+        return {
+          starts: [...forecast.values()].map(([t]) => t-now),
+          completed: ends.get("done") === Date.parse(prior),
+          ages: ageLabel(ago(.5)).includes("warn") && ageLabel(ago(2)).includes("danger"),
+          waits: decisionWait(ago(24)).includes("warn") && decisionWait(ago(72)).includes("danger"),
+          weak: weakTag([{weak:true}]).includes("danger"),
+          globalAge: $("who").textContent.includes("数据年龄"),
+        };
+    }""")
+    assert result.pop("starts") == [0, 60000, 0, 0, 120000]
+    assert all(result.values()), result
+
+
 def check(base, team):
     def post(op, actor, **data):
         response = httpx.post(
@@ -29,7 +90,7 @@ def check(base, team):
     post(
         "heartbeat",
         "worker",
-        projects=["nexus-next"],
+        projects=["nexus-next", "probe"],
         routes={"default": "test-model", "review": "review-model"},
     )
     with sync_playwright() as p:
@@ -43,6 +104,12 @@ def check(base, team):
         page.click("#auth button")
         page.wait_for_selector(".score")
         assert page.inner_text(".score") == "3"
+        forecast_and_age(page)
+        page.get_by_text("设置额度", exact=True).click()
+        page.fill("#quotaForm [name=limit]", "100")
+        page.fill("#quotaForm [name=reset]", "2099-01-01T00:00")
+        page.click("#quotaForm button")
+        page.get_by_text("已使用 0.0%", exact=True).wait_for()
         page.click("#theme")
         page.reload()
         page.wait_for_selector("html.dark #add")
@@ -59,6 +126,7 @@ def check(base, team):
         page.fill("#search", "one")
         assert rows.count() == 1
         page.fill("#search", "")
+        mobile_order(browser, base, team["owner"], errors)
         job = post("claim", "worker", projects=["nexus-next"])
         assert job["task"]["title"] == "two"
         post(
@@ -67,11 +135,15 @@ def check(base, team):
             run=job["run"],
             lease=job["lease"],
             session="check",
-            model="fixture",
+            model="test-model",
             verdict="PASS",
             report="<b>report</b>",
+            usage={"input": 2, "output": 4, "usd": 80},
         )
         page.reload()
+        page.locator(".tag.warn").get_by_text("额度预警 80.0%", exact=True).or_(
+            page.locator(".tag.warn", has_text="额度预警 80.0%")
+        ).first.wait_for()
         page.locator("nav button").nth(5).click()
         page.locator("#body .row button").first.click()
         page.locator("dialog pre").first.wait_for()
@@ -113,9 +185,10 @@ def check(base, team):
             run=next_job["run"],
             lease=next_job["lease"],
             session="audit",
-            model="other",
-            report="NOT_RUN",
+            model="review-model",
+            report="NOT_RUN\nTRIAGE: open=0",
             verdict="PARTIAL",
+            usage={"input": 1, "output": 3, "usd": 15},
         )
         subprocess.run(
             [sys.executable, "coordinator.py", "once"],
@@ -178,16 +251,25 @@ def check(base, team):
         page.keyboard.press("Escape")
         page.locator("nav button").first.click()
         page.get_by_text("数据年龄", exact=False).first.wait_for()
+        page.locator(".tag.danger", has_text="额度即将用尽 95.0%").wait_for()
         for width in [1366, 390]:
             page.set_viewport_size({"width": width, "height": 844})
             for i in range(10):
-                page.locator("nav button").nth(i).click()
+                if width == 390:
+                    if i >= 5:
+                        page.click("#moreTabs")
+                        page.locator("#extraTabs button").nth(i - 5).click()
+                    else:
+                        page.locator("#tabs > button").nth(i).click()
+                else:
+                    page.locator("nav button").nth(i).click()
                 assert page.evaluate(
                     "document.documentElement.scrollWidth <= innerWidth"
                 )
         post(
             "tasks", "member", title="isolated fault", project="probe", grade="S", eta=1
         )
+        page.set_viewport_size({"width": 1366, "height": 844})
         fault = post("claim", "worker", projects=["probe"])
         post(
             "result",
@@ -195,7 +277,7 @@ def check(base, team):
             run=fault["run"],
             lease=fault["lease"],
             session="fault",
-            model="fixture",
+            model="test-model",
             verdict="BLOCKED",
             report="isolated test fault",
         )
@@ -213,6 +295,9 @@ def check(base, team):
         assert "其中异常 1 个" in summary and "开发、独立评审" in summary
         assert "历史实验" in page.evaluate("trialExclusions(null)")
         assert not errors, errors
+        print(
+            "Touch reorder, quota thresholds, freshness, weak review, decision age, reduced motion and Gantt lanes passed in Chromium emulation"
+        )
         browser.close()
 
 
@@ -231,7 +316,7 @@ if __name__ == "__main__":
                 "--log-level",
                 "warning",
             ],
-            env=dict(os.environ, DATA=data),
+            env=dict(os.environ, DATA=data, RUNLOOM_LEASE_TTL="180"),
             pass_fds=(sock.fileno(),),
         )
         try:

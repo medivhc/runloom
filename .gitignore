@@ -11,3 +11,4 @@ wheels/
 .env.*
 *.pem
 *.key
+.ruff_cache/

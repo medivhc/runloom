@@ -1,0 +1,199 @@
+"""Bind each submitted report to its lease, registered route and decision gates."""
+
+import json
+from collections.abc import Callable
+from fastapi.responses import JSONResponse
+
+import delivery
+import evolution
+from verdicts import ACCEPTED, triage_open, valid
+
+
+def init(q: Callable) -> None:
+    q("create table if not exists claim_routes(run text primary key,model text)")
+
+
+def route(q: Callable, actor: str, phase: str) -> str | None:
+    row = q("select routes from agents where name=?", (actor,)).fetchone()
+    routes = json.loads(row[0]) if row else {}
+    return routes.get(phase, routes.get("default"))
+
+
+def bind(q: Callable, actor: str, run: str, phase: str) -> None:
+    q("insert or replace into claim_routes values(?,?)", (run, route(q, actor, phase)))
+
+
+def submit(
+    q: Callable,
+    a: str,
+    b: dict,
+    ts: list,
+    *,
+    check: Callable,
+    now: Callable,
+    audit: Callable,
+    decision: Callable,
+    nextphase: Callable,
+    chain: Callable,
+) -> bool | str | JSONResponse:
+    ticket = b.get("delivery")
+    if ticket is not None:
+        check(
+            isinstance(ticket, str) and len(ticket) == 32 and ticket.isalnum(),
+            "无效交卷编号",
+            422,
+        )
+        previous = q(
+            "select * from receipts where worker=? and id=?", (a, ticket)
+        ).fetchone()
+        if previous:
+            check(previous["digest"] == delivery.digest(b), "交卷内容发生变化")
+            count = q(
+                "select json_array_length(history) from runs where id=?",
+                (previous["run"],),
+            ).fetchone()[0]
+            return True if count == previous["n"] else "historical"
+    r = q(
+        "select * from runs where id=? and worker=? and lease=?",
+        (b.get("run"), a, b.get("lease")),
+    ).fetchone()
+    check(r)
+    t = next(x for x in ts if x["run"] == r["id"])
+    p = r["phase"]
+    h = json.loads(r["history"])
+    v = b.get("verdict")
+    m = b.get("model")
+    check(
+        valid(v)
+        and isinstance(m, str)
+        and m.strip()
+        and isinstance(b.get("report"), str)
+        and b["report"].strip()
+        and isinstance(b.get("session"), str)
+        and b["session"].strip(),
+        "交卷不完整",
+        422,
+    )
+    pinned = q("select model from claim_routes where run=?", (r["id"],)).fetchone()
+    if not pinned or pinned[0] != m or route(q, a, p) != m:
+        # Returning instead of raising preserves the audit record in this transaction.
+        audit(q, a, "拒绝交卷 · 模型路由不符 " + p, r["id"])
+        return JSONResponse(
+            {"detail": "交卷模型与领取时或当前心跳路由不符"}, status_code=409
+        )
+    opened = triage_open(b["report"]) if p == "review" else None
+    check(p != "review" or opened is not None, "须填写唯一一行 TRIAGE: open=N", 422)
+    check(all(x["session"] != b["session"] for x in h), "必须换会话")
+    if p == "contract-review" and v != "BLOCKED":
+        check(
+            m != next(x["model"] for x in reversed(h) if x["phase"] == "grill"),
+            "规格评审必须换模型",
+        )
+    weak = p in ["review", "re-verify"] and any(
+        x["model"] == m and x["phase"] in ["develop", "fix"] for x in h
+    )
+    learning = evolution.binding(q, r["id"], t["grade"])
+    receipt = b.get("context_ack", {})
+    ack = (
+        bool(learning["experiment"])
+        and receipt
+        == {
+            "version": learning["version"],
+            "rules": [x["id"] for x in learning["rules"]],
+        }
+        and any(x["id"] == learning["experiment"] for x in learning["rules"])
+    )
+    usage = b.get("usage")
+    if usage is not None:
+        check(
+            isinstance(usage, dict)
+            and set(usage) <= {"input", "output", "usd"}
+            and all(
+                type(usage.get(k)) is int and 0 <= usage[k] < 10**12
+                for k in ("input", "output")
+            )
+            and type(usage.get("usd", 0)) in (int, float)
+            and 0 <= usage.get("usd", 0) < 10**8,
+            "无效用量",
+            422,
+        )
+    h.append(
+        dict(
+            usage=usage,
+            context_ack=ack,
+            phase=p,
+            started=r["started"],
+            at=now(),
+            by=a,
+            model=m,
+            session=b["session"],
+            weak=weak,
+            triage_open=opened,
+            verdict=v,
+            report=b["report"],
+        )
+    )
+    i = r["id"]
+    q("update runs set history=? where id=?", (json.dumps(h), i))
+    if ticket is not None:
+        q(
+            "insert into receipts values(?,?,?,?,?)",
+            (a, ticket, delivery.digest(b), i, len(h)),
+        )
+    evolution.capture(q, i, len(h), h[-1])
+    audit(q, a, p + " " + v, i)
+    advance(
+        q, i, p, t["grade"], v, b["report"], weak, opened, decision, nextphase, chain
+    )
+    return True
+
+
+def advance(
+    q: Callable,
+    run: str,
+    phase: str,
+    grade: str,
+    verdict: str,
+    report: str,
+    weak: bool,
+    opened: int | None,
+    decision: Callable,
+    nextphase: Callable,
+    chain: Callable,
+) -> None:
+    reasons = []
+    if weak:
+        reasons.append("同模型评审，须负责人确认放行")
+    if opened:
+        reasons.append(f"TRIAGE 有 {opened} 个开放项，须负责人确认处置")
+    if verdict == "BLOCKED":
+        target = phase
+        reasons.append("执行受阻，核查后重试 " + phase)
+    elif phase == "review" and verdict == "CHANGES_REQUESTED":
+        target = "fix"
+    elif verdict not in ACCEPTED:
+        target = {
+            "contract-review": "grill",
+            "re-verify": "fix",
+            "product-review": "fix",
+        }.get(phase, phase)
+        reasons.append(phase + " " + verdict)
+    elif phase == "review":
+        target = "evidence" if grade == "S" else "re-verify"
+    elif phase == "contract-review":
+        target = "develop"
+        reasons.append("确认范围并批准开发")
+    elif phase == "evidence":
+        if "NOT_RUN" in report:
+            target = "evidence"
+            reasons.append("存在未验证项，要求重新核查")
+        else:
+            target = "done"
+            reasons.append("验收归档（不执行合并或发布）")
+    else:
+        sequence = chain(grade)
+        target = sequence[sequence.index(phase) + 1]
+    if reasons:
+        decision(q, run, "；".join(reasons), target)
+    else:
+        nextphase(q, run, target)

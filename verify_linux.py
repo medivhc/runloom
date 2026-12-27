@@ -1,7 +1,9 @@
 """Read-only localhost concurrency and authorization checks for the ten-seat pilot."""
 
 from concurrent.futures import ThreadPoolExecutor
-import json, urllib.request, urllib.error
+import json
+import urllib.request
+import urllib.error
 from pathlib import Path
 
 team = json.loads(Path("data/team.json").read_text())

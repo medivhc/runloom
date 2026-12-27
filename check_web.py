@@ -1,6 +1,12 @@
 """Run existing nexus-next Web tests in a detached worktree and record the summary locally."""
 
-import json, os, re, subprocess as sp, sys, tempfile, urllib.request
+import json
+import os
+import re
+import subprocess as sp
+import sys
+import tempfile
+import urllib.request
 from pathlib import Path
 from web_policy import policy
 

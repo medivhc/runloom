@@ -1,9 +1,14 @@
 """OpenCode Go input-only reviewer for explicitly enabled, public test repos."""
 
-import json, os, subprocess, tempfile, urllib.request
+import json
+import os
+import subprocess
+import tempfile
+import urllib.request
 from pathlib import Path
 from contextvars import ContextVar
 import math
+from verdicts import valid
 
 usage = ContextVar("usage", default=None)
 
@@ -165,8 +170,7 @@ def review(phase, model, prompt, key):
         not isinstance(obj, dict)
         or not isinstance(obj.get("report"), str)
         or not obj["report"].strip()
-        or obj.get("verdict")
-        not in ("PASS", "APPROVED", "FAIL", "BLOCKED", "PARTIAL", "CHANGES_REQUESTED")
+        or not valid(obj.get("verdict"))
     ):
         raise ValueError("Invalid Go report")
     return {"report": obj["report"], "verdict": obj["verdict"]}, session

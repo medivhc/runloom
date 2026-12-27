@@ -1,0 +1,270 @@
+const kinds = {
+  knowledge: "项目知识",
+  task: "项目改进",
+  experiment: "流程实验",
+};
+const stages = {
+  pending: "待审核",
+  active: "已生效",
+  queued: "已入队",
+  stale: "待复核",
+  rejected: "已拒绝",
+  retired: "已撤回",
+  superseded: "已替代",
+  trial: "观察中",
+  retained: "已保留",
+  reverted: "已回滚",
+  open: "待拆解",
+};
+const rate = (items) =>
+  items.length
+    ? Math.round((100 * items.filter((x) => x.bad).length) / items.length) + "%"
+    : "暂无样本";
+function statusTag(s) {
+  return `<span class="tag ${["active", "retained", "queued"].includes(s) ? "ok" : ["pending", "stale", "open"].includes(s) ? "warn" : ""}">${stages[s] || esc(s)}</span>`;
+}
+function operatorCard() {
+  const ops = state.evolution.operators;
+  return panel(
+    "协调 Agent",
+    ops
+      .map((op) => {
+        const recent = Date.now() - Date.parse(op.seen) < 145000;
+        const brief = JSON.parse(op.summary);
+        return `<div class=row><span class=symbol>${icon(7)}</span><div class=grow><b>${esc(op.name)}</b> <span class="tag ${recent ? "ok" : "warn"}">${recent ? "巡检中" : "巡检超时"}</span><br><small>${brief.go_project ? "OpenCode Go 已配置 · " + esc(brief.go_project) : "规则规划"} · 最近巡检 ${fmt(op.seen)} · 队列 ${brief.queue} · 执行中 ${brief.running} · 运行决策 ${brief.decisions} · 改进提案 ${brief.suggested}</small>${(brief.escalations || []).map((x) => `<p class="tag warn">${esc(x.project)} · ${phaseName(x.phase)} · ${esc(x.signal)} 已在 ${x.count} 个运行中出现，请人工复核</p>`).join("")}</div></div>`;
+      })
+      .join("") || "<div class=row>尚未收到协调 Agent 巡检结果</div>",
+    page === 8 ? null : 8,
+    "查看进化记录",
+  );
+}
+function followup(id) {
+  const t = id && task(id);
+  if (!t) return "";
+  const label = esc(labels[t.status] || t.status);
+  return t.run
+    ? `<button class=link onclick="details('${t.run}')">${label} ↗</button>`
+    : `<span class=tag>${label}</span>`;
+}
+function trialExclusions(items) {
+  if (items == null) return "<small>历史实验未记录排除明细</small><br>";
+  if (!items.length) return "";
+  return `<details><summary>未计入观察的运行 ${items.length} 个，其中异常 ${items.filter((x) => x.bad).length} 个</summary>${items
+    .map(
+      (x) =>
+        `<div><button class=link onclick="details('${x.run}')">${esc(x.run)} ↗</button> ${x.bad ? "含异常 · " : ""}${x.missing.length ? "缺少有效回执 · " + x.missing.map(phaseName).join("、") : "无阶段记录"}</div>`,
+    )
+    .join("")}</details>`;
+}
+function ideaRow(p, compact = false) {
+  const proof = p.proof.split(":");
+  const control =
+    owner && p.status === "pending"
+      ? `<button onclick="inspectIdea('${p.id}')">核查提案</button>`
+      : owner && ["retained", "trial", "active"].includes(p.status)
+        ? `<button onclick="handleIdea('${p.id}','revert')">${p.kind === "knowledge" ? "撤回" : "回滚"}</button>`
+        : "";
+  return `<div class=row><div class=grow><span class=tag>${kinds[p.kind]}</span> ${p.task ? followup(p.task) : statusTag(p.status)} <small>${esc(p.project)}</small><p><b>${esc(p.summary)}</b></p>${p.kind === "experiment" ? `<p>${esc(p.change)}</p><small>异常运行占比　基线 ${rate(p.baseline)}（${p.baseline.length}） → 观察 ${rate(p.observed)}（${p.observed.length}/3）</small><br>${trialExclusions(p.excluded)}` : ""}<small>${esc(p.author)} · ${phaseName(proof[1])} · ${fmt(p.created)} ${p.status === "pending" ? decisionWait(p.created) : ""}<br>${esc(p.reason)}${p.category ? " · " + knowledgeLabels[p.category] + " · " + knowledgeLabels[p.confidence] + " · " + esc(p.reviewer) : ""}${p.kind === "knowledge" ? " · 匹配 " + (p.scope === "*" ? "整个项目" : esc(p.scope)) : ""}</small></div><div class=actions><button class=link onclick="details('${p.source}')">来源 ↗</button>${control}</div></div>`;
+}
+const knowledgeLabels = {
+  fact: "事实",
+  decision: "决策",
+  pattern: "模式",
+  "anti-pattern": "反模式",
+  procedure: "操作步骤",
+  question: "开放问题",
+  verified: "已验证",
+  observed: "已观察",
+  hypothesized: "未验证假设",
+};
+function classify(p) {
+  if (p.kind !== "knowledge") return "";
+  const options = (keys) =>
+    keys
+      .map((k) => `<option value="${k}">${knowledgeLabels[k]}</option>`)
+      .join("");
+  return `<div class=flex><label>类别<select id=knowledgeType>${options(["pattern", "fact", "decision", "anti-pattern", "procedure", "question"])}</select></label><label>置信度<select id=confidence>${options(["observed", "verified", "hypothesized"])}</select></label></div><small>开放问题须选未验证假设。核对适用范围后再批准。</small>`;
+}
+async function inspectIdea(id) {
+  const p = state.evolution.proposals.find((x) => x.id === id);
+  const n = Number(p.proof.split(":")[0]);
+  let report;
+  try {
+    report = (await api("runs/" + p.source)).history[n - 1];
+    if (!report || !report.report) throw Error("报告正文不可用");
+  } catch (error) {
+    return alert("无法核查证据 · " + error.message);
+  }
+  const prior = state.evolution.proposals.find(
+    (x) =>
+      x.status === "active" &&
+      p.kind === "knowledge" &&
+      x.project === p.project &&
+      p.scope !== "*" &&
+      x.scope === p.scope,
+  );
+  const effect =
+    p.kind === "task"
+      ? "批准后在当前项目队尾添加 M 级改进任务，预计 60 分钟。"
+      : p.kind === "experiment"
+        ? esc(p.change) +
+          " 限本项目 S 级，至少 2 个基线样本，观察 3 个新运行。异常比例未降低或出现放弃时回滚。风险是增加上下文成本。"
+        : prior
+          ? "将替代 " + esc(prior.summary)
+          : "将在下次匹配的任务书中注入摘要，90 天后重新核查。";
+  show(
+    `<h3>核查${kinds[p.kind]}</h3><b>${esc(p.summary)}</b><p>${effect}</p>${classify(p)}<small>${esc(p.project)} / ${p.source} · 第 ${n} 份报告 · ${phaseName(report.phase)}</small><pre>${esc(report.report)}</pre><small>SHA-256 · ${esc(p.proof.split(":")[2])}</small><p><label><input type=checkbox id=verified style="width:auto"> 已独立核对原始证据、隐私及变更范围</label></p><div class=flex><button onclick="handleIdea('${id}','reject')">拒绝</button><button class=main onclick="handleIdea('${id}','approve','${prior?.id || ""}')">批准${kinds[p.kind]}</button></div>`,
+  );
+}
+function handleIdea(id, action, replace) {
+  if (action === "approve" && !$("verified").checked)
+    return alert("请先完成证据核查");
+  if (
+    action !== "approve" &&
+    !confirm(action === "reject" ? "确认拒绝提案？" : "确认停止应用此项改进？")
+  )
+    return;
+  act("evolution/resolve", {
+    id,
+    action,
+    replace,
+    category: $("knowledgeType")?.value,
+    confidence: $("confidence")?.value,
+    verified: action === "approve",
+  });
+}
+function goalForm(g) {
+  show(
+    `<h3>${g ? "补充目标" : "交给协调 Agent"}</h3><form id=goalform>项目标识<input name=project required maxlength=80 ${g ? "readonly" : ""} value="${esc(g?.project || state.projects[0]?.name || state.web_policy.project)}">目标和验收标准<textarea name=goal required maxlength=1000 rows=5 placeholder="例如：先补充倒计时边界回归测试；然后核对移动端倒计时文案">${esc(g?.goal)}</textarea>${owner ? '<label><input type=checkbox id=external style="width:auto"> 允许将本次公开目标发给 OpenCode Go 规划（可能用于训练，未配置或失败时回退到规则）</label>' : ""}<p class=muted>内置协调者按明确步骤拆分和估时，通常 1 分钟内提交草案。负责人批准后才会入队。请勿填写凭据。</p><button class=main>提交目标</button></form>`,
+  );
+  $("goalform").onsubmit = (e) => {
+    e.preventDefault();
+    const b = Object.fromEntries(new FormData(e.target));
+    b.external = $("external")?.checked || false;
+    act(
+      g ? "goals/resolve" : "goals",
+      g
+        ? { id: g.id, action: "revise", goal: b.goal, external: b.external }
+        : b,
+    );
+  };
+}
+function goalRow(g) {
+  const steps = JSON.parse(g.plan || "[]");
+  const actions =
+    owner && ["pending", "open"].includes(g.status)
+      ? `<div class=actions><button onclick="goalForm(state.evolution.goals.find(x=>x.id==='${g.id}'))">补充目标</button><button onclick="if(confirm('拒绝此目标？'))act('goals/resolve',{id:'${g.id}',action:'reject'})">拒绝</button>${g.status === "pending" ? `<button class=main onclick="if(confirm('确认按此顺序加入队尾？在线执行机可自动领取。'))act('goals/resolve',{id:'${g.id}',action:'approve'})">批准入队</button>` : ""}</div>`
+      : "";
+  return `<div class=row><div class=grow>${statusTag(g.status)} <small>${esc(g.project)} · ${esc(g.author)} · ${fmt(g.created)}</small> ${g.status === "pending" ? decisionWait(g.created) : ""}<p><b>${esc(g.goal)}</b></p>${steps.length ? "<small>" + esc(g.operator) + " · 依次执行</small>" : ""}${steps.map((s, i) => `<p>${i + 1}. ${esc(s.title)} <small>${s.grade} · ${s.eta} 分钟</small> ${followup(s.task)}</p>`).join("")}</div>${actions}</div>`;
+}
+function learning(r) {
+  const l = r.learning;
+  return `<div class=learning><small>工作流 v${l.version} · 项目知识 ${l.knowledge.length} 条 · 附加检查 ${l.rules.length} 项</small>${l.rules.map((x) => `<p>${esc(x.text)}</p>`).join("")}${l.knowledge
+    .map(
+      (k) =>
+        `<p>${statusTag(k.status)} ${esc(k.summary)} ${
+          k.feedback
+            ? "<small>" +
+              { used: "已使用", wrong: "已纠错", unused: "未用到" }[
+                k.feedback
+              ] +
+              "</small>"
+            : state.actor.startsWith("viewer")
+              ? ""
+              : [
+                  ["used", "用到了"],
+                  ["unused", "未使用"],
+                  ["wrong", "已过时"],
+                ]
+                  .map(
+                    ([v, t]) =>
+                      `<button class=link onclick="giveFeedback('${r.id}','${k.id}','${v}')">${t}</button>`,
+                  )
+                  .join("")
+        }</p>`,
+    )
+    .join("")}</div>`;
+}
+async function giveFeedback(run, entry, feedback) {
+  if (feedback === "wrong" && !confirm("此操作会暂停该知识的后续注入，继续？"))
+    return;
+  try {
+    await api("evolution/feedback", { run, entry, feedback });
+    clearTimeout(liveTimer);
+    if (liveId === run) refreshRun(run);
+  } catch (e) {
+    alert(e.message);
+  }
+}
+function evolutionView() {
+  const e = state.evolution,
+    p = e.proposals;
+  const knowledge = p.filter((x) => x.kind !== "experiment");
+  const flow = p.filter((x) => x.kind === "experiment");
+  const total = e.counts.reduce((a, x) => a + x.n, 0);
+  const used = e.counts.find((x) => x.feedback === "used")?.n || 0;
+  return (
+    operatorCard() +
+    `<div class=stats>${[
+      ["待审核提案", p.filter((x) => x.status === "pending").length],
+      ["有效知识", p.filter((x) => x.status === "active").length],
+      ["已用 / 已注入", used + " / " + total],
+      ["实验观察中", flow.filter((x) => x.status === "trial").length],
+    ]
+      .map(
+        ([k, v]) =>
+          `<section style="padding:16px;margin:0"><small>${k}</small><b>${v}</b></section>`,
+      )
+      .join("")}</div>` +
+    "<div class=cols><div>" +
+    group(
+      "项目知识与改进",
+      knowledge.map((x) => ideaRow(x)),
+      "暂无项目提案",
+    ) +
+    group(
+      "工作流实验",
+      flow.map((x) => ideaRow(x)),
+      "同类异常发生在两个不同运行后，协调者会提出实验",
+    ) +
+    "</div><div>" +
+    group(
+      "项目诊断 · 按累计耗时排序",
+      (e.diagnostics || []).map(
+        (d) =>
+          `<div class=row><div class=grow><b>${esc(d.project)}</b> · ${d.runs} 次运行 · ${d.stages} 个阶段<p>修复 ${d.fixes} 轮 · 弱评审 ${d.weak} 次 · 含未验证项 ${d.not_run}/${d.stages}</p><small>决策 ${d.decisions} 次 · 待处理 ${d.pending} · 已知等待合计 ${d.wait_s} 秒 · 缺时长 ${d.unknown_waits} 次</small>${d.phases.map((x) => `<p>${phaseName(x.phase)} · ${x.total_s} 秒 <small>中位 ${x.median_s} 秒 / ${x.count} 次</small></p>`).join("")}${d.repeated.map((x) => `<p class="tag warn">${phaseName(x.phase)} · ${esc(x.signal)} · ${x.runs.length} 个运行</p>`).join("")}</div></div>`,
+      ),
+    ) +
+    group(
+      "采集的阶段信号",
+      e.captures
+        .slice(0, 20)
+        .map(
+          (x) =>
+            `<div class=row><div class=grow><b>${esc(x.project)}</b> · ${phaseName(x.phase)}<br><small>${fmt(x.at)}</small></div><button class=link onclick="details('${x.run}')">${esc(x.signal)} ↗</button></div>`,
+        ),
+    ) +
+    group(
+      "流程版本记录",
+      e.versions.map(
+        (v) =>
+          `<div class=row><div class=grow><b>v${v.id} · ${esc(v.project)}</b> ${statusTag(v.event)}<br><small>${fmt(v.at)}</small></div></div>`,
+      ),
+      "尚未应用流程变更",
+    ) +
+    "</div></div>"
+  );
+}
+function goalsView() {
+  return (
+    operatorCard() +
+    (!state.actor.startsWith("viewer")
+      ? '<button class=main style="margin-bottom:18px" onclick="goalForm()">＋ 提交目标</button>'
+      : "") +
+    group(
+      "目标与拆解",
+      state.evolution.goals.map(goalRow),
+      "提交目标，等待协调 Agent 提交执行方案",
+    )
+  );
+}

@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import time
 import urllib.error
 import uuid
@@ -57,10 +56,11 @@ def send(path, url, files, call):
             ack = call("result", body)
             break
         except urllib.error.HTTPError as exc:
-            if exc.code == 409:
+            # Immutable outbox entries cannot heal a conflict or validation error.
+            if exc.code in (409, 413, 422):
                 path.rename(path.with_name("unconfirmed-" + body["delivery"] + ".json"))
                 print(
-                    "Lease or payload conflict; isolated result",
+                    f"Submission rejected (HTTP {exc.code}); isolated result",
                     path.parent.name,
                     flush=True,
                 )

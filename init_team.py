@@ -1,6 +1,8 @@
 """Provision one owner, eight members and one viewer without rotating existing tokens."""
 
-import json, os, secrets
+import json
+import os
+import secrets
 from pathlib import Path
 
 os.umask(0o077)

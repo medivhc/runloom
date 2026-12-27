@@ -21,7 +21,12 @@ def verify():
         raise SystemExit("Requires public test revision dbb1984f51 and Go credentials")
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
-        os.environ.update(DATA=temp, RUNLOOM_OPERATOR="0", RUNLOOM_WEB_ONLY="1")
+        os.environ.update(
+            RUNLOOM_LEASE_TTL="900",
+            DATA=temp,
+            RUNLOOM_OPERATOR="0",
+            RUNLOOM_WEB_ONLY="1",
+        )
         import app
 
         repo = root / "repo"
@@ -48,6 +53,7 @@ def verify():
                     "claim/web", "worker", projects=["nexus-next"], policy=policy["key"]
                 )
 
+            post("heartbeat", "worker", **worker.capabilities(cfg))
             task = post(
                 "tasks",
                 project="nexus-next",
@@ -68,7 +74,7 @@ def verify():
                     raise RuntimeError(result["report"])
             coordinator.cycle(lambda op, b=None: post(op, "coordinator", **(b or {})))
             state = post("state")
-            run = state["runs"][0]
+            run = post("runs/" + state["runs"][0]["id"])
             folder = root / "runs" / run["id"]
             diff = worker.git(
                 folder / "src", "diff", (folder / "base").read_text().strip()

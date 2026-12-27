@@ -25,6 +25,7 @@ def simulate(src, directory, output):
     worker.git(repo, "config", "user.name", "Runloom test")
     worker.git(repo, "config", "user.email", "test@example.org")
     cfg["projects"][PROJECT] = repo
+    os.environ["RUNLOOM_LEASE_TTL"] = "900"
     os.environ["DATA"] = str(directory / "service")
     import app
 
@@ -42,6 +43,7 @@ def simulate(src, directory, output):
     title = (
         "R139 提取 secondsLeft 剩余毫秒变量 remainingMs，保持原有舍入、分钟边界与文案。"
     )
+    post("heartbeat", **worker.capabilities(cfg))
     post("tasks", "member", title=title, grade="S", project=PROJECT, eta=5)
     original = "const s = Math.max(0, Math.round((deadlineMs - now) / 1000));"
     faulty = "const remainingMs = deadlineMs - now;\n  const s = Math.max(0, Math.floor(remainingMs / 1000));"
@@ -60,7 +62,7 @@ def simulate(src, directory, output):
 
     def reviewer(phase, model, prompt, key):
         # Deliberately wrong PASS in review: the independent assertion must win.
-        return dict(verdict="PASS", report="模拟评审通过"), phase
+        return dict(verdict="PASS", report="模拟评审通过\nTRIAGE: open=0"), phase
 
     with patch("go_review.run", generate), patch("go_review.review", reviewer):
         for phase in ["develop", "review", "fix", "re-verify", "evidence"]:
@@ -99,7 +101,7 @@ def simulate(src, directory, output):
             json.dumps(
                 [
                     dict(phase=h["phase"], verdict=h["verdict"], session=h["session"])
-                    for h in state["runs"][0]["history"]
+                    for h in post("runs/" + job["run"], "owner")["history"]
                 ],
                 indent=2,
             ),

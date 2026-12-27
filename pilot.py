@@ -43,6 +43,7 @@ def main():
             "no_proxy",
             "DOCKER_HOST",
             "XDG_RUNTIME_DIR",
+            "RUNLOOM_HEARTBEAT_INTERVAL",
         )
     }
     env.update(

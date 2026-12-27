@@ -34,6 +34,8 @@ def test_project_dispatch_and_live_events(tmp_path, monkeypatch):
             version=version,
         )
 
+    for actor in ("worker", "worker:b"):
+        post("heartbeat", actor, projects=["a", "b"], routes={"default": "m"})
     policy(0, True, actor="member", code=403)
     policy(0, False, worker="unknown", code=422)
     policy(0, False)
@@ -54,7 +56,8 @@ def test_project_dispatch_and_live_events(tmp_path, monkeypatch):
     post("progress", "worker:b", 409, **lease, step="execute")
     post("progress", "worker", 422, **lease, step="untrusted output")
     post("progress", "worker", **lease, step="execute", extra="hidden information")
-    live = post(op, "viewer")
+    post(op, "viewer", 403)
+    live = post(op, "member")
     assert live["paused"] and live["events"][0]["event"].endswith("执行阶段任务")
     assert job["lease"] not in json.dumps(
         live

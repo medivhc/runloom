@@ -62,7 +62,7 @@ s=sys.stdin.read()
 if '阶段 develop ' in s:
     time.sleep(14)
     Path('sample.txt').write_text('sample')
-print(json.dumps({'verdict':'PASS','report':'test fixture'}))
+print(json.dumps({'verdict':'PASS','report':'test fixture\\nTRIAGE: open=0'}))
 """)
     cfg = directory / "worker.json"
     cfg.write_text(
@@ -72,10 +72,14 @@ print(json.dumps({'verdict':'PASS','report':'test fixture'}))
                 token=team["worker"],
                 projects={"demo": str(repo)},
                 routes={
+                    "review": {
+                        "model": "review",
+                        "command": [sys.executable, str(adapter)],
+                    },
                     "default": {
                         "model": "fixture",
                         "command": [sys.executable, str(adapter)],
-                    }
+                    },
                 },
             )
         )

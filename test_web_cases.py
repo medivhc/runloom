@@ -62,7 +62,10 @@ def test_workflow(tmp_path, monkeypatch, fail):
     monkeypatch.setattr(
         go_review,
         "review",
-        lambda *args: ({"verdict": "PASS", "report": "verified"}, "other"),
+        lambda *args: (
+            {"verdict": "PASS", "report": "verified\nTRIAGE: open=0"},
+            "other",
+        ),
     )
     cfg = dict(
         projects={"demo": repo},

@@ -10,3 +10,11 @@
 !web_policy.py
 !diagnostics.py
 !delivery.py
+
+!api_policy.py
+!static/**
+!queue_ops.py
+!leases.py
+!verdicts.py
+!submissions.py
+!dispatch.py

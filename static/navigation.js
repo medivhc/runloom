@@ -1,0 +1,169 @@
+function render() {
+  owner = state.actor.split(":")[0] === "owner";
+  Q = state.tasks.filter((t) => t.status == "queued");
+  R = state.tasks.filter((t) => t.status == "running");
+  D = [
+    ...state.decisions.filter((d) => !d.choice),
+    ...state.evolution.proposals
+      .filter((p) => p.status === "pending")
+      .map((p) => ({
+        proposal: p,
+        reason: kinds[p.kind] + " · " + p.summary,
+      })),
+    ...state.evolution.goals
+      .filter((g) => g.status === "pending")
+      .map((g) => ({ goal: g, reason: "目标拆解 · " + g.goal })),
+  ];
+  updateAge();
+  mobileTabs();
+  $("search").hidden = ![1, 4].includes(page);
+  $("user").innerHTML =
+    "<i>" +
+    esc(state.actor[0].toUpperCase()) +
+    "</i><div>" +
+    esc(state.actor) +
+    "<br><small>" +
+    { owner: "负责人", member: "成员", viewer: "只读用户" }[
+      state.actor.split(":")[0]
+    ] +
+    "</small></div>";
+  $("add").hidden = !owner && !state.actor.startsWith("member");
+  document.querySelector("nav").innerHTML = [0, 1, 2, 3, 6, 4, 5, 9, 8, 7]
+    .map(
+      (i) =>
+        (i === 0
+          ? "<small>工作区</small>"
+          : i === 6
+            ? "<small>项目与记录</small>"
+            : "") +
+        `<button class="${page === i ? "on" : ""}" onclick="go(${i})">${icon(i)}${pages[i]}${i === 3 && D.length ? " (" + D.length + ")" : ""}</button>`,
+    )
+    .join("");
+  $("title").textContent = pages[page];
+  $("crumb").textContent = "团队工作区   /   " + pages[page];
+  $("subtitle").textContent = [
+    "查看项目测试、派发顺序和待处理决策",
+    "运行中的任务不参与排序",
+    "实际耗时与排队预估",
+    "由负责人审核每次操作",
+    "按阶段核查报告与评审结论",
+    "查看数据来源和团队操作",
+    "按项目查看测试结果与任务",
+    "每 10 秒同步一次，连续 45 秒未收到心跳时标记超时",
+    "核查项目经验、跟踪改进任务与流程实验",
+    "让协调 Agent 拆解目标，批准后按依赖执行",
+  ][page];
+  $("body").innerHTML = [
+    overview,
+    () =>
+      group(
+        "正在执行",
+        R.filter(matches).map((t) => row(t)),
+        "无匹配的运行任务",
+      ) +
+      group(
+        "待派发队列" +
+          (owner && Q.length
+            ? ' <button class=link onclick="chooseBatch()">批量放弃</button>'
+            : ""),
+        Q.filter(matches).map((t) => row(t, true)),
+        "暂无匹配任务",
+      ),
+    gantt,
+    () =>
+      group(
+        "等待负责人处理",
+        D.map((d) =>
+          d.proposal
+            ? ideaRow(d.proposal)
+            : d.goal
+              ? goalRow(d.goal)
+              : `<div class=row><div class=grow><strong>${esc(state.tasks.find((t) => t.run == d.run).title)}</strong><br>${esc(d.reason)} · ${fmt(d.created)} ${decisionWait(d.created)} ${weakTag(state.runs.find((r) => r.id === d.run)?.history)}</div><button onclick="details('${d.run}')">查看证据</button>${owner ? `<button onclick="if(confirm('确认放弃本次运行？'))act('decisions/${d.id}/resolve',{choice:'drop'})">放弃</button><button class=main onclick="act('decisions/${d.id}/resolve',{choice:'approve'})">批准 → ${d.target === "done" ? "归档" : phaseName(d.target)}</button>` : ""}</div>`,
+        ),
+      ),
+    () =>
+      group(
+        "全部运行",
+        state.tasks.filter((t) => t.run && matches(t)).map((t) => row(t)),
+      ),
+    () =>
+      group(
+        "采集时间",
+        state.sources.map(
+          (s) =>
+            "<div class=row>" +
+            esc(s.name) +
+            " " +
+            esc(s.summary) +
+            " · " +
+            sourceAge(s.at) +
+            " · 数据停于 " +
+            fmt(s.at) +
+            "</div>",
+        ),
+      ) +
+      group(
+        "最近 100 条事件",
+        state.events.map(
+          (e) =>
+            `<div class=row><small>${fmt(e.at)}</small><b>${esc(e.actor)}</b>${esc(e.event)} <small>${esc(e.detail)}</small></div>`,
+        ),
+      ),
+    projects,
+    agents,
+    evolutionView,
+    goalsView,
+  ][page]();
+  if (page === 2) requestAnimationFrame(connectTasks);
+}
+function ageLabel(value) {
+  const ms = Date.now() - Date.parse(value);
+  if (!Number.isFinite(ms) || ms < 0) return "时间待核查";
+  const n = Math.floor(ms / 1000);
+  return `<span class="${"tag " + urgency(n, 1800, 7200)}">数据年龄 ${n < 60 ? n + " 秒" : n < 3600 ? Math.floor(n / 60) + " 分钟" : Math.floor(n / 3600) + " 小时 " + (Math.floor(n / 60) % 60) + " 分钟"}</span>`;
+}
+
+function mobileTabs() {
+  const ids = [0, 1, 2, 3, 8];
+  const button = (id, label) =>
+    `<button onclick="go(${id})" ${id === page ? "class=on aria-current=page" : ""}>${label}</button>`;
+  const extra = [6, 4, 5, 9, 7];
+  const open = $("extraTabs") && !$("extraTabs").hidden;
+  $("tabs").innerHTML =
+    ["总览", "队列", "甘特", "决策", "进化"]
+      .map((x, i) => button(ids[i], x))
+      .join("") +
+    `<button id=moreTabs class="${extra.includes(page) ? "on" : ""}" aria-controls="extraTabs" aria-expanded="${!!open}">更多</button>
+     <div id=extraTabs ${open ? "" : "hidden"}>${extra.map((id) => button(id, pages[id])).join("")}</div>`;
+  $("moreTabs").onclick = () => {
+    $("extraTabs").hidden = !$("extraTabs").hidden;
+    $("moreTabs").setAttribute("aria-expanded", String(!$("extraTabs").hidden));
+  };
+}
+
+function urgency(value, warn, danger) {
+  return value >= danger ? "danger" : value >= warn ? "warn" : "";
+}
+
+function decisionWait(created) {
+  const minutes = Math.max(
+    0,
+    Math.floor((Date.now() - Date.parse(created)) / 60000),
+  );
+  if (!Number.isFinite(minutes)) return "";
+  const hours = Math.floor(minutes / 60);
+  return `<span class="tag ${urgency(hours, 24, 72)}">已等待 ${hours ? hours + " 小时 " : ""}${minutes % 60} 分钟</span>`;
+}
+
+function updateAge() {
+  if (!syncTime) return;
+  $("who").innerHTML = "工作台 · " + ageLabel(syncTime);
+  $("who").title = "上次同步 " + fmt(syncTime);
+  document.querySelectorAll("[data-source-at]").forEach((el) => {
+    el.innerHTML = ageLabel(el.dataset.sourceAt);
+  });
+}
+function sourceAge(timestamp) {
+  return `<span data-source-at="${esc(timestamp)}">${ageLabel(timestamp)}</span>`;
+}
+setInterval(updateAge, 1000);

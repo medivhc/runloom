@@ -6,10 +6,11 @@
   "web_cases": {
     "nexus-next": {"module":"questions", "function":"secondsLeft"}
   },
+  "max_grade": "S",
+  "phases": ["develop", "review", "fix", "re-verify", "evidence"],
   "routes": {
-    "default": {
-      "adapter":"go-web-cases",
-      "model":"opencode-go/iceman-contributor-free"
-    }
+    "default": {"adapter":"go-web-cases", "model":"opencode-go/iceman-contributor-free"},
+    "review": {"adapter":"go-web-cases", "model":"opencode-go/beam-contributor"},
+    "re-verify": {"adapter":"go-web-cases", "model":"opencode-go/beam-contributor"}
   }
 }

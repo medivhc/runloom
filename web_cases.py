@@ -124,7 +124,8 @@ def evidence(log):
 def stage(job, work, folder, setting, model, key, prompt, git):
     phase = job["phase"]
     if (
-        model != go_review.route
+        model not in (go_review.route, go_review.alternate)
+        or (phase in ("develop", "fix") and model != go_review.route)
         or job["task"]["grade"] != "S"
         or phase not in ("develop", "review", "fix", "re-verify", "evidence")
     ):

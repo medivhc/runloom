@@ -17,6 +17,7 @@ from test_evolution import board
 @pytest.mark.parametrize("committed", [True, False])
 def test_restart_after_lost_reply(board, tmp_path, monkeypatch, committed):
     monkeypatch.chdir(tmp_path)
+    board("heartbeat", "worker", projects=["demo"], routes={"default": "fixture"})
     board("tasks", project="demo", title="delivery", grade="S", eta=5)
     job = board("claim", "worker", projects=["demo"])
     root = tmp_path / "runs" / job["run"]

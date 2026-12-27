@@ -16,5 +16,11 @@
       ]
     }
   },
-  "routes": {"default": {"adapter": "go-web-edit", "model":"opencode-go/iceman-contributor-free"}}
+  "max_grade": "S",
+  "phases": ["develop", "review", "fix", "re-verify", "evidence"],
+  "routes": {
+    "default": {"adapter":"go-web-edit", "model":"opencode-go/iceman-contributor-free"},
+    "review": {"adapter":"go-web-edit", "model":"opencode-go/beam-contributor"},
+    "re-verify": {"adapter":"go-web-edit", "model":"opencode-go/beam-contributor"}
+  }
 }

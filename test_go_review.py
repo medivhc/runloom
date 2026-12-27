@@ -84,10 +84,25 @@ def test_worker_route(tmp_path, monkeypatch):
     assert execute(job, cfg, tmp_path)["verdict"] == "BLOCKED"
     cfg["public_review_projects"] = ["demo"]
     monkeypatch.setattr(
-        g, "run", lambda *args: ('{"report":"ok","verdict":"PASS"}', "s2")
+        g, "run", lambda *args: ('{"report":"missing summary","verdict":"PASS"}', "s1")
+    )
+    malformed = execute(job, cfg, tmp_path)
+    assert malformed["verdict"] == "BLOCKED"
+    assert "TRIAGE: open=1" in malformed["report"]
+    monkeypatch.setattr(
+        g,
+        "run",
+        lambda *args: (
+            '{"report":"ok\\nTRIAGE: open=0","verdict":"APPROVED_WITH_NOTES"}',
+            "s2",
+        ),
     )
     r = execute(job, cfg, tmp_path)
-    assert (r["verdict"], r["session"], r["model"]) == ("PASS", "s2", g.route)
+    assert (r["verdict"], r["session"], r["model"]) == (
+        "APPROVED_WITH_NOTES",
+        "s2",
+        g.route,
+    )
 
 
 def test_go_environment(monkeypatch):

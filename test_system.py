@@ -1,4 +1,8 @@
-import tempfile, os, sys, json, subprocess
+import tempfile
+import os
+import sys
+import json
+import subprocess
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from fastapi.testclient import TestClient
@@ -37,7 +41,7 @@ def test_system(tmp_path, monkeypatch):
     j = add("second", grade="L")
     k = add("third", dep=i)
     post("queue/order", "member", 403, task_ids=[k, j, i])
-    post("queue/order", task_ids=[k, j, i])
+    post("queue/order", before=[i, j, k], task_ids=[k, j, i])
     post("ingest/demo", queue_order=[])
     assert [x["id"] for x in post("queue")] == [k, j, i]
     repo = tmp_path / "repo"
@@ -50,15 +54,17 @@ def test_system(tmp_path, monkeypatch):
     adapter.write_text("""import sys,json
 s=sys.stdin.read()
 if '阶段 develop ' in s:open('result.txt','w').write('test')
-print(json.dumps({'verdict':'CHANGES_REQUESTED' if '阶段 review ' in s else 'PASS','report':'fixture'}))
+print(json.dumps({'verdict':'CHANGES_REQUESTED' if '阶段 review ' in s else 'PASS','report':'fixture\\nTRIAGE: open=0'}))
 """)
     cfg = {
         "projects": {"core": repo},
         "routes": {
             p: {"model": p, "command": [sys.executable, str(adapter)]}
-            for p in ("default", "contract-review")
+            for p in ("default", "contract-review", "review", "re-verify")
         },
     }
+
+    post("heartbeat", "worker", projects=["core"], routes={p: p for p in cfg["routes"]})
 
     def claim(_=None):
         return post("claim", "worker", projects=["core"])
