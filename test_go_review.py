@@ -88,3 +88,13 @@ def test_worker_route(tmp_path, monkeypatch):
     )
     r = execute(job, cfg, tmp_path)
     assert (r["verdict"], r["session"], r["model"]) == ("PASS", "s2", g.route)
+
+
+def test_go_environment(monkeypatch):
+    for key in ("RUNLOOM_GO_KEY", "OPENCODE_GO", "OPNECODE_GO"):
+        monkeypatch.delenv(key, raising=False)
+    assert not g.credential()
+    monkeypatch.setenv("OPNECODE_GO", " alternate ")
+    assert g.credential() == "alternate"
+    monkeypatch.setenv("RUNLOOM_GO_KEY", "preferred")
+    assert g.credential() == "preferred"

@@ -2,6 +2,7 @@
 
 import json, os, subprocess as sp, sys, time, uuid, urllib.request
 from pathlib import Path
+from go_review import credential
 import threading, urllib.error
 
 files = dict(
@@ -23,7 +24,16 @@ def call(path, obj):
 
 
 def git(repo, *args):
-    return sp.check_output(["git", "-C", str(repo), *args], text=True, stderr=sp.STDOUT)
+    return sp.check_output(
+        ["git", "-C", str(repo), *args],
+        text=True,
+        stderr=sp.STDOUT,
+        env={
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("RUNLOOM_GO_KEY", "OPENCODE_GO", "OPNECODE_GO")
+        },
+    )
 
 
 def progress(job, step):
@@ -159,7 +169,7 @@ def execute(job, cfg, base):
                 folder,
                 setting,
                 out["model"],
-                os.environ.get("RUNLOOM_GO_KEY", ""),
+                credential(),
                 prompt,
                 git,
             )
@@ -169,9 +179,7 @@ def execute(job, cfg, base):
 
             if t["project"] not in cfg.get("public_review_projects", []):
                 raise ValueError("项目未授权外部评审")
-            data, out["session"] = review(
-                p, out["model"], prompt, os.environ.get("RUNLOOM_GO_KEY", "")
-            )
+            data, out["session"] = review(p, out["model"], prompt, credential())
             (folder / f"{n}.raw").write_text(json.dumps(data, ensure_ascii=False))
         else:
             cmd = [

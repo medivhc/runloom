@@ -8,6 +8,14 @@ model = "iceman-contributor-free"
 route = "opencode-go/" + model
 
 
+def credential():
+    for name in ("RUNLOOM_GO_KEY", "OPENCODE_GO", "OPNECODE_GO"):
+        value = os.getenv(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
 def preflight():
     if (
         "v2.6.7"

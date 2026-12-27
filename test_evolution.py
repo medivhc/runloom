@@ -302,3 +302,17 @@ def test_bad_model_output_falls_back(board, monkeypatch, answer):
     g = board("state")["evolution"]["goals"][0]
     assert g["operator"].endswith("规则回退") and g["status"] == "pending"
     assert not board("queue")
+
+
+def test_single_test_goal_keeps_one_execution(monkeypatch):
+    import go_review
+
+    monkeypatch.setenv("RUNLOOM_GO_KEY", "dummy")
+    items = [
+        dict(title=t, acceptance="检查结果", grade="S", eta=10)
+        for t in ["定位", "新增测试", "验证"]
+    ]
+    monkeypatch.setattr(go_review, "run", lambda *_: (json.dumps(items), "session"))
+    steps = coordinator.model_steps("仅增加回归测试，生产代码不变")
+    assert len(steps) == 1 and steps[0]["eta"] == 30
+    assert all(i["title"] in steps[0]["title"] for i in items)
