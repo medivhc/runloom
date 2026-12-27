@@ -246,3 +246,59 @@ def test_agent_schema_and_title():
         if "steps" in t["inputSchema"]["properties"]
     )
     assert steps["items"]["required"] == ["title", "grade", "eta"]
+
+
+def test_go_planner_consent_revision_and_gate(board, monkeypatch):
+    import go_review
+
+    seen = []
+
+    def fake(prompt, key):
+        seen.append(prompt)
+        return json.dumps(
+            [dict(title="验证权限", acceptance="拒绝未授权请求", grade="S", eta=15)]
+        ), "test"
+
+    monkeypatch.setattr(go_review, "run", fake)
+    monkeypatch.setenv("RUNLOOM_GO_PROJECT", "core")
+    monkeypatch.setenv("RUNLOOM_GO_KEY", "dummy")
+    board("goals", "member", 403, goal="禁止外发", project="core", external=True)
+    i = board("goals", goal="旧目标", project="core", external=True)
+    old = board("agent/inbox", "coordinator")["goals"][0]
+    board("goals/resolve", id=i, action="revise", goal="权限测试", external=True)
+    board(
+        "agent/plan",
+        "coordinator",
+        409,
+        id=i,
+        revision=old["revision"],
+        steps=coordinator.draft(old["goal"]),
+    )
+    board("goals", goal="内部目标", project="core")
+    board("goals", goal="其他项目", project="other", external=True)
+    cycle(board)
+    assert len(seen) == 1 and "权限测试" in seen[0] and "dummy" not in seen[0]
+    goals = {g["goal"]: g for g in board("state")["evolution"]["goals"]}
+    assert goals["其他项目"]["operator"].endswith("规则回退")
+    assert goals["内部目标"]["operator"].endswith("规则")
+    assert goals["权限测试"]["operator"].endswith("OpenCode Go")
+    step = json.loads(goals["权限测试"]["plan"])[0]
+    assert step["grade"] == "L" and "拒绝未授权请求" in step["title"]
+    assert not board("queue")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["[]", "not json", '[{"title":"test","grade":"S","eta":true,"acceptance":"ok"}]'],
+)
+def test_bad_model_output_falls_back(board, monkeypatch, answer):
+    import go_review
+
+    monkeypatch.setattr(go_review, "run", lambda *_: (answer, "test"))
+    monkeypatch.setenv("RUNLOOM_GO_PROJECT", "core")
+    monkeypatch.setenv("RUNLOOM_GO_KEY", "dummy")
+    board("goals", goal="登录测试", project="core", external=True)
+    cycle(board)
+    g = board("state")["evolution"]["goals"][0]
+    assert g["operator"].endswith("规则回退") and g["status"] == "pending"
+    assert not board("queue")

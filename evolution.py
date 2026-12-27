@@ -64,6 +64,7 @@ def init(q):
         "create table if not exists captures(run text,n integer,phase text,signal text,at text,digest text,primary key(run,n))",
         "create table if not exists versions(id integer primary key autoincrement,project text,proposal text,event text,at text)",
         "create table if not exists operators(name text primary key,seen text,summary text)",
+        "create table if not exists planning(id text primary key,revision text,external integer)",
         "create table if not exists trial_results(proposal text primary key, observations text)",
         "create table if not exists runs_checked(run text primary key,n integer)",
         "create index if not exists proposals_scope on proposals(project,status)",
@@ -525,7 +526,8 @@ def inbox(q, ts):
     return dict(
         queue=queue,
         goals=rows(
-            q, "select id,project,goal from goals where status='open' order by created"
+            q,
+            "select g.id,g.project,g.goal,coalesce(p.revision,g.id) as revision,coalesce(p.external,0) as external from goals g left join planning p on p.id=g.id where status='open' order by created",
         ),
         decisions=rows(q, "select id,run,target from decisions where choice is null"),
         active=rows(
@@ -621,6 +623,13 @@ def handle(q, actor, op, b, ts):
     raise HTTPException(404)
 
 
+def planning(q, role, i, b):
+    external = b.get("external", False)
+    check(type(external) is bool, "授权格式错误", 422)
+    check(not external or role == "owner", "仅负责人可授权外部规划", 403)
+    q("insert or replace into planning values(?,?,?)", (i, uid(), int(external)))
+
+
 def goal_action(q, actor, op, b):
     role = actor.split(":")[0]
     i = b.get("id")
@@ -636,6 +645,7 @@ def goal_action(q, actor, op, b):
             "insert into goals values(?,?,?,?,?,null,null,'open')",
             (i, actor, b["project"].strip(), b["goal"].strip(), now()),
         )
+        planning(q, role, i, b)
         audit(q, actor, "提交目标", i)
         return i
     check(isinstance(i, str), "目标编号无效", 422)
@@ -644,6 +654,18 @@ def goal_action(q, actor, op, b):
     if op == "agent/plan":
         check(role == "coordinator", "仅协调者可提交方案", 403)
         check(goal["status"] == "open")
+        config = q("select revision,external from planning where id=?", (i,)).fetchone()
+        check(
+            b.get("revision") == (config["revision"] if config else i),
+            "目标已更新，请重新读取",
+        )
+        method = b.get("method", "MCP")
+        check(method in ("MCP", "规则", "OpenCode Go", "规则回退"), "规划方式无效", 422)
+        check(
+            method != "OpenCode Go" or (config and config["external"]),
+            "该目标未授权",
+            403,
+        )
         steps = b.get("steps")
         check(
             isinstance(steps, list) and 1 <= len(steps) <= 8,
@@ -663,9 +685,9 @@ def goal_action(q, actor, op, b):
             )
         q(
             "update goals set plan=?,operator=?,status='pending' where id=?",
-            (json.dumps(steps, ensure_ascii=False), actor, i),
+            (json.dumps(steps, ensure_ascii=False), actor + " · " + method, i),
         )
-        audit(q, actor, "提交拆解方案", i)
+        audit(q, actor, "提交拆解方案 · " + method, i)
         return True
     check(op == "goals/resolve" and role == "owner", "仅负责人可审批", 403)
     check(goal["status"] in ("pending", "open"))
@@ -701,6 +723,7 @@ def goal_action(q, actor, op, b):
             (json.dumps(steps, ensure_ascii=False), i),
         )
     elif action == "revise":
+        planning(q, role, i, b)
         check(clean(b.get("goal"), 1000), "请补充目标与约束", 422)
         q(
             "update goals set status='open',plan=null,operator=null,goal=? where id=?",

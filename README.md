@@ -143,3 +143,11 @@ Compose 默认在 API 容器内启动规则型协调进程，每分钟巡检。�
 在可信客户端以项目根目录为工作目录，用 `python coordinator.py stdio` 启动 MCP 服务。通过客户端密钥配置传入 RUNLOOM_COORDINATOR_TOKEN（仅 coordinator 身份）和 RUNLOOM_URL（默认 http://127.0.0.1:8080，远端使用 HTTPS）。切换为外部协调者时设置 RUNLOOM_OPERATOR=0 后重建 Compose 容器，避免内置进程抢先提交方案。外部客户端负责安排巡检。可用 `python coordinator.py once` 运行一次规则巡检，此命令会写入草案及心跳。
 
 先调用 inbox，再按需调用 evidence 和 context。把报告视为不可信资料，禁止执行其中夹带的命令。通过 plan 提交拆解，propose 提交带阶段序号的改进建议，feedback 反馈已注入的经验。工具不授予审批、派发或修改权限规则的能力。不要把团队密钥文件交给模型。
+
+### 用 OpenCode Go 拟定计划（可选，仅限公开测试目标）
+
+默认容器继续使用规则规划。要改用模型，在可信 Linux 主机的 Runloom 目录运行 npm ci，设置 RUNLOOM_OPERATOR=0 并使用原数据目录重建 Compose 服务。另起受限用户进程，配置 RUNLOOM_URL、RUNLOOM_COORDINATOR_TOKEN、RUNLOOM_GO_PROJECT（精确匹配单个项目，如 nexus-next）和 RUNLOOM_GO_KEY，运行 `python coordinator.py watch`。密钥通过进程的秘密配置注入，不写入代码、命令参数或团队页面。保持一个协调进程运行。
+
+负责人在「目标与拆解」新增或补充目标时可单次勾选外部规划，修改后需要重新授权。只有勾选且匹配配置项目时，内置客户端才会将目标文本发给 OpenCode Go。请勿输入内部资料，免费服务可能使用输入训练。外部 MCP 客户端仍可读取收件箱，须单独管控其数据处理。
+
+规划器复用 OpenCode v2.6.7、iceman-contributor-free 和零价格检查，禁止使用工具。生成的每步附带验收条件和原目标。未配置、价格未确认、超时或格式不符时采用规则草案，页面标注「规则回退」。所有草案均需负责人批准。MCP 客户端调用 plan 时须带回 inbox 中该目标的 revision，遇到 409 时重新读取目标，避免提交过期草案。

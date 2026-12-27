@@ -1098,14 +1098,15 @@
     }
     function goalForm(g) {
       show(
-        `<h3>${g ? "补充目标" : "交给协调 Agent"}</h3><form id=goalform>项目标识<input name=project required maxlength=80 ${g ? "readonly" : ""} value="${esc(g?.project || state.projects[0]?.name || "nexus-next")}">目标和验收标准<textarea name=goal required maxlength=1000 rows=5 placeholder="例如：先补充倒计时边界回归测试；然后核对移动端倒计时文案">${esc(g?.goal)}</textarea><p class=muted>内置协调者按明确步骤拆分和估时，通常 1 分钟内提交草案。负责人批准后才会入队。请勿填写凭据。</p><button class=main>提交目标</button></form>`,
+        `<h3>${g ? "补充目标" : "交给协调 Agent"}</h3><form id=goalform>项目标识<input name=project required maxlength=80 ${g ? "readonly" : ""} value="${esc(g?.project || state.projects[0]?.name || "nexus-next")}">目标和验收标准<textarea name=goal required maxlength=1000 rows=5 placeholder="例如：先补充倒计时边界回归测试；然后核对移动端倒计时文案">${esc(g?.goal)}</textarea>${owner ? '<label><input type=checkbox id=external style="width:auto"> 允许将本次公开目标发给 OpenCode Go 规划（可能用于训练，未配置或失败时回退到规则）</label>' : ""}<p class=muted>内置协调者按明确步骤拆分和估时，通常 1 分钟内提交草案。负责人批准后才会入队。请勿填写凭据。</p><button class=main>提交目标</button></form>`,
       );
       $("goalform").onsubmit = (e) => {
         e.preventDefault();
         const b = Object.fromEntries(new FormData(e.target));
+        b.external = $("external")?.checked || false;
         act(
           g ? "goals/resolve" : "goals",
-          g ? { id: g.id, action: "revise", goal: b.goal } : b,
+          g ? { id: g.id, action: "revise", goal: b.goal, external: b.external } : b,
         );
       };
     }
