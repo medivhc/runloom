@@ -67,6 +67,7 @@ def init(q):
         "create table if not exists versions(id integer primary key autoincrement,project text,proposal text,event text,at text)",
         "create table if not exists operators(name text primary key,seen text,summary text)",
         "create table if not exists planning(id text primary key,revision text,external integer)",
+        "create table if not exists trial_exclusions(proposal text primary key, records text)",
         "create table if not exists trial_results(proposal text primary key, observations text)",
         "create table if not exists runs_checked(run text primary key,n integer)",
         "create index if not exists proposals_scope on proposals(project,status)",
@@ -203,13 +204,19 @@ def propose(q, actor, b):
     return i
 
 
-def sample(q, project, trial=None):
+def sample(q, project, trial=None, excluded=None):
     # One observation per human-archived S run. Retries cannot dilute a failed first attempt.
     if trial:
         frozen = q(
             "select observations from trial_results where proposal=?", (trial,)
         ).fetchone()
         if frozen:
+            if excluded is not None:
+                snapshot = q(
+                    "select records from trial_exclusions where proposal=?", (trial,)
+                ).fetchone()
+                if snapshot:
+                    excluded.extend(json.loads(snapshot[0]))
             return json.loads(frozen[0])
     result = []
     records = rows(
@@ -223,15 +230,13 @@ def sample(q, project, trial=None):
         if row["experiment"] != trial:
             continue
         hist = json.loads(row["history"])
-        if not hist:
-            continue
-        if (
-            trial
-            and row["status"] != "dropped"
-            and not all(h.get("context_ack") for h in hist)
-        ):
-            continue
         bad = any(signal(h) in ("FAIL", "PARTIAL", "BLOCKED", "NOT_RUN") for h in hist)
+        if row["status"] != "dropped":
+            missing = [h["phase"] for h in hist if not h.get("context_ack")]
+            if not hist or (trial and missing):
+                if excluded is not None:
+                    excluded.append(dict(run=row["run"], missing=missing, bad=bad))
+                continue
         result.append(
             dict(
                 run=row["run"],
@@ -257,14 +262,20 @@ def finish(q, p, status, reason, actor):
     audit(q, actor, "改进提案 · " + status, p["id"])
 
 
+def freeze_trial(q, proposal, observations, excluded):
+    q("insert into trial_results values(?,?)", (proposal, json.dumps(observations)))
+    q("insert into trial_exclusions values(?,?)", (proposal, json.dumps(excluded)))
+
+
 def assess(q, project):
     for p in rows(
         q, "select * from proposals where project=? and status='trial'", project
     ):
         base = json.loads(p["baseline"])
-        obs = sample(q, project, p["id"])
+        excluded = []
+        obs = sample(q, project, p["id"], excluded)
         if any(x["dropped"] for x in obs) or len(obs) >= TRIAL_SIZE:
-            q("insert into trial_results values(?,?)", (p["id"], json.dumps(obs)))
+            freeze_trial(q, p["id"], obs, excluded)
         if any(x["dropped"] for x in obs):
             finish(q, p, "reverted", "观察期出现放弃运行，恢复原流程", "system")
         elif len(obs) >= TRIAL_SIZE:
@@ -286,6 +297,10 @@ def resolve(q, actor, b):
     action = b.get("action")
     if action == "revert":
         check(p["status"] in ("active", "trial", "retained"))
+        if p["status"] == "trial":
+            excluded = []
+            obs = sample(q, p["project"], p["id"], excluded)
+            freeze_trial(q, p["id"], obs, excluded)
         finish(
             q,
             p,
@@ -483,7 +498,12 @@ def overview(q):
             p["baseline"] = (
                 json.loads(p["baseline"]) if p["baseline"] else sample(q, p["project"])
             )
-            p["observed"] = sample(q, p["project"], p["id"])
+            p["excluded"] = []
+            p["observed"] = sample(q, p["project"], p["id"], p["excluded"])
+            if p["status"] in ("retained", "reverted") and not q(
+                "select 1 from trial_exclusions where proposal=?", (p["id"],)
+            ).fetchone():
+                p["excluded"] = None
     return dict(
         proposals=items,
         diagnostics=diagnostics.report(q),

@@ -203,6 +203,15 @@ def check(base, team):
         page.locator("nav button").nth(2).click()
         page.wait_for_selector(".track .blocked")
         page.wait_for_selector(".track .waiting")
+        summary = page.evaluate("""() => {
+            const box = document.createElement("div");
+            box.innerHTML = trialExclusions([
+                {run:"abc123", bad:true, missing:["develop","review"]}
+            ]);
+            return box.textContent;
+        }""")
+        assert "其中异常 1 个" in summary and "开发、独立评审" in summary
+        assert "历史实验" in page.evaluate("trialExclusions(null)")
         assert not errors, errors
         browser.close()
 

@@ -1183,6 +1183,13 @@
         ? `<button class=link onclick="details('${t.run}')">${label} ↗</button>`
         : `<span class=tag>${label}</span>`;
     }
+    function trialExclusions(items) {
+      if (items == null) return "<small>历史实验未记录排除明细</small><br>";
+      if (!items.length) return "";
+      return `<details><summary>未计入观察的运行 ${items.length} 个，其中异常 ${items.filter(x => x.bad).length} 个</summary>${items.map(x =>
+        `<div><button class=link onclick="details('${x.run}')">${esc(x.run)} ↗</button> ${x.bad ? "含异常 · " : ""}${x.missing.length ? "缺少有效回执 · " + x.missing.map(phaseName).join("、") : "无阶段记录"}</div>`
+      ).join("")}</details>`;
+    }
     function ideaRow(p, compact = false) {
       const proof = p.proof.split(":");
       const control =
@@ -1191,7 +1198,7 @@
           : owner && ["retained", "trial", "active"].includes(p.status)
             ? `<button onclick="handleIdea('${p.id}','revert')">${p.kind === "knowledge" ? "撤回" : "回滚"}</button>`
             : "";
-      return `<div class=row><div class=grow><span class=tag>${kinds[p.kind]}</span> ${p.task ? followup(p.task) : statusTag(p.status)} <small>${esc(p.project)}</small><p><b>${esc(p.summary)}</b></p>${p.kind === "experiment" ? `<p>${esc(p.change)}</p><small>异常运行占比　基线 ${rate(p.baseline)}（${p.baseline.length}） → 观察 ${rate(p.observed)}（${p.observed.length}/3）</small><br>` : ""}<small>${esc(p.author)} · ${phaseName(proof[1])} · ${fmt(p.created)}<br>${esc(p.reason)}${p.category ? " · " + knowledgeLabels[p.category] + " · " + knowledgeLabels[p.confidence] + " · " + esc(p.reviewer) : ""}${p.kind === "knowledge" ? " · 匹配 " + (p.scope === "*" ? "整个项目" : esc(p.scope)) : ""}</small></div><div class=actions><button class=link onclick="details('${p.source}')">来源 ↗</button>${control}</div></div>`;
+      return `<div class=row><div class=grow><span class=tag>${kinds[p.kind]}</span> ${p.task ? followup(p.task) : statusTag(p.status)} <small>${esc(p.project)}</small><p><b>${esc(p.summary)}</b></p>${p.kind === "experiment" ? `<p>${esc(p.change)}</p><small>异常运行占比　基线 ${rate(p.baseline)}（${p.baseline.length}） → 观察 ${rate(p.observed)}（${p.observed.length}/3）</small><br>${trialExclusions(p.excluded)}` : ""}<small>${esc(p.author)} · ${phaseName(proof[1])} · ${fmt(p.created)}<br>${esc(p.reason)}${p.category ? " · " + knowledgeLabels[p.category] + " · " + knowledgeLabels[p.confidence] + " · " + esc(p.reviewer) : ""}${p.kind === "knowledge" ? " · 匹配 " + (p.scope === "*" ? "整个项目" : esc(p.scope)) : ""}</small></div><div class=actions><button class=link onclick="details('${p.source}')">来源 ↗</button>${control}</div></div>`;
     }
     const knowledgeLabels = {
       fact: "事实",

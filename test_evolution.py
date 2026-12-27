@@ -185,13 +185,17 @@ def test_real_experiment(board, bad, expected):
 
     i = experiment()["id"]
     approve(post, i)
-    complete(post, ack=False)
+    missed = complete(post, bad=True, ack=False)
     assert not experiment()["observed"]
+    excluded = experiment()["excluded"]
+    assert excluded == [dict(run=missed["run"], bad=True,
+                             missing=["develop", "review", "evidence", "evidence"])]
     for _ in range(3):
         assert experiment()["status"] == "trial"
         job = complete(post, bad)
         assert job["learning"]["rules"][0]["id"] == i
     assert experiment()["status"] == expected
+    assert experiment()["excluded"] == excluded
     pinned = start(post)
     assert bool(pinned["learning"]["rules"]) == (expected == "retained")
     if expected == "retained":
@@ -567,3 +571,32 @@ def test_knowledge_release(board, tmp_path):
     data = json.loads(knowledge_release.prepare(db, "core", repo).read_text())
     assert data["entries"] == [dict(id=key, status="stale")]
     db.close()
+
+
+def test_revert_freezes_exclusions_before_late_archive(board):
+    complete(board, True)
+    complete(board, True)
+    cycle(board)
+
+    def experiment():
+        return next(p for p in board("state")["evolution"]["proposals"]
+                    if p["kind"] == "experiment")
+
+    key = experiment()["id"]
+    approve(board, key)
+    first = complete(board, ack=False)
+    job = start(board)
+    board("evolution/resolve", id=key, action="revert")
+    for phase in ("develop", "review", "evidence"):
+        assert job["phase"] == phase
+        submit(board, job, ack=False)
+        if phase != "evidence":
+            job = board("claim", "worker", projects=["core"])
+            assert not job["learning"]["rules"]
+    decision = board("state")["decisions"][0]
+    assert decision["target"] == "done"
+    board("decisions/" + decision["id"] + "/resolve", choice="approve")
+    final = experiment()
+    assert final["status"] == "reverted"
+    assert not final["observed"]
+    assert [x["run"] for x in final["excluded"]] == [first["run"]]

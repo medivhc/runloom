@@ -20,7 +20,7 @@ def trace(case):
                 for proposal in result["evolution"]["proposals"]:
                     if proposal["kind"] != "experiment":
                         continue
-                    point = {k: proposal.get(k) for k in ("status", "baseline", "observed", "reason")}
+                    point = {k: proposal.get(k) for k in ("status", "baseline", "observed", "excluded", "reason")}
                     if not transitions or transitions[-1] != point:
                         transitions.append(point)
             return result
