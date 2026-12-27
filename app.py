@@ -1,5 +1,6 @@
 import sqlite3, json, os, secrets, time, uuid, subprocess, sys
 import evolution
+import ledger
 from contextlib import asynccontextmanager
 from contextlib import contextmanager
 from pathlib import Path
@@ -98,6 +99,10 @@ with db() as q:
     q("create index if not exists audit_detail on audit(detail)")
     q("create table if not exists sources(name primary key,at,payload)")
     q("create table if not exists web_grants(task text primary key,actor text,at text)")
+    q("create table if not exists resolution_times(id primary key,at text)")
+    q(
+        "create table if not exists batches(id text primary key,actor text,items text,created real,confirmed text)"
+    )
     evolution.init(q)
     evolution.backfill(q)
 
@@ -281,6 +286,13 @@ def live_run(q, run_id):
     check(row, "运行不存在", 404)
     r = dict(row)
     r["history"] = json.loads(r["history"])
+    for c in rows(q, "select n,digest,signal from captures where run=?", run_id):
+        h = r["history"][c["n"] - 1]
+        h.update(
+            artifact=str(c["n"]) + "-" + ledger.files[h["phase"]],
+            digest=c["digest"],
+            signal=c["signal"],
+        )
     r["plan"] = chain(r["grade"])
     r["learning"] = evolution.binding(q, run_id, r["grade"])
     r["events"] = rows(
@@ -334,7 +346,14 @@ def api(
         ts = tasks(q)
         if op == "goals" or op.startswith(("agent/", "evolution/", "goals/")):
             return evolution.handle(q, a, op, b, ts)
-        if op in ("state", "queue", "web/grant", "claim/web"):
+        if op in (
+            "state",
+            "queue",
+            "web/grant",
+            "claim/web",
+            "batch/preview",
+            "batch/confirm",
+        ):
             grants = {x[0] for x in q("select task from web_grants")}
             for t in ts:
                 if (
@@ -360,7 +379,10 @@ def api(
                 projects=project_view(q, ts, agents),
                 tasks=ts,
                 runs=rs,
-                decisions=rows(q, "select * from decisions order by created desc"),
+                decisions=rows(
+                    q,
+                    "select d.*,r.at resolved from decisions d left join resolution_times r using(id) order by created desc",
+                ),
                 events=rows(q, "select * from audit order by rowid desc limit 100"),
                 sources=rows(
                     q,
@@ -378,6 +400,68 @@ def api(
             "无权限",
             403,
         )
+        if op in ("batch/preview", "batch/confirm"):
+            check(role == "owner", "仅负责人可操作", 403)
+
+            def manifest(ids):
+                check(
+                    isinstance(ids, list)
+                    and 1 <= len(ids) <= 50
+                    and all(isinstance(x, str) for x in ids)
+                    and len(set(ids)) == len(ids),
+                    "选择 1 至 50 个不同任务",
+                    422,
+                )
+                items = [t for t in ts if t["id"] in ids and t["status"] == "queued"]
+                check(len(items) == len(ids), "任务已领取或不在队列中")
+                check(
+                    not any(
+                        t["dep"] in ids
+                        and t["id"] not in ids
+                        and t["status"] == "queued"
+                        for t in ts
+                    ),
+                    "清单外有任务依赖这些任务",
+                )
+                return items
+
+            if op == "batch/preview":
+                items = manifest(b.get("ids"))
+                ticket = uid() + uid()
+                q(
+                    "insert into batches values(?,?,?,?,null)",
+                    (ticket, a, json.dumps(items, ensure_ascii=False), time.time()),
+                )
+                audit(q, a, "预览批量放弃 " + ticket, ", ".join(t["id"] for t in items))
+                return dict(ticket=ticket, items=items)
+            ticket = b.get("ticket")
+            check(
+                isinstance(ticket, str)
+                and set(b) == {"ticket", "confirm"}
+                and b.get("confirm") is True,
+                "需要明确确认",
+                422,
+            )
+            order = q(
+                "select * from batches where id=? and actor=? and confirmed is null",
+                (ticket, a),
+            ).fetchone()
+            check(order, "清单无效或已使用")
+            check(
+                10 <= time.time() - order["created"] <= 300,
+                "请等待 10 秒，超过 5 分钟需要重新预览",
+            )
+            items = json.loads(order["items"])
+            ids = [t["id"] for t in items]
+            check(manifest(ids) == items, "清单有变，请重新核对")
+            q("update batches set confirmed=? where id=?", (now(), ticket))
+            audit(q, a, "确认批量放弃 " + ticket, ", ".join(ids))
+            for i in ids:
+                q("delete from queue_order where id=?", (i,))
+                q("delete from web_grants where task=?", (i,))
+                q("update tasks set status='dropped' where id=?", (i,))
+                audit(q, a, "批量放弃完成 " + ticket, i)
+            return True
         if op == "web/grant":
             t = next((t for t in ts if t["id"] == b.get("id")), None)
             check(
@@ -475,8 +559,7 @@ def api(
         elif op in ("claim", "claim/web"):
             if a == "worker" and os.getenv("RUNLOOM_WEB_ONLY") == "1":
                 check(op == "claim/web", "此执行机仅允许领取已授权的公开测试", 403)
-            if op == "claim/web":
-                ts = [t for t in ts if t.get("web_granted") or t["status"] == "done"]
+
             check(role == "worker", "需要执行机身份", 403)
             if q("select 1 from agents where name=? and paused=1", (a,)).fetchone():
                 return
@@ -495,6 +578,7 @@ def api(
                     r = q("select * from runs where id=?", (t["run"],)).fetchone()
                     if (
                         r["worker"] == a
+                        and (op != "claim/web" or t.get("web_granted"))
                         and not r["lease"]
                         and t["project"] in b.get("projects", [])
                     ):
@@ -503,6 +587,16 @@ def api(
                 skips = []
                 for t in ts:
                     if t["status"] != "queued":
+                        continue
+                    if op == "claim/web" and not t.get("web_granted"):
+                        skips.append(
+                            t["id"]
+                            + (
+                                " 未授权公开测试"
+                                if "web_granted" in t
+                                else " 超出公开测试范围"
+                            )
+                        )
                         continue
                     if t["project"] in excluded:
                         skips.append(t["id"] + " 项目暂停或指定其他执行机")
@@ -648,6 +742,7 @@ def api(
             ).fetchone()
             check(d and b.get("choice") in ["approve", "drop"])
             q("update decisions set choice=? where id=?", (b["choice"], d["id"]))
+            q("insert into resolution_times values(?,?)", (d["id"], now()))
             nextphase(
                 q, d["run"], d["target"] if b["choice"] == "approve" else "dropped"
             )

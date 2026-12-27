@@ -5,12 +5,7 @@ from pathlib import Path
 from go_review import credential
 import threading, urllib.error
 
-files = dict(
-    zip(
-        "grill contract-review develop review fix re-verify product-review evidence".split(),
-        "spec.md contract-review.md develop-report.md review.md fix-report.md reverify.md product-review.md evidence.md".split(),
-    )
-)
+from ledger import files
 
 
 def call(path, obj):

@@ -359,3 +359,70 @@ def test_pilot_blocks_legacy_claim(board, monkeypatch):
     monkeypatch.setenv("RUNLOOM_WEB_ONLY", "1")
     board("claim", "worker", 403, projects=["nexus-next"])
     assert not board("claim/web", "worker", projects=["nexus-next"])
+
+
+def test_pin_web_skip_reason(board):
+    def enqueue(s):
+        return board(
+            "tasks",
+            title="secondsLeft 测试 " + s,
+            project="nexus-next",
+            grade="S",
+            eta=5,
+        )
+
+    a, b = enqueue("A"), enqueue("B")
+    board("queue/" + b + "/pin-next")
+    board("web/grant", id=a, allow=True)
+    job = board("claim/web", "worker", projects=["nexus-next"])
+    assert job["task"]["id"] == a
+    detail = next(
+        x["detail"] for x in board("state")["events"] if x["event"] == "按队列派发"
+    )
+    assert b + " 未授权公开测试" in detail and detail.endswith(a)
+
+
+def test_integrity(board, tmp_path):
+    import ledger
+    import sqlite3
+
+    job = start(board)
+    submit(board, job)
+    folder = tmp_path / job["run"]
+    folder.mkdir()
+    (folder / "TASK.md").write_text("test")
+    file = folder / "1-develop-report.md"
+    file.write_text("evidence")
+    db = tmp_path / "state.db"
+    assert ledger.verify(db, tmp_path)["ok"]
+    file.write_text("changed")
+    assert "file mismatch" in str(ledger.verify(db, tmp_path)["errors"])
+    file.unlink()
+    assert not ledger.verify(db, tmp_path)["ok"]
+    with sqlite3.connect(db) as conn:
+        conn.execute("update tasks set grade='unexpected'")
+    assert "grade/status" in str(ledger.verify(db, tmp_path)["errors"])
+
+
+def test_batch_once(board, monkeypatch):
+    import time
+
+    def add(title, dep=None):
+        return board("tasks", title=title, project="core", grade="S", eta=5, dep=dep)
+
+    a = add("A")
+    b = add("B", a)
+    ids = [a, b]
+    board("batch/preview", "member", 403, ids=ids)
+    board("batch/preview", "owner", 409, ids=[a])
+    ticket = board("batch/preview", ids=ids)["ticket"]
+    board("batch/confirm", "owner", 409, ticket=ticket, confirm=True)
+    t = time.time()
+    monkeypatch.setattr(time, "time", lambda: t + 15)
+    board("batch/confirm", "member", 403, ticket=ticket, confirm=True)
+    board("batch/confirm", "owner", 422, ticket=ticket, ids=[a], confirm=True)
+    assert len(board("queue")) == 2
+    board("batch/confirm", ticket=ticket, confirm=True)
+    assert not board("queue")
+    board("batch/confirm", "owner", 409, ticket=ticket, confirm=True)
+    assert all(t["status"] == "dropped" for t in board("state")["tasks"])

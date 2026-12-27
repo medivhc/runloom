@@ -16,7 +16,13 @@ def credential():
     return ""
 
 
-def preflight():
+alternate = "opencode-go/beam-contributor"
+
+
+def preflight(selected=route):
+    if selected not in (route, alternate):
+        raise ValueError("Unsupported Go route")
+    model = selected.split("/")[1]
     if (
         "v2.6.7"
         != subprocess.check_output([cli, "--version"], text=True).strip().split()[-1]
@@ -56,8 +62,9 @@ def parse_events(result, key):
     return answer, ids.pop()
 
 
-def run(prompt, key):
-    preflight()
+def run(prompt, key, selected=route):
+    preflight(selected)
+    route = selected
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(
             HOME=tmp,
@@ -114,15 +121,20 @@ def run(prompt, key):
 
 
 def review(phase, model, prompt, key):
-    if (
-        phase not in ("review", "contract-review", "re-verify", "evidence")
-        or model != route
-    ):
+    if phase not in (
+        "grill",
+        "review",
+        "contract-review",
+        "re-verify",
+        "product-review",
+        "evidence",
+    ) or model not in (route, alternate):
         raise ValueError("Go requires a supported read-only phase and the free model")
     text, session = run(
-        "Review only the supplied material. Never call tools. Return strict JSON without Markdown fences. Do not claim tests you did not run.\n"
+        "Use only the supplied material for this stage. Never call tools. Return strict JSON without Markdown fences. Do not claim tests you did not run.\n"
         + prompt,
         key,
+        model,
     )
     obj = json.loads(text)
     if (
