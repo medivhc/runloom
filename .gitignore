@@ -1,0 +1,13 @@
+data/
+runs/
+worker.json
+__pycache__/
+.pytest_cache/
+.venv/
+node_modules/
+wheels/
+
+.env
+.env.*
+*.pem
+*.key

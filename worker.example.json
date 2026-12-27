@@ -1,0 +1,7 @@
+{
+ "url":"http://127.0.0.1:8000",
+ "token":"REPLACE_LOCALLY",
+ "projects":{"core":"/absolute/path/to/trusted/repository"},
+ "routes":{"default":{"model":"REPLACE_MODEL","command":["codex","exec","-m","{model}","--sandbox","{sandbox}","--color","never","-"]},
+ "contract-review":{"model":"REPLACE_SECOND_MODEL","command":["codex","exec","-m","{model}","--sandbox","read-only","--color","never","-"]}}
+}

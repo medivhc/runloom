@@ -1,0 +1,72 @@
+# Runloom · 团队研发工作台 0.1
+
+独立项目。当前为单团队试用版本，一个共享队列、一个负责人角色，所有成员可查看全部任务和报告。请只用无敏感内容的测试项目。
+
+## 本机启动
+
+使用 Python 3.12、Git，执行以下命令。
+
+```sh
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pytest -q
+python -m uvicorn app:app --host 127.0.0.1 --port 8000
+```
+
+浏览器打开 http://127.0.0.1:8000 。首次启动会生成 data/team.json，在本机安全查看对应身份的令牌，粘贴到登录框。不要把文件发给团队。每人单独发一个令牌。可增加 member:姓名、viewer:姓名、worker:机器名、collector:来源 等键，值用独立随机令牌，重启生效。owner 负责排序、决策和恢复，member 可提任务，viewer 只读。浏览器会话内保存登录态，使用后退出。服务默认仅本机访问，跨机器须另配可信内网与 TLS。不要直接暴露公网。
+
+## 接入执行机
+
+在专用低权限环境中安装 Git 和已授权的 Codex CLI。复制 worker.example.json 为 worker.json，权限设为 600。填入执行机独有令牌、项目绝对路径、可用模型 ID。项目须有初始提交和本地 Git 提交身份，分支从 HEAD 创建。规格评审选不同模型。可按阶段配置独立 routes，适配命令从 stdin 读任务，stdout 仅输出含 verdict 和 report 的 JSON。每次调用创建新会话。仅受信任的执行机可用，路由声明的模型身份由执行机保证。不同身份请使用不同目录。执行机无需持有中心服务的 data/。
+
+```sh
+python worker.py worker.json
+```
+
+启动后将自动领取匹配项目，可能消耗模型额度。仅在授权后启动。先给 core 测试库添加一个 S 级小修改，查看运行记录与证据，核对 git worktree list 和 runs/ 下的差异。M/L 在规格评审后暂停审批。验收归档不会合并或发布。无执行机时任务保持排队。
+
+## 中断与维护
+
+停止执行机前先等在途工作结束。服务端 SQLite 为单一正本，停服后备份 data/，执行机另备份 runs/ 及仓库。若断网或执行机失联，先核查模型服务会话、工作树和阶段报告。确认已停止后，在运行详情撤销旧凭证，再到决策中心批准重跑。重跑沿用工作树，先人工检查未提交改动。超时仅提示，不判死。避免多个进程共用一个 worker 身份。
+
+## 验证与边界
+
+test_system.py 使用临时 Git 仓库、脚本执行器与 API 测试客户端覆盖 S/L 阶段、依赖跳过、手工排序、同步隔离、并发领取、越权、重复提交、异构门禁和恢复。报告内容为测试数据。浏览器冒烟检查覆盖登录、创建表单和五个视图。
+
+未验收真实模型、独立外部评审、多主机故障注入或生产安全性。当前执行器依赖 CLI 沙箱和提示词，不能强制拦截全部高风险命令或验证报告事实。禁止接入生产凭据。甘特图为基础版，未实现阻塞分段、依赖箭头和缩放。未实现完整 TRIAGE、独立裁判、后台会话监测、对话与外部通知、资源成本和自进化双环。当前按人工选级派发。上线前应补充项目权限、受控命令执行、敏感数据过滤与隔离、审批范围校验及独立评审。
+
+历史迁移计划为先从旧系统导出脱敏样本，建立项目、任务、Run 和证据映射，再用只读副本核对数量、时间与引用后导入。现有 ingest 仅保存来源快照，不能替代历史导入。
+
+## OpenCode v2 免费模型连通性测试
+
+在项目根目录运行 npm ci，再运行 python smoke_go.py。按隐藏输入提示提供 Go 密钥。此脚本单独启动 @opencode/cli 2.6.7 的 opencode2，锁定 opencode-go/iceman-contributor-free，先核查目录价格，再发送合成 Python 求值题。该模型可能使用输入改进服务，勿发送业务代码。测试仅覆盖模型连通性，worker.example.json 仍为 Codex 示例。
+
+## Linux 10 人试用部署
+
+在 Linux 主机安装 Docker Compose v2 和 Python 3.12。宿主机执行以下命令。默认使用宿主机 UID/GID 1000，若使用其他映射，请设置 RUNLOOM_UID 和 RUNLOOM_GID 为容器内看到的数据目录所有者。
+
+```sh
+python3 init_team.py
+docker compose up -d --build --wait
+python3 verify_linux.py
+```
+
+访问 http://127.0.0.1:8080 。有 SSH 权限的团队成员可用 ssh -N -L 8080:127.0.0.1:8080 user@host 后从自己的电脑打开这个地址。远程主机需自行替换。仅通过受信渠道逐人发放 data/team.json 中各自的值。owner 一人、member 和 member:02 至 member:08 共八人、viewer 一人。另有 worker 及 collector:web，禁止当作人员账号使用。初始化保留已有令牌。改动后 docker compose restart。仅部署控制台与 API。未部署通知和自动执行机，未迁移历史数据。
+
+联网构建直接使用 PyPI。若容器无法访问 PyPI，可先在同平台 Python 3.12 主机执行 python3 -m pip download --only-binary=:all: -d wheels fastapi==0.141.1 uvicorn==0.52.1 后重新构建。wheels 不随源码分发。
+
+### nexus-next 真实仓库检查
+
+本机准备 Git、Node.js 和可信的 medivhc/nexus-next 仓库。执行 python3 check_web.py ../nexus-next，在临时独立工作树运行该仓库 HEAD 的 web/*.test.mjs。测试程序在主机执行，工作树只隔离 Git 改动。完整 TAP 在 runs/web-提交号/，摘要使用本地采集账号写入审计日志页。不会触发模型、改动主分支或推送。此项仅验证 Web 回归和采集，不代表自动开发流程通过。
+
+### 配置只读 Go 评审
+
+运行 npm ci。在 worker.json 顶层设置 "public_review_projects": ["nexus-next"]，在 routes 内加入以下条目，保留 default 开发路由。
+
+```json
+"review": {"adapter":"go-review","model":"opencode-go/iceman-contributor-free"},
+"evidence": {"adapter":"go-review","model":"opencode-go/iceman-contributor-free"}
+```
+
+用执行机的密钥管理器向 worker 进程提供 RUNLOOM_GO_KEY。该免费服务可能使用输入改进模型。仅在任务书、报告与全部 diff 均可公开时启用，项目白名单不负责脱敏。默认关闭。每阶段在独立临时目录启动 CLI，禁用工具，不主动读取仓库。支持 review、contract-review、re-verify、evidence。会话标识取自 CLI 事件。模型或价格校验异常、工具调用、跨会话输出、缺少有效报告时阻塞，绝不自动切换付费模型。只读评审依赖提供的材料，不能代替执行测试。
