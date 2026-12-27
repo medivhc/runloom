@@ -73,14 +73,18 @@ def suggestions(data):
         if ticket:
             lesson = scope + " · " + lesson
         if (e["run"], "knowledge") not in seen:
+            seen.add((e["run"], "knowledge"))
             yield dict(**ref, kind="knowledge", summary=lesson, scope=scope)
         if (e["run"], "task") not in seen:
+            seen.add((e["run"], "task"))
             yield dict(**ref, kind="task", summary=goal)
         if (
             len(signals) >= 2
             and (project, rule) not in active
             and (e["run"], "experiment") not in seen
         ):
+            active.add((project, rule))
+            seen.add((e["run"], "experiment"))
             yield dict(
                 **ref,
                 kind="experiment",

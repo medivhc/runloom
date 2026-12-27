@@ -1,6 +1,7 @@
 """Project-scoped learning and versioned, additive workflow experiments."""
 
 import hashlib
+import diagnostics
 import json
 import re
 import uuid
@@ -463,6 +464,7 @@ def overview(q):
             p["observed"] = sample(q, p["project"], p["id"])
     return dict(
         proposals=items,
+        diagnostics=diagnostics.report(q),
         goals=rows(q, "select * from goals order by created desc"),
         operators=rows(q, "select * from operators"),
         versions=rows(q, "select * from versions order by id desc limit 50"),

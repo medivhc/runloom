@@ -477,3 +477,29 @@ def test_configured_web_profile(board, monkeypatch):
         ]["id"]
         == i
     )
+
+
+def test_cycle_limits_repeated_suggestions():
+    captures = [
+        dict(run="one", project="core", n=i, phase=phase, signal=sig)
+        for i, (phase, sig) in enumerate(
+            [
+                ("develop", "BLOCKED"),
+                ("review", "CHANGES_REQUESTED"),
+                ("evidence", "NOT_RUN"),
+            ],
+            1,
+        )
+    ]
+    ideas = list(coordinator.suggestions(dict(proposals=[], captures=captures)))
+    assert sorted(x["kind"] for x in ideas) == ["knowledge", "task"]
+
+
+def test_telemetry_counts_distinct_runs(board):
+    complete(board, True)
+    complete(board, True)
+    stats = board("state")["evolution"]["diagnostics"][0]
+    assert (stats["runs"], stats["stages"], stats["not_run"]) == (2, 8, 2)
+    assert stats["pending"] == 0 and stats["decisions"] == 4
+    assert len(stats["repeated"][0]["runs"]) == 2
+    assert all(m["usd"] is None for m in stats["models"].values())

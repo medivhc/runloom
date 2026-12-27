@@ -1315,6 +1315,13 @@
         ) +
         "</div><div>" +
         group(
+          "项目诊断 · 按累计耗时排序",
+          (e.diagnostics || []).map(
+            (d) =>
+              `<div class=row><div class=grow><b>${esc(d.project)}</b> · ${d.runs} 次运行 · ${d.stages} 个阶段<p>修复 ${d.fixes} 轮 · 弱评审 ${d.weak} 次 · 含未验证项 ${d.not_run}/${d.stages}</p><small>决策 ${d.decisions} 次 · 待处理 ${d.pending} · 已知等待合计 ${d.wait_s} 秒 · 缺时长 ${d.unknown_waits} 次</small>${d.phases.map((x) => `<p>${phaseName(x.phase)} · ${x.total_s} 秒 <small>中位 ${x.median_s} 秒 / ${x.count} 次</small></p>`).join("")}${d.repeated.map((x) => `<p class="tag warn">${phaseName(x.phase)} · ${esc(x.signal)} · ${x.runs.length} 个运行</p>`).join("")}</div></div>`,
+          ),
+        ) +
+        group(
           "采集的阶段信号",
           e.captures
             .slice(0, 20)
