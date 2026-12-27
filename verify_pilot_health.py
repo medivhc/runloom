@@ -4,6 +4,7 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+from web_policy import policy
 from urllib.request import Request, build_opener, ProxyHandler
 from urllib.error import HTTPError
 
@@ -38,13 +39,13 @@ def check():
     age = (
         datetime.now(timezone.utc) - datetime.fromisoformat(op["seen"])
     ).total_seconds()
-    if age > 145 or json.loads(op["summary"]).get("go_project") != "nexus-next":
+    if age > 145 or json.loads(op["summary"]).get("go_project") != policy["project"]:
         raise SystemExit("Missing recent Go planner heartbeat")
     a = next(x for x in state["agents"] if x["name"] == "worker")
     if (
         a["age"] is None
         or a["age"] > 35
-        or "nexus-next" not in a["projects"]
+        or policy["project"] not in a["projects"]
         or a["routes"].get("default") != "opencode-go/iceman-contributor-free"
     ):
         raise SystemExit("Missing recent free web worker heartbeat")

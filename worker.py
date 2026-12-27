@@ -328,7 +328,7 @@ def serve():
             try:
                 job = call(
                     "claim/web" if cfg.get("web_grants_only") else "claim",
-                    dict(projects=payload["projects"]),
+                    dict(projects=payload["projects"], policy=cfg.get("web_policy")),
                 )
             except urllib.error.HTTPError:
                 raise

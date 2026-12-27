@@ -10,6 +10,7 @@ import sys
 import time
 
 from go_review import credential
+from web_policy import policy
 
 ROOT = Path(__file__).resolve().parent
 
@@ -20,7 +21,7 @@ def main():
     data = Path(os.environ.get("RUNLOOM_DATA", "data")).resolve()
     repo = Path(os.environ.get("NEXUS_REPO", "../nexus-next")).resolve()
     key = credential()
-    if not key or not (repo / "web/questions.mjs").is_file():
+    if not key or not (repo / "web" / (policy["module"] + ".mjs")).is_file():
         raise SystemExit("Check Go credential and NEXUS_REPO")
     lock = (data / "pilot.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -46,7 +47,10 @@ def main():
     }
     env.update(
         RUNLOOM_GO_KEY=key,
-        RUNLOOM_GO_PROJECT="nexus-next",
+        RUNLOOM_GO_PROJECT=policy["project"],
+        RUNLOOM_WEB_PROJECT=policy["project"],
+        RUNLOOM_WEB_MODULE=policy["module"],
+        RUNLOOM_WEB_FUNCTION=policy["function"],
         RUNLOOM_URL="http://127.0.0.1:8080",
     )
     children = {}
@@ -96,7 +100,14 @@ if __name__ == "__main__":
         worker.cfg.update(
             token=os.environ.pop("RUNLOOM_WORKER_TOKEN"),
             web_grants_only=True,
-            projects={"nexus-next": os.environ["NEXUS_REPO"]},
+            projects={policy["project"]: os.environ["NEXUS_REPO"]},
+            public_review_projects=[policy["project"]],
+            web_policy=policy["key"],
+            web_cases={
+                policy["project"]: dict(
+                    module=policy["module"], function=policy["function"]
+                )
+            },
         )
         worker.serve()
     else:

@@ -863,11 +863,15 @@
       if (
         confirm(
           allow
-            ? "授权执行机将本任务、注入的知识、公开模块和测试、差异及报告发送给 OpenCode Go，可能用于训练。仅生成 secondsLeft 测试，可能立即开始。确认资料均可公开？"
+            ? "授权执行机将本任务、注入的知识、公开模块和测试、差异及报告发送给 OpenCode Go，可能用于训练。仅生成 " +
+                state.web_policy.module +
+                " 模块的 " +
+                state.web_policy.function +
+                " 测试，可能立即开始。确认资料均可公开？"
             : "确认撤回此任务的公开测试授权？",
         )
       )
-        act("web/grant", { id, allow });
+        act("web/grant", { id, allow, policy: state.web_policy.key });
     }
     function row(t, q = false) {
       let r = run(t),
@@ -959,7 +963,7 @@
     const panel = (name, content, to, label = "查看全部") =>
       `<section><div class=panelTitle>${name}${to != null ? `<button class=link onclick="go(${to})">${label} →</button>` : ""}</div>${content}</section>`;
     function projectCheck() {
-      const s = state.sources.find((x) => x.name === "ingest/nexus-next-web");
+      const s = state.sources.find((x) => x.name === state.web_policy.source);
       if (!s) return "<div class=empty>尚未采集 Web 测试结果</div>";
       const m = /^([a-f0-9]{7,40}) · (PASS|FAIL|PARTIAL) · (\d+)\/(\d+)$/.exec(
         s.summary,
@@ -967,7 +971,7 @@
       if (!m || !Number(m[4]) || Number(m[3]) > Number(m[4]))
         return "<div class=row>无法解析采集结果 · " + esc(s.summary) + "</div>";
       const [, sha, status, n, total] = m;
-      return `<div class=check><div class=project><span class=symbol>${icon(6)}</span><div class=grow><b>nexus-next</b><br><small>Web 回归测试</small></div><span class="tag ${status === "PASS" ? "ok" : "warn"}"><i class=dot></i>${{ PASS: "全部通过", FAIL: "未通过", PARTIAL: "部分通过" }[status]}</span></div><div class=flex><span><span class=score>${n}</span> <small>/ ${total} 项通过</small></span><b>${+((100 * n) / total).toFixed(1)}%</b></div><div class=bars><div style="width:${(100 * n) / total}%"></div></div><div class=flex><small>提交 <code>${sha}</code></small><small>${ageLabel(s.at)} · 采集于 ${fmt(s.at)}</small></div></div>`;
+      return `<div class=check><div class=project><span class=symbol>${icon(6)}</span><div class=grow><b>${esc(state.web_policy.project)}</b><br><small>Web 回归测试</small></div><span class="tag ${status === "PASS" ? "ok" : "warn"}"><i class=dot></i>${{ PASS: "全部通过", FAIL: "未通过", PARTIAL: "部分通过" }[status]}</span></div><div class=flex><span><span class=score>${n}</span> <small>/ ${total} 项通过</small></span><b>${+((100 * n) / total).toFixed(1)}%</b></div><div class=bars><div style="width:${(100 * n) / total}%"></div></div><div class=flex><small>提交 <code>${sha}</code></small><small>${ageLabel(s.at)} · 采集于 ${fmt(s.at)}</small></div></div>`;
     }
     function overview() {
       const next = Q.find((t) => !wait(t));
@@ -980,7 +984,7 @@
         .slice(0, 5)
         .map(
           (e) =>
-            `<div class=event><i class=dot></i><div>${e.event === "ingest/nexus-next-web" ? "已采集 nexus-next Web 测试结果" : esc(e.event)}<small>${esc(e.actor)} · ${fmt(e.at)}</small></div></div>`,
+            `<div class=event><i class=dot></i><div>${e.event === state.web_policy.source ? "已采集 " + esc(state.web_policy.project) + " Web 测试结果" : esc(e.event)}<small>${esc(e.actor)} · ${fmt(e.at)}</small></div></div>`,
         )
         .join("");
       return (
@@ -1214,7 +1218,7 @@
     }
     function goalForm(g) {
       show(
-        `<h3>${g ? "补充目标" : "交给协调 Agent"}</h3><form id=goalform>项目标识<input name=project required maxlength=80 ${g ? "readonly" : ""} value="${esc(g?.project || state.projects[0]?.name || "nexus-next")}">目标和验收标准<textarea name=goal required maxlength=1000 rows=5 placeholder="例如：先补充倒计时边界回归测试；然后核对移动端倒计时文案">${esc(g?.goal)}</textarea>${owner ? '<label><input type=checkbox id=external style="width:auto"> 允许将本次公开目标发给 OpenCode Go 规划（可能用于训练，未配置或失败时回退到规则）</label>' : ""}<p class=muted>内置协调者按明确步骤拆分和估时，通常 1 分钟内提交草案。负责人批准后才会入队。请勿填写凭据。</p><button class=main>提交目标</button></form>`,
+        `<h3>${g ? "补充目标" : "交给协调 Agent"}</h3><form id=goalform>项目标识<input name=project required maxlength=80 ${g ? "readonly" : ""} value="${esc(g?.project || state.projects[0]?.name || state.web_policy.project)}">目标和验收标准<textarea name=goal required maxlength=1000 rows=5 placeholder="例如：先补充倒计时边界回归测试；然后核对移动端倒计时文案">${esc(g?.goal)}</textarea>${owner ? '<label><input type=checkbox id=external style="width:auto"> 允许将本次公开目标发给 OpenCode Go 规划（可能用于训练，未配置或失败时回退到规则）</label>' : ""}<p class=muted>内置协调者按明确步骤拆分和估时，通常 1 分钟内提交草案。负责人批准后才会入队。请勿填写凭据。</p><button class=main>提交目标</button></form>`,
       );
       $("goalform").onsubmit = (e) => {
         e.preventDefault();
@@ -1739,7 +1743,7 @@
     }
     function createTask() {
       show(
-        `<h3>新建任务</h3><form id=newtask>目标与验收标准<textarea name=title required rows=4 maxlength=2000></textarea>项目标识<input name=project list=projectOptions value="${esc(state.projects[0]?.name || "nexus-next")}" required><datalist id=projectOptions>${state.projects.map((p) => `<option value="${esc(p.name)}"></option>`).join("")}</datalist>级别<select name=grade><option>S</option><option selected>M</option><option>L</option></select>预计分钟<input name=eta type=number min=1 max=43200 value=60 required>前置任务<select name=dep><option value="">无</option>${state.tasks.map((t) => `<option value="${t.id}">${esc(t.title)}</option>`).join("")}</select><button class=main>加入队列</button></form>`,
+        `<h3>新建任务</h3><form id=newtask>目标与验收标准<textarea name=title required rows=4 maxlength=2000></textarea>项目标识<input name=project list=projectOptions value="${esc(state.projects[0]?.name || state.web_policy.project)}" required><datalist id=projectOptions>${state.projects.map((p) => `<option value="${esc(p.name)}"></option>`).join("")}</datalist>级别<select name=grade><option>S</option><option selected>M</option><option>L</option></select>预计分钟<input name=eta type=number min=1 max=43200 value=60 required>前置任务<select name=dep><option value="">无</option>${state.tasks.map((t) => `<option value="${t.id}">${esc(t.title)}</option>`).join("")}</select><button class=main>加入队列</button></form>`,
       );
       $("newtask").onsubmit = (e) => {
         e.preventDefault();

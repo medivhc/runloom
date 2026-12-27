@@ -3,3 +3,6 @@ services:
     environment:
       RUNLOOM_OPERATOR: "0"
       RUNLOOM_WEB_ONLY: "1"
+      RUNLOOM_WEB_PROJECT: "${RUNLOOM_WEB_PROJECT:-nexus-next}"
+      RUNLOOM_WEB_MODULE: "${RUNLOOM_WEB_MODULE:-questions}"
+      RUNLOOM_WEB_FUNCTION: "${RUNLOOM_WEB_FUNCTION:-secondsLeft}"

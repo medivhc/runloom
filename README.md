@@ -195,3 +195,7 @@ Go 密钥通过宿主进程环境传入。保留原有数据路径及 Compose �
 go-module 仅限 develop 和 fix。modules 按项目配置 module（根目录内单个 Python 文件）、acceptance（工作区外的独立验收脚本绝对路径）、image（本地 Python 镜像 sha256 ID）。候选代码只能替换一处，执行机将候选文件与验收脚本复制到临时目录，在禁网、限资源、只读容器中执行 acceptance.py，要求退出码 0 且输出以 ACCEPTANCE_OK 结束。验收脚本和输出不应含任何秘密。此方法用于受信任测试环境，不能独立证明恶意代码正确；需继续检查差异和原始日志。accept_ledger.py 是新需求的独立验收脚本，当前发布版尚未合入隔离候选改动，预期可检出基线缺陷。
 
 Agent 中心显示执行机上报的磁盘余量、一分钟负载、执行阶段模型 Token 与费用。缺失值按未上报处理。协调者巡检活跃租约时对心跳中断或超期记录告警；心跳恢复或租约结束后解除。超期不自动回收租约，确认进程和会话均停止后再操作恢复。
+
+### 更换试用项目
+
+专用公开 Web 路径使用 RUNLOOM_WEB_PROJECT、RUNLOOM_WEB_MODULE、RUNLOOM_WEB_FUNCTION，默认分别为 nexus-next、questions、secondsLeft。在 Compose、pilot.py、check_web.py 和健康检查中设置相同的环境变量，NEXUS_REPO 指向本地可信仓库。确保存在 web/<模块>.mjs 和对应的 .test.mjs，测试已导入目标函数并使用 Node 内置测试框架。仅处理与配置函数匹配的 S 级测试。更改配置前先停止领取并结束现有运行。授权与项目、模块和函数绑定，配置不匹配的领取会被拒绝；升级前的排队授权需要重新核对。verify_web_pilot.py 的固定历史验收仅适用于原始公开样本。

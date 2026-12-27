@@ -2,6 +2,7 @@ import sqlite3, json, os, secrets, time, uuid, subprocess, sys
 import evolution
 import ledger
 import monitoring
+from web_policy import policy
 from contextlib import asynccontextmanager
 from contextlib import contextmanager
 from pathlib import Path
@@ -106,6 +107,7 @@ with db() as q:
     )
     q("create table if not exists watches(run text primary key,issue text,since real)")
     q("create table if not exists resources(worker text primary key,metrics text)")
+    q("create table if not exists web_scopes(task text primary key,policy text)")
     evolution.init(q)
     evolution.backfill(q)
 
@@ -376,12 +378,27 @@ def api(
             "batch/preview",
             "batch/confirm",
         ):
-            grants = {x[0] for x in q("select task from web_grants")}
+            grants = {
+                x[0]
+                for x in q(
+                    "select g.task from web_grants g join web_scopes s on g.task=s.task where s.policy=?",
+                    (policy["key"],),
+                )
+            }
+            if op == "claim/web":
+                check(
+                    b.get(
+                        "policy",
+                        policy["key"] if os.getenv("RUNLOOM_WEB_ONLY") != "1" else None,
+                    )
+                    == policy["key"],
+                    "公开测试配置不一致",
+                )
             for t in ts:
                 if (
-                    t["project"] == "nexus-next"
+                    t["project"] == policy["project"]
                     and t["grade"] == "S"
-                    and "secondsLeft" in t["title"]
+                    and policy["function"] in t["title"]
                     and "测试" in t["title"]
                     and evolution.clean(t["title"], 2000)
                 ):
@@ -396,6 +413,7 @@ def api(
             agents = agent_view(q)
             return dict(
                 actor=a,
+                web_policy=policy,
                 watches=rows(q, "select * from watches"),
                 evolution=evolution.overview(q),
                 agents=agents,
@@ -409,7 +427,8 @@ def api(
                 events=rows(q, "select * from audit order by rowid desc limit 100"),
                 sources=rows(
                     q,
-                    "select name,at,case when name='ingest/nexus-next-web' then json_extract(payload,'$.summary') end as summary from sources",
+                    "select name,at,case when name=? then json_extract(payload,'$.summary') end as summary from sources",
+                    policy["source"],
                 ),
             )
         check(
@@ -489,12 +508,27 @@ def api(
             t = next((t for t in ts if t["id"] == b.get("id")), None)
             check(
                 t and t["status"] == "queued" and "web_granted" in t,
-                "仅支持排队中的公开 secondsLeft 测试",
+                "仅支持排队中且符合配置的公开测试",
             )
             allow = b.get("allow")
             check(type(allow) is bool and allow != t["web_granted"], "授权状态已变化")
             if allow:
-                q("insert into web_grants values(?,?,?)", (t["id"], a, now()))
+                check(
+                    b.get(
+                        "policy",
+                        policy["key"] if os.getenv("RUNLOOM_WEB_ONLY") != "1" else None,
+                    )
+                    == policy["key"],
+                    "项目配置已变化",
+                )
+                q(
+                    "insert or replace into web_scopes values(?,?)",
+                    (t["id"], policy["key"]),
+                )
+                q(
+                    "insert or replace into web_grants values(?,?,?)",
+                    (t["id"], a, now()),
+                )
             else:
                 q("delete from web_grants where task=?", (t["id"],))
             audit(q, a, "授权公开测试" if allow else "撤回公开测试授权", t["id"])

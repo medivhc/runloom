@@ -2,6 +2,7 @@
 
 import json, os, re, subprocess as sp, sys, tempfile, urllib.request
 from pathlib import Path
+from web_policy import policy
 
 repo = Path(sys.argv[1]).resolve()
 sha = sp.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
@@ -43,9 +44,11 @@ summary = (
     f"{sha[:10]} · {status} · {counts.get('pass', '?')}/{counts.get('tests', '?')}"
 )
 print(summary, f.name)
-token = json.loads(Path("data/team.json").read_text())["collector:web"]
+token = json.loads(
+    (Path(os.environ.get("RUNLOOM_DATA", "data")) / "team.json").read_text()
+)["collector:web"]
 req = urllib.request.Request(
-    "http://127.0.0.1:8080/api/ingest/nexus-next-web",
+    "http://127.0.0.1:8080/api/" + policy["source"],
     data=json.dumps(
         dict(summary=summary, sha=sha, counts=counts, evidence=Path(f.name).name)
     ).encode(),

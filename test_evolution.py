@@ -358,7 +358,12 @@ def test_scoped_web_queue(board):
 def test_pilot_blocks_legacy_claim(board, monkeypatch):
     monkeypatch.setenv("RUNLOOM_WEB_ONLY", "1")
     board("claim", "worker", 403, projects=["nexus-next"])
-    assert not board("claim/web", "worker", projects=["nexus-next"])
+    from web_policy import policy
+
+    board("claim/web", "worker", 409, projects=["nexus-next"])
+    assert not board(
+        "claim/web", "worker", projects=["nexus-next"], policy=policy["key"]
+    )
 
 
 def test_pin_web_skip_reason(board):
@@ -450,3 +455,25 @@ def test_watchdog_and_metrics(board, tmp_path):
     cycle(board)
     assert not board("state")["watches"]
     submit(board, job)
+
+
+def test_configured_web_profile(board, monkeypatch):
+    from web_policy import policy, scope
+
+    old = policy.copy()
+    monkeypatch.setenv("RUNLOOM_WEB_ONLY", "1")
+    monkeypatch.setenv("RUNLOOM_WEB_PROJECT", "alternate")
+    monkeypatch.setenv("RUNLOOM_WEB_MODULE", "time")
+    monkeypatch.setenv("RUNLOOM_WEB_FUNCTION", "remaining")
+    for k, v in scope().items():
+        monkeypatch.setitem(policy, k, v)
+    i = board("tasks", title="remaining 测试", project="alternate", grade="S", eta=5)
+    board("web/grant", "owner", 409, id=i, allow=True, policy=old["key"])
+    board("web/grant", id=i, allow=True, policy=policy["key"])
+    board("claim/web", "worker", 409, projects=["alternate"], policy=old["key"])
+    assert (
+        board("claim/web", "worker", projects=["alternate"], policy=policy["key"])[
+            "task"
+        ]["id"]
+        == i
+    )

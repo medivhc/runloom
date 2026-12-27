@@ -10,6 +10,7 @@ import coordinator
 import go_review
 import worker
 import web_cases
+from web_policy import policy
 
 
 def verify():
@@ -43,7 +44,9 @@ def verify():
                 return r.json()
 
             def claim():
-                return post("claim/web", "worker", projects=["nexus-next"])
+                return post(
+                    "claim/web", "worker", projects=["nexus-next"], policy=policy["key"]
+                )
 
             task = post(
                 "tasks",
@@ -53,7 +56,7 @@ def verify():
                 title="仅给 secondsLeft 增加分钟边界回归测试，固定 now=0，严格断言 deadlineMs 为 59499、59500、60000 时的完整返回字符串，不改生产代码。",
             )
             assert not claim()
-            post("web/grant", id=task, allow=True)
+            post("web/grant", id=task, allow=True, policy=policy["key"])
             for _ in range(5):
                 job = claim()
                 if not job:
