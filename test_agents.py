@@ -101,7 +101,7 @@ def test_retry_delivery_without_reexecution(monkeypatch, tmp_path):
         if path == "claim":
             if deliveries:
                 raise StopIteration
-            return {"run": "run1", "phase": "review"}
+            return {"run": "run1", "phase": "review", "lease": "same"}
         if path == "result":
             deliveries.append(body)
             if len(deliveries) == 1:

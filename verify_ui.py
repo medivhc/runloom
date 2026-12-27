@@ -74,8 +74,28 @@ def check(base, team):
         page.reload()
         page.locator("nav button").nth(5).click()
         page.locator("#body .row button").first.click()
+        page.locator("dialog pre").first.wait_for()
         assert page.inner_text("dialog pre") == "<b>report</b>"
+        next_job = post("claim", "worker", projects=["nexus-next"])
+        post(
+            "progress",
+            "worker",
+            run=next_job["run"],
+            lease=next_job["lease"],
+            step="execute",
+        )
+        page.locator(".loglines").get_by_text(
+            "review · 执行阶段任务", exact=False
+        ).first.wait_for(timeout=8500)
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert page.evaluate("modal.scrollWidth <= modal.clientWidth")
         page.keyboard.press("Escape")
+        page.set_viewport_size({"width": 1366, "height": 844})
+        page.locator("nav button").nth(4).click()
+        page.get_by_text("派发设置", exact=True).first.click()
+        page.select_option("#projectForm select[name=paused]", "yes")
+        page.click("#projectForm button")
+        page.get_by_text("已暂停", exact=True).first.wait_for()
         page.locator("nav button").last.click()
         page.get_by_text("review-model").wait_for()
         page.on("dialog", lambda d: d.accept())

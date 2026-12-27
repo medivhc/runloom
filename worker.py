@@ -26,6 +26,17 @@ def git(repo, *args):
     return sp.check_output(["git", "-C", str(repo), *args], text=True, stderr=sp.STDOUT)
 
 
+def progress(job, step):
+    callback = job.get("_progress")
+    if callback:
+        try:
+            callback("progress", dict(run=job["run"], lease=job["lease"], step=step))
+        except (OSError, ValueError) as exc:
+            print(
+                "progress unavailable:", type(exc).__name__, file=sys.stderr, flush=True
+            )
+
+
 def execute(job, cfg, base):
     p = job["phase"]
     t = job["task"]
@@ -47,6 +58,7 @@ def execute(job, cfg, base):
             x["model"] for x in reversed(h) if x["phase"] == "grill"
         ):
             raise ValueError("请配置独立规格评审模型")
+        progress(job, "workspace")
         if not work.exists():
             git(
                 repo,
@@ -90,6 +102,7 @@ def execute(job, cfg, base):
             + diff
         )
         (folder / f"{n}.prompt").write_text(prompt)
+        progress(job, "execute")
         writable = p in ["develop", "fix"]
         adapter = route.get("adapter")
         pinned = (folder / "source-policy.sha256").exists()
@@ -230,7 +243,9 @@ def serve():
             if not job:
                 time.sleep(5)
                 continue
+            job["_progress"] = call
             result = execute(job, cfg, Path("runs").resolve())
+            progress(job, "deliver")
             # Retry delivery of this exact lease only. Never re-run the adapter.
             for delay in (1, 2, 4, 8, None):
                 try:

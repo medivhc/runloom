@@ -63,6 +63,10 @@ with db() as q:
     q(
         "create table if not exists agents(name primary key,seen real,projects text default '[]',routes text default '{}',paused integer default 0)"
     )
+    q(
+        "create table if not exists projects(name text primary key, paused integer not null, worker text, version integer not null)"
+    )
+    q("create index if not exists audit_detail on audit(detail)")
     q("create table if not exists sources(name primary key,at,payload)")
 
 
@@ -173,6 +177,98 @@ def heartbeat(q, actor, b):
     return True
 
 
+PROGRESS = {
+    "workspace": "准备独立工作区",
+    "execute": "执行阶段任务",
+    "deliver": "提交阶段报告",
+}
+
+
+def project_view(q, ts, agents):
+    policies = {r["name"]: dict(r) for r in q("select * from projects")}
+    names = (
+        set(policies)
+        | {t["project"] for t in ts}
+        | {p for a in agents for p in a["projects"]}
+    )
+    return [
+        policies.get(name, dict(name=name, paused=0, worker=None, version=0))
+        for name in sorted(names)
+    ]
+
+
+def save_project(q, actor, b):
+    name = b.get("name")
+    worker = b.get("worker")
+    version = b.get("version")
+    check(
+        isinstance(name, str)
+        and name.isprintable()
+        and 0 < len(name) <= 80
+        and name.strip() == name
+        and type(version) is int
+        and version >= 0
+        and type(b.get("paused")) is bool
+        and (worker is None or worker in worker_names()),
+        "项目、执行机或版本无效",
+        422,
+    )
+    previous = q("select * from projects where name=?", (name,)).fetchone()
+    check(version == (previous["version"] if previous else 0), "项目配置已变化，请刷新")
+    if worker:
+        check(
+            not q(
+                """select 1 from tasks t join runs r on t.run=r.id
+            where t.project=? and t.status in ('running','awaiting_decision') and r.worker!=?""",
+                (name, worker),
+            ).fetchone(),
+            "请先完成现有运行，再切换执行机",
+        )
+    q(
+        "insert or replace into projects values(?,?,?,?)",
+        (name, b["paused"], worker, version + 1),
+    )
+    audit(
+        q,
+        actor,
+        "项目派发配置",
+        json.dumps(
+            dict(name=name, worker=worker, paused=b["paused"], version=version + 1),
+            ensure_ascii=False,
+        ),
+    )
+    return True
+
+
+def live_run(q, run_id):
+    row = q(
+        """select r.id,r.phase,r.started,r.worker,r.history,t.grade,t.project,t.title,t.status
+             from runs r join tasks t on t.run=r.id where r.id=?""",
+        (run_id,),
+    ).fetchone()
+    check(row, "运行不存在", 404)
+    r = dict(row)
+    r["history"] = json.loads(r["history"])
+    r["plan"] = chain(r["grade"])
+    r["events"] = rows(
+        q,
+        "select at,actor,event from audit where detail=? order by rowid desc limit 80",
+        run_id,
+    )
+    r["pending"] = rows(
+        q, "select reason,target from decisions where run=? and choice is null", run_id
+    )
+    r["paused"] = bool(
+        q(
+            "select 1 from projects where name=? and paused=1", (r["project"],)
+        ).fetchone()
+        or q(
+            "select 1 from agents where name=? and paused=1", (r["worker"],)
+        ).fetchone()
+    )
+    return r
+
+
 @app.get("/")
 def index():
     return FileResponse(Path(__file__).with_name("index.html"))
@@ -193,8 +289,15 @@ def api(
     check(a, "访问令牌无效", 401)
     role = a.split(":")[0]
     b = b or {}
-    check(request.method != "GET" or op in ("state", "queue"), "需要写请求", 405)
+    check(
+        request.method != "GET" or op in ("state", "queue") or op.startswith("runs/"),
+        "需要写请求",
+        405,
+    )
     with db() as q:
+        if op.startswith("runs/"):
+            check(role in ("owner", "member", "viewer"), "无权限", 403)
+            return live_run(q, op[5:])
         ts = tasks(q)
         if op == "state" or op == "queue":
             check(role in ("owner", "member", "viewer"), "无权限", 403)
@@ -203,9 +306,11 @@ def api(
             rs = rows(q, "select id,phase,worker,started,history from runs")
             for r in rs:
                 r["history"] = json.loads(r["history"])
+            agents = agent_view(q)
             return dict(
                 actor=a,
-                agents=agent_view(q),
+                agents=agents,
+                projects=project_view(q, ts, agents),
                 tasks=ts,
                 runs=rs,
                 decisions=rows(q, "select * from decisions order by created desc"),
@@ -220,12 +325,25 @@ def api(
             or role == "member"
             and op == "tasks"
             or role == "worker"
-            and op in ["claim", "result", "heartbeat"]
+            and op in ["claim", "result", "heartbeat", "progress"]
             or role == "collector"
             and op.startswith("ingest/"),
             "无权限",
             403,
         )
+        if op == "projects/save":
+            return save_project(q, a, b)
+        if op == "progress":
+            check(role == "worker", "需要执行机身份", 403)
+            step = b.get("step")
+            check(isinstance(step, str) and step in PROGRESS, "未知执行事件", 422)
+            r = q(
+                "select phase,id from runs where id=? and worker=? and lease=?",
+                (b.get("run"), a, b.get("lease")),
+            ).fetchone()
+            check(r)
+            audit(q, a, r["phase"] + " · " + PROGRESS[step], r["id"])
+            return True
         if op == "heartbeat":
             check(role == "worker", "需要执行机身份", 403)
             return heartbeat(q, a, b)
@@ -301,8 +419,14 @@ def api(
                 "select 1 from runs where worker=? and lease is not null", (a,)
             ).fetchone():
                 return
+            excluded = {
+                x["name"]
+                for x in q(
+                    "select name from projects where paused=1 or worker!=?", (a,)
+                )
+            }
             for t in ts:
-                if t["status"] == "running":
+                if t["status"] == "running" and t["project"] not in excluded:
                     r = q("select * from runs where id=?", (t["run"],)).fetchone()
                     if (
                         r["worker"] == a
@@ -311,14 +435,12 @@ def api(
                     ):
                         break
             else:
-                if q(
-                    "select 1 from tasks join runs on tasks.run=runs.id where worker=? and status='running'",
-                    (a,),
-                ).fetchone():
-                    return
                 skips = []
                 for t in ts:
                     if t["status"] != "queued":
+                        continue
+                    if t["project"] in excluded:
+                        skips.append(t["id"] + " 项目暂停或指定其他执行机")
                         continue
                     if t["project"] not in b.get("projects", []):
                         skips.append(t["id"] + " 项目不匹配")
@@ -451,6 +573,13 @@ def api(
                 q, d["run"], d["target"] if b["choice"] == "approve" else "dropped"
             )
             audit(q, a, op, b["choice"])
+            audit(
+                q,
+                a,
+                "决策 · "
+                + ("放弃" if b["choice"] == "drop" else "批准 " + d["target"]),
+                d["run"],
+            )
         else:
             raise HTTPException(404)
         return True
