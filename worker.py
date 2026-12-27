@@ -91,8 +91,21 @@ def execute(job, cfg, base):
         )
         (folder / f"{n}.prompt").write_text(prompt)
         writable = p in ["develop", "fix"]
-        if route.get("adapter") == "go-web-cases":
-            from web_cases import stage
+        adapter = route.get("adapter")
+        pinned = (folder / "source-policy.sha256").exists()
+        if (
+            pinned or t["project"] in cfg.get("web_edits", {})
+        ) and adapter != "go-web-edit":
+            raise ValueError("受限源码项目禁止切换适配器")
+        if adapter in ("go-web-cases", "go-web-edit"):
+            if adapter == "go-web-edit":
+                from web_edit import stage
+
+                setting = cfg["web_edits"][t["project"]]
+            else:
+                from web_cases import stage
+
+                setting = cfg["web_cases"][t["project"]]
 
             if t["project"] not in cfg.get("public_review_projects", []):
                 raise ValueError("项目未授权外部评审")
@@ -100,7 +113,7 @@ def execute(job, cfg, base):
                 job,
                 work,
                 folder,
-                cfg["web_cases"][t["project"]],
+                setting,
                 out["model"],
                 os.environ.get("RUNLOOM_GO_KEY", ""),
                 prompt,
@@ -155,13 +168,14 @@ def execute(job, cfg, base):
         ):
             raise ValueError("报告无效")
         if writable and git(work, "status", "--porcelain"):
-            if route.get("adapter") == "go-web-cases":
+            if adapter in ("go-web-edit", "go-web-cases"):
                 from web_cases import targets
 
-                _, target = targets(work, cfg["web_cases"][t["project"]])
+                source, test = targets(work, setting)
+                target = source if adapter == "go-web-edit" else test
                 rel = str(target.relative_to(work))
                 if git(work, "diff", "HEAD", "--name-only").splitlines() != [rel]:
-                    raise ValueError("测试文件以外存在变更")
+                    raise ValueError("授权文件以外存在变更")
                 git(work, "commit", "-m", f"{p} {job['run']}", "--", rel)
             else:
                 git(work, "add", "-A")
