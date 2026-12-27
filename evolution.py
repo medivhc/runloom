@@ -1,0 +1,712 @@
+"""Project-scoped learning and versioned, additive workflow experiments."""
+
+import hashlib
+import json
+import re
+import uuid
+from datetime import datetime, timezone, timedelta
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse
+
+RULES = {
+    "trace": "验收时逐条列出标准、实际执行者、测试结果和可核查的证据位置。区分执行机测试与模型审阅，未验证项保留 NOT_RUN。",
+    "boundary": "开发前列出边界条件，评审时逐项检查负向用例、预期与实际结果，复验时核查回归证据。",
+    "wiring": "评审时核对从调用入口到变更的完整路径、异常处理及退出清理，列出对应证据。",
+}
+TRIAL_SIZE = 3
+LIMIT = 40
+SENSITIVE = re.compile(
+    r"(?i)(?:gh[pousr]_|github_pat_|oc_sk_|sk-[\w-]{8}|bearer\s|api[_ -]?key|password|token\s*[:=]|私钥|密码|-----begin|[\w.+-]+@[\w.-]+\.[\w-]+|\b\d{11,}\b|https?://\S*@)"
+)
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def uid():
+    return uuid.uuid4().hex[:12]
+
+
+def check(ok, detail="状态已变化，请刷新", code=409):
+    if not ok:
+        raise HTTPException(code, detail)
+
+
+def audit(q, a, event, item):
+    q("insert into audit values(?,?,?,?)", (now(), a, event, item))
+
+
+def rows(q, sql, *args):
+    return [dict(r) for r in q(sql, args)]
+
+
+def clean(text, limit=320):
+    return (
+        isinstance(text, str)
+        and 0 < len(text.strip()) <= limit
+        and text.isprintable()
+        and not SENSITIVE.search(text)
+    )
+
+
+def init(q):
+    q(
+        "create table if not exists goals(id primary key,author,project,goal,created,plan,operator,status)"
+    )
+    for sql in [
+        """create table if not exists proposals(
+        id text primary key,kind text,project text,summary text,scope text,source text,proof text,
+        author text,status text,created text,updated text,rule text,baseline text,reason text,task text,
+        unique(kind,source,summary))""",
+        "create table if not exists learning(run text primary key,project text,version integer,experiment text,created text)",
+        "create table if not exists injections(run text,entry text,feedback text,primary key(run,entry))",
+        "create table if not exists captures(run text,n integer,phase text,signal text,at text,digest text,primary key(run,n))",
+        "create table if not exists versions(id integer primary key autoincrement,project text,proposal text,event text,at text)",
+        "create table if not exists operators(name text primary key,seen text,summary text)",
+        "create table if not exists trial_results(proposal text primary key, observations text)",
+        "create table if not exists runs_checked(run text primary key,n integer)",
+        "create index if not exists proposals_scope on proposals(project,status)",
+        "create index if not exists learning_trial on learning(experiment)",
+    ]:
+        q(sql)
+
+
+def signal(x):
+    if "NOT_RUN" in x["report"]:
+        return "NOT_RUN"
+    if x["verdict"] not in ("APPROVED", "PASS"):
+        return x["verdict"]
+    if x["phase"] == "review" and "TRIAGE" in x["report"]:
+        return "TRIAGE"
+    if re.search(r"(?m)^LESSON: .+", x["report"]):
+        return "LESSON"
+    return "PASS"
+
+
+def capture(q, run, n, x):
+    digest = hashlib.sha256(x["report"].encode()).hexdigest()
+    q(
+        "insert or ignore into captures values(?,?,?,?,?,?)",
+        (run, n, x["phase"], signal(x), x["at"], digest),
+    )
+    q("insert or replace into runs_checked values(?,?)", (run, n))
+
+
+def backfill(q):
+    # Repair only pending drafts from the old fixed-width task formatter.
+    for p in rows(
+        q,
+        """select p.id,p.source,p.summary,t.title from proposals p
+        join tasks t on t.run=p.source where p.kind='task' and p.status='pending'
+        and p.author='coordinator' and length(t.title)>90""",
+    ):
+        prefix = p["title"][:90] + " · 来源 " + p["source"] + " · "
+        if p["summary"].startswith(prefix) and subject(p["title"]):
+            text = (
+                p["summary"][len(prefix) :]
+                + f"（关联 {subject(p['title'])}，来源 {p['source']}）"
+            )
+            if (
+                clean(text)
+                and q(
+                    "update or ignore proposals set summary=?,updated=? where id=?",
+                    (text, now(), p["id"]),
+                ).rowcount
+            ):
+                audit(q, "system", "修正待审任务标题截断", p["id"])
+
+    for r in rows(
+        q,
+        "select id,history from runs left join runs_checked c on runs.id=c.run where c.run is null or c.n<json_array_length(history)",
+    ):
+        for n, x in enumerate(json.loads(r["history"]), 1):
+            capture(q, r["id"], n, x)
+
+
+def propose(q, actor, b):
+    kind = b.get("kind")
+    if kind not in ("knowledge", "task", "experiment") or (
+        kind == "experiment" and b.get("rule") not in tuple(RULES)
+    ):
+        audit(q, actor, "拒绝越界的流程变更", "protected")
+        return JSONResponse(
+            {"detail": "只允许预定义的附加检查，禁止修改权限、审批、阶段链和独立性"},
+            403,
+        )
+    run = b.get("run")
+    check(isinstance(run, str), "缺少来源运行", 422)
+    ref = q("select project from tasks where run=?", (run,)).fetchone()
+    check(ref, "来源运行不存在", 422)
+    project = ref["project"]
+    n = b.get("n")
+    check(type(n) is int, "必须引用阶段证据序号", 422)
+    proof = q("select * from captures where run=? and n=?", (run, n)).fetchone()
+    check(proof, "缺少阶段证据", 422)
+    text = b.get("summary")
+    scope = b.get("scope", "*")
+    check(
+        clean(text) and clean(scope, 80), "摘要或范围无效，禁止包含凭据或个人信息", 422
+    )
+    check(
+        not set(b) - {"kind", "run", "n", "summary", "scope", "rule"},
+        "未知提案字段",
+        422,
+    )
+    old = q(
+        "select id from proposals where kind=? and source=? and summary=?",
+        (kind, run, text.strip()),
+    ).fetchone()
+    if old:
+        return old["id"]
+    check(
+        q(
+            "select count(*) from proposals where project=? and status='pending'",
+            (project,),
+        ).fetchone()[0]
+        < LIMIT,
+        "待审提案达到上限",
+    )
+    if kind == "knowledge":
+        existing = q(
+            "select id from proposals where project=? and kind='knowledge' and summary=? and status in ('active','pending')",
+            (project, text.strip()),
+        ).fetchone()
+        if existing:
+            return existing["id"]
+    i = uid()
+    proof_id = f"{n}:{proof['phase']}:{proof['digest']}"
+    q(
+        "insert into proposals values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            i,
+            kind,
+            project,
+            text.strip(),
+            scope.strip(),
+            run,
+            proof_id,
+            actor,
+            "pending",
+            now(),
+            now(),
+            b["rule"] if kind == "experiment" else None,
+            None,
+            "等待负责人核查证据",
+            None,
+        ),
+    )
+    audit(q, actor, "提交改进提案 · " + kind, i)
+    return i
+
+
+def sample(q, project, trial=None):
+    # One observation per human-archived S run. Retries cannot dilute a failed first attempt.
+    if trial:
+        frozen = q(
+            "select observations from trial_results where proposal=?", (trial,)
+        ).fetchone()
+        if frozen:
+            return json.loads(frozen[0])
+    result = []
+    records = rows(
+        q,
+        """select t.run,t.status,r.history,l.experiment from tasks t join runs r on r.id=t.run
+      left join learning l on l.run=t.run where t.project=? and t.grade='S'
+      and t.status in ('done','dropped') order by coalesce(l.created,t.created) desc""",
+        project,
+    )
+    for row in records:
+        if row["experiment"] != trial:
+            continue
+        hist = json.loads(row["history"])
+        if not hist:
+            continue
+        if (
+            trial
+            and row["status"] != "dropped"
+            and not all(h.get("context_ack") for h in hist)
+        ):
+            continue
+        bad = any(signal(h) in ("FAIL", "PARTIAL", "BLOCKED", "NOT_RUN") for h in hist)
+        result.append(
+            dict(
+                run=row["run"],
+                bad=bad or row["status"] == "dropped",
+                dropped=row["status"] == "dropped",
+            )
+        )
+        if len(result) == 10:
+            break
+    return result
+
+
+def finish(q, p, status, reason, actor):
+    q(
+        "update proposals set status=?,updated=?,reason=? where id=?",
+        (status, now(), reason, p["id"]),
+    )
+    if p["kind"] == "experiment" and status in ("trial", "retained", "reverted"):
+        q(
+            "insert into versions(project,proposal,event,at) values(?,?,?,?)",
+            (p["project"], p["id"], status, now()),
+        )
+    audit(q, actor, "改进提案 · " + status, p["id"])
+
+
+def assess(q, project):
+    for p in rows(
+        q, "select * from proposals where project=? and status='trial'", project
+    ):
+        base = json.loads(p["baseline"])
+        obs = sample(q, project, p["id"])
+        if any(x["dropped"] for x in obs) or len(obs) >= TRIAL_SIZE:
+            q("insert into trial_results values(?,?)", (p["id"], json.dumps(obs)))
+        if any(x["dropped"] for x in obs):
+            finish(q, p, "reverted", "观察期出现放弃运行，恢复原流程", "system")
+        elif len(obs) >= TRIAL_SIZE:
+            rate = lambda data: sum(x["bad"] for x in data) / len(data)
+            keep = rate(obs) < rate(base)
+            finish(
+                q,
+                p,
+                "retained" if keep else "reverted",
+                f"异常运行占比 {rate(base):.0%} → {rate(obs):.0%}，"
+                + ("保留附加检查" if keep else "未改善，恢复原流程"),
+                "system",
+            )
+
+
+def resolve(q, actor, b):
+    p = q("select * from proposals where id=?", (b.get("id"),)).fetchone()
+    check(p and p["author"] != actor, "不可自批或提案不存在")
+    action = b.get("action")
+    if action == "revert":
+        check(p["status"] in ("active", "trial", "retained"))
+        finish(
+            q,
+            p,
+            "retired" if p["kind"] == "knowledge" else "reverted",
+            "负责人撤回",
+            actor,
+        )
+        return True
+    check(p["status"] == "pending")
+    if action == "reject":
+        finish(q, p, "rejected", "负责人拒绝", actor)
+        return True
+    check(
+        action == "approve" and b.get("verified") is True, "须先独立核查阶段证据", 422
+    )
+    project = p["project"]
+    n, phase, digest = p["proof"].split(":")
+    r = q("select history from runs where id=?", (p["source"],)).fetchone()
+    item = json.loads(r["history"])[int(n) - 1]
+    check(
+        item["phase"] == phase
+        and hashlib.sha256(item["report"].encode()).hexdigest() == digest,
+        "原始证据已变化",
+    )
+    if p["kind"] == "task":
+        tid = uid()
+        q(
+            "insert into tasks values(?,?,?,?,?,?,?, ?,null)",
+            (tid, p["summary"], project, "M", 60, None, "queued", now()),
+        )
+        q(
+            "insert into queue_order values(?,(select coalesce(max(pos),0)+1 from queue_order))",
+            (tid,),
+        )
+        q("update proposals set task=? where id=?", (tid, p["id"]))
+        audit(q, actor, "项目改进任务已入队", tid)
+        finish(q, p, "queued", "已加入队尾 · " + tid, actor)
+    elif p["kind"] == "knowledge":
+        prev = q(
+            "select id from proposals where kind='knowledge' and status='active' and project=? and scope=? and scope!='*'",
+            (project, p["scope"]),
+        ).fetchone()
+        if prev:
+            check(
+                b.get("replace") == prev["id"],
+                "范围冲突，请明确选择替代条目 " + prev["id"],
+            )
+            q(
+                "update proposals set status='superseded',reason=?,updated=? where id=?",
+                ("由 " + p["id"] + " 替代", now(), prev["id"]),
+            )
+        check(
+            q(
+                "select count(*) from proposals where project=? and status='active'",
+                (project,),
+            ).fetchone()[0]
+            < LIMIT,
+            "知识预算已满",
+        )
+        finish(q, p, "active", "已核查证据，90 天复核", actor)
+    else:
+        check(
+            not q(
+                "select 1 from proposals where project=? and (status='trial' or (status='retained' and rule=?))",
+                (project, p["rule"]),
+            ).fetchone(),
+            "已有实验或该检查已启用",
+        )
+        stats = sample(q, project)
+        check(len(stats) >= 2, "至少需要 2 个已结束的 S 级基线运行")
+        q("update proposals set baseline=? where id=?", (json.dumps(stats), p["id"]))
+        finish(
+            q, p, "trial", "限本项目 S 级，观察 3 个新运行，异常率未下降则回滚", actor
+        )
+    return True
+
+
+def expire(q):
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
+    for p in rows(
+        q, "select * from proposals where status='active' and updated<?", cutoff
+    ):
+        finish(q, p, "stale", "已到复核期限", "system")
+
+
+def context(q, run, t):
+    expire(q)
+    project = t["project"]
+    record = q("select * from learning where run=?", (run,)).fetchone()
+    if not record:
+        version = q(
+            "select coalesce(max(id),0) from versions where project=?", (project,)
+        ).fetchone()[0]
+        trial = (
+            q(
+                "select id from proposals where status='trial' and project=?",
+                (project,),
+            ).fetchone()
+            if t["grade"] == "S"
+            else None
+        )
+        q(
+            "insert into learning values(?,?,?,?,?)",
+            (run, project, version, trial and trial["id"], now()),
+        )
+        picks = rows(
+            q,
+            """select id from proposals where project=? and status='active'
+          and (scope='*' or instr(lower(?),lower(scope))>0) order by scope='*',updated desc limit 5""",
+            project,
+            t["title"],
+        )
+        for x in picks:
+            q("insert into injections values(?,?,null)", (run, x["id"]))
+    return binding(q, run, t["grade"])
+
+
+def binding(q, run, grade):
+    r = q("select * from learning where run=?", (run,)).fetchone()
+    if not r:
+        return dict(version=0, knowledge=[], rules=[], experiment=None)
+    knowledge = rows(
+        q,
+        """select p.id,p.summary,p.source,p.status,i.feedback from injections i
+        join proposals p on p.id=i.entry where i.run=?""",
+        run,
+    )
+    rules = []
+    if grade == "S":
+        for p in rows(
+            q,
+            """select distinct p.id,p.rule from proposals p join versions v on p.id=v.proposal
+         where p.project=? and p.status in ('trial','retained') and v.id<=? and
+         (p.id=? or v.event='retained')""",
+            r["project"],
+            r["version"],
+            r["experiment"],
+        ):
+            rules.append(dict(id=p["id"], text=RULES[p["rule"]]))
+    return dict(
+        version=r["version"],
+        knowledge=knowledge,
+        rules=rules,
+        experiment=r["experiment"],
+    )
+
+
+def feedback(q, actor, b):
+    status = b.get("feedback")
+    check(status in ("used", "wrong", "unused"), "反馈类型无效", 422)
+    entry = b.get("entry")
+    rec = q(
+        "select * from injections where run=? and entry=?", (b.get("run"), entry)
+    ).fetchone()
+    check(rec and not rec["feedback"], "未注入或已经反馈")
+    q(
+        "update injections set feedback=? where run=? and entry=?",
+        (status, b["run"], entry),
+    )
+    if status == "wrong":
+        q(
+            "update proposals set status='stale',updated=?,reason=? where id=? and status='active'",
+            (now(), "被反馈有误 · " + b["run"], entry),
+        )
+    audit(q, actor, "知识反馈 · " + status, entry)
+    return True
+
+
+def overview(q):
+    items = rows(q, "select * from proposals order by created desc")
+    for p in items:
+        if p["kind"] == "experiment":
+            p["change"] = RULES[p["rule"]]
+            p["baseline"] = (
+                json.loads(p["baseline"]) if p["baseline"] else sample(q, p["project"])
+            )
+            p["observed"] = sample(q, p["project"], p["id"])
+    return dict(
+        proposals=items,
+        goals=rows(q, "select * from goals order by created desc"),
+        operators=rows(q, "select * from operators"),
+        versions=rows(q, "select * from versions order by id desc limit 50"),
+        rules=RULES,
+        counts=rows(
+            q, "select feedback,count(*) as n from injections group by feedback"
+        ),
+        captures=rows(
+            q,
+            """select c.run,c.n,c.phase,c.signal,c.at,t.project from captures c join tasks t on c.run=t.run
+        where c.signal!='PASS' or c.phase='evidence' order by c.at desc limit 80""",
+        ),
+        telemetry=rows(
+            q, "select phase,signal,count(*) as n from captures group by phase,signal"
+        ),
+    )
+
+
+def subject(title):
+    if not clean(title, 2000):
+        return ""
+    first = re.split(r"[。；\n]", title)[0].strip()
+    return first if len(first) <= 90 else first[:89] + "…"
+
+
+def signals(q):
+    data = rows(
+        q,
+        """select c.run,c.n,c.phase,c.signal,c.at,t.project,t.grade,t.title,r.history from captures c join tasks t on c.run=t.run join runs r on r.id=t.run
+          where c.signal!='PASS' or c.phase='evidence' order by c.at desc limit 300""",
+    )
+    for item in data:
+        title = item.pop("title")
+        item["subject"] = subject(title)
+        raw = json.loads(item.pop("history"))[item["n"] - 1]["report"]
+        lesson = re.search(r"(?m)^LESSON: (.+)$", raw)
+        if lesson and clean(lesson[1], 240):
+            item["lesson"] = lesson[1]
+    return data
+
+
+def inbox(q, ts):
+    # No raw reports, secrets, or command lines are needed by the unattended operator.
+    queue = [
+        {k: t[k] for k in ("id", "project", "grade", "dep", "title")}
+        for t in ts
+        if t["status"] == "queued"
+    ]
+    done = {t["id"] for t in ts if t["status"] == "done"}
+    paused = {r["name"] for r in q("select name from projects where paused=1")}
+    for t in queue:
+        t["held"] = (
+            "paused"
+            if t["project"] in paused
+            else "dependency"
+            if t["dep"] and t["dep"] not in done
+            else None
+        )
+        if not clean(t["title"], 2000):
+            t["title"] = "[filtered]"
+    return dict(
+        queue=queue,
+        goals=rows(
+            q, "select id,project,goal from goals where status='open' order by created"
+        ),
+        decisions=rows(q, "select id,run,target from decisions where choice is null"),
+        active=rows(
+            q,
+            "select t.project,r.id,r.phase,r.started from runs r join tasks t on r.id=t.run where t.status='running'",
+        ),
+        captures=signals(q),
+        proposals=rows(
+            q,
+            "select id,project,kind,status,source,rule from proposals order by created desc",
+        ),
+        rules=RULES,
+    )
+
+
+def handle(q, actor, op, b, ts):
+    role = actor.split(":")[0]
+    if op in ("goals", "agent/plan", "goals/resolve"):
+        return goal_action(q, actor, op, b)
+    if op == "evolution/resolve":
+        check(role == "owner", "仅负责人可审批", 403)
+        return resolve(q, actor, b)
+    if op == "evolution/feedback":
+        check(role in ("owner", "coordinator", "member"), "无权限", 403)
+        return feedback(q, actor, b)
+    if op == "evolution/propose":
+        check(
+            role in ("coordinator", "member"), "提案须由独立协调者或团队成员提交", 403
+        )
+        return propose(q, actor, b)
+    check(role == "coordinator", "需要协调者身份", 403)
+    if op == "agent/inbox":
+        return inbox(q, ts)
+    if op == "agent/evidence":
+        check(
+            isinstance(b.get("run"), str) and type(b.get("n")) is int,
+            "请指定运行和阶段序号",
+            422,
+        )
+        source = q(
+            "select r.history,t.title,c.digest from runs r join tasks t on t.run=r.id join captures c on c.run=r.id where r.id=? and c.n=?",
+            (b["run"], b["n"]),
+        ).fetchone()
+        check(source, "证据不存在", 404)
+        x = json.loads(source["history"])[b["n"] - 1]
+        lines = [line for line in x["report"].splitlines() if clean(line, 600)]
+        return dict(
+            title=source["title"] if clean(source["title"], 2000) else "[filtered]",
+            phase=x["phase"],
+            verdict=x["verdict"],
+            sha256=source["digest"],
+            excerpt="\n".join(lines)[:3000],
+        )
+    if op == "agent/context":
+        r = q("select grade from tasks where run=?", (b.get("run"),)).fetchone()
+        check(r, "运行不存在", 404)
+        return binding(q, b["run"], r["grade"])
+    if op == "agent/report":
+        expire(q)
+        data = inbox(q, ts)
+        first = next((t["id"] for t in data["queue"] if not t["held"]), None)
+        repeats = {}
+        for item in data["captures"]:
+            if item["signal"] in (
+                "NOT_RUN",
+                "FAIL",
+                "PARTIAL",
+                "BLOCKED",
+                "CHANGES_REQUESTED",
+            ):
+                k = (item["project"], item["phase"], item["signal"])
+                repeats.setdefault(k, set()).add(item["run"])
+        summary = dict(
+            escalations=[
+                dict(project=k[0], phase=k[1], signal=k[2], count=len(ids))
+                for k, ids in repeats.items()
+                if len(ids) >= 3
+            ],
+            next=first,
+            queue=len(data["queue"]),
+            running=len(data["active"]),
+            decisions=len(data["decisions"]),
+            suggested=sum(p["status"] == "pending" for p in data["proposals"]),
+        )
+        q(
+            "insert or replace into operators values(?,?,?)",
+            (actor, now(), json.dumps(summary)),
+        )
+        return summary
+    if op.startswith("agent/") or op.startswith("evolution/"):
+        audit(q, actor, "拒绝越界的流程变更", "protected")
+        return JSONResponse({"detail": "协调者不能自行修改系统策略"}, 403)
+    raise HTTPException(404)
+
+
+def goal_action(q, actor, op, b):
+    role = actor.split(":")[0]
+    i = b.get("id")
+    if op == "goals":
+        check(role in ("owner", "member"), "无权限", 403)
+        check(
+            clean(b.get("goal"), 1000) and clean(b.get("project"), 80),
+            "项目和目标必须填写，不能包含凭据",
+            422,
+        )
+        i = uid()
+        q(
+            "insert into goals values(?,?,?,?,?,null,null,'open')",
+            (i, actor, b["project"].strip(), b["goal"].strip(), now()),
+        )
+        audit(q, actor, "提交目标", i)
+        return i
+    check(isinstance(i, str), "目标编号无效", 422)
+    goal = q("select * from goals where id=?", (i,)).fetchone()
+    check(goal, "目标不存在", 404)
+    if op == "agent/plan":
+        check(role == "coordinator", "仅协调者可提交方案", 403)
+        check(goal["status"] == "open")
+        steps = b.get("steps")
+        check(
+            isinstance(steps, list) and 1 <= len(steps) <= 8,
+            "需 1 至 8 项有序任务",
+            422,
+        )
+        for step in steps:
+            check(
+                isinstance(step, dict)
+                and set(step) == {"title", "grade", "eta"}
+                and clean(step["title"], 1600)
+                and step["grade"] in ("S", "M", "L")
+                and type(step["eta"]) is int
+                and 1 <= step["eta"] <= 43200,
+                "任务项无效",
+                422,
+            )
+        q(
+            "update goals set plan=?,operator=?,status='pending' where id=?",
+            (json.dumps(steps, ensure_ascii=False), actor, i),
+        )
+        audit(q, actor, "提交拆解方案", i)
+        return True
+    check(op == "goals/resolve" and role == "owner", "仅负责人可审批", 403)
+    check(goal["status"] in ("pending", "open"))
+    action = b.get("action")
+    check(action in ("approve", "reject", "revise"), "审批动作无效", 422)
+    if action == "approve":
+        check(goal["status"] == "pending")
+        steps = json.loads(goal["plan"])
+        prev = None
+        for step in steps:
+            tid = uid()
+            q(
+                "insert into tasks values(?,?,?,?,?,?,?, ?,null)",
+                (
+                    tid,
+                    step["title"],
+                    goal["project"],
+                    step["grade"],
+                    step["eta"],
+                    prev,
+                    "queued",
+                    now(),
+                ),
+            )
+            q(
+                "insert into queue_order values(?,(select coalesce(max(pos),0)+1 from queue_order))",
+                (tid,),
+            )
+            step["task"] = tid
+            prev = tid
+        q(
+            "update goals set status='queued',plan=? where id=?",
+            (json.dumps(steps, ensure_ascii=False), i),
+        )
+    elif action == "revise":
+        check(clean(b.get("goal"), 1000), "请补充目标与约束", 422)
+        q(
+            "update goals set status='open',plan=null,operator=null,goal=? where id=?",
+            (b["goal"], i),
+        )
+    else:
+        q("update goals set status='rejected' where id=?", (i,))
+    audit(q, actor, "处理目标 · " + action, i)
+    return True

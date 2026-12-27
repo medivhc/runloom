@@ -4,6 +4,8 @@ services:
     user: "${RUNLOOM_UID:-1000}:${RUNLOOM_GID:-1000}"
     restart: unless-stopped
     ports: ["127.0.0.1:8080:8000"]
+    environment:
+      RUNLOOM_OPERATOR: "${RUNLOOM_OPERATOR:-1}"
     volumes: ["${RUNLOOM_DATA:-./data}:/data"]
     read_only: true
     cap_drop: [ALL]

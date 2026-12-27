@@ -1,11 +1,34 @@
-import sqlite3, json, os, secrets, time, uuid
+import sqlite3, json, os, secrets, time, uuid, subprocess, sys
+import evolution
+from contextlib import asynccontextmanager
 from contextlib import contextmanager
 from pathlib import Path
 from fastapi import Request, FastAPI, HTTPException, Header
 from fastapi.responses import FileResponse
 from datetime import datetime, timezone
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+@asynccontextmanager
+async def lifespan(application):
+    proc = None
+    if os.environ.get("RUNLOOM_OPERATOR") == "1":
+        proc = subprocess.Popen(
+            [sys.executable, str(Path(__file__).with_name("coordinator.py")), "watch"],
+            env={
+                "RUNLOOM_COORDINATOR_TOKEN": team["coordinator"],
+                "RUNLOOM_URL": "http://127.0.0.1:8000",
+                "PYTHONDONTWRITEBYTECODE": "1",
+            },
+        )
+    try:
+        yield
+    finally:
+        if proc:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 root = Path(os.getenv("DATA", "data"))
 root.mkdir(mode=0o700, exist_ok=True)
 config = root / "team.json"
@@ -15,12 +38,18 @@ if not config.exists():
         json.dumps(
             {
                 r: secrets.token_urlsafe(32)
-                for r in ["owner", "member", "viewer", "worker"]
+                for r in ["owner", "member", "viewer", "worker", "coordinator"]
             },
             indent=2,
         )
     )
 team = json.loads(config.read_text())
+if "coordinator" not in team:
+    team["coordinator"] = secrets.token_urlsafe(32)
+    temp = root / ("team-" + uuid.uuid4().hex + ".tmp")
+    temp.touch(mode=0o600)
+    temp.write_text(json.dumps(team, indent=2))
+    temp.replace(config)
 
 
 def now():
@@ -68,6 +97,8 @@ with db() as q:
     )
     q("create index if not exists audit_detail on audit(detail)")
     q("create table if not exists sources(name primary key,at,payload)")
+    evolution.init(q)
+    evolution.backfill(q)
 
 
 def rows(q, s, *a):
@@ -250,6 +281,7 @@ def live_run(q, run_id):
     r = dict(row)
     r["history"] = json.loads(r["history"])
     r["plan"] = chain(r["grade"])
+    r["learning"] = evolution.binding(q, run_id, r["grade"])
     r["events"] = rows(
         q,
         "select at,actor,event from audit where detail=? order by rowid desc limit 80",
@@ -299,6 +331,8 @@ def api(
             check(role in ("owner", "member", "viewer"), "无权限", 403)
             return live_run(q, op[5:])
         ts = tasks(q)
+        if op == "goals" or op.startswith(("agent/", "evolution/", "goals/")):
+            return evolution.handle(q, a, op, b, ts)
         if op == "state" or op == "queue":
             check(role in ("owner", "member", "viewer"), "无权限", 403)
             if op == "queue":
@@ -309,6 +343,7 @@ def api(
             agents = agent_view(q)
             return dict(
                 actor=a,
+                evolution=evolution.overview(q),
                 agents=agents,
                 projects=project_view(q, ts, agents),
                 tasks=ts,
@@ -472,6 +507,7 @@ def api(
                 phase=r["phase"],
                 lease=token,
                 history=json.loads(r["history"]),
+                learning=evolution.context(q, r["id"], t),
             )
         elif op == "recover":
             r = q(
@@ -516,8 +552,20 @@ def api(
             weak = p in ["review", "re-verify"] and any(
                 x["model"] == m and x["phase"] in ["develop", "fix"] for x in h
             )
+            learning = evolution.binding(q, r["id"], t["grade"])
+            receipt = b.get("context_ack", {})
+            ack = (
+                bool(learning["experiment"])
+                and receipt
+                == {
+                    "version": learning["version"],
+                    "rules": [x["id"] for x in learning["rules"]],
+                }
+                and any(x["id"] == learning["experiment"] for x in learning["rules"])
+            )
             h.append(
                 dict(
+                    context_ack=ack,
                     phase=p,
                     started=r["started"],
                     at=now(),
@@ -531,6 +579,7 @@ def api(
             )
             i = r["id"]
             q("update runs set history=? where id=?", (json.dumps(h), i))
+            evolution.capture(q, i, len(h), h[-1])
             audit(q, a, p + " " + v, i)
             seq = chain(t["grade"])
             if (
@@ -572,6 +621,11 @@ def api(
             nextphase(
                 q, d["run"], d["target"] if b["choice"] == "approve" else "dropped"
             )
+            if b["choice"] == "drop" or d["target"] == "done":
+                project = q(
+                    "select project from tasks where run=?", (d["run"],)
+                ).fetchone()[0]
+                evolution.assess(q, project)
             audit(q, a, op, b["choice"])
             audit(
                 q,

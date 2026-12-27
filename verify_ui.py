@@ -102,9 +102,41 @@ def check(base, team):
         page.get_by_text("暂停派发", exact=True).click()
         page.get_by_text("恢复派发", exact=True).click()
         page.get_by_text("暂停派发", exact=True).wait_for()
+        page.locator("nav button").nth(7).click()
+        page.locator("#body button.main").click()
+        page.fill("#goalform textarea", "登录页面；回归测试")
+        page.click("#goalform button")
+        page.get_by_text("待拆解", exact=True).wait_for()
+        post(
+            "result",
+            "worker",
+            run=next_job["run"],
+            lease=next_job["lease"],
+            session="audit",
+            model="other",
+            report="NOT_RUN",
+            verdict="PARTIAL",
+        )
+        subprocess.run(
+            [sys.executable, "coordinator.py", "once"],
+            env=dict(
+                os.environ,
+                RUNLOOM_COORDINATOR_TOKEN=team["coordinator"],
+                RUNLOOM_URL=base,
+            ),
+            check=True,
+        )
+        page.click("#refresh")
+        page.get_by_text("批准入队", exact=True).click()
+        page.get_by_text("已入队", exact=True).first.wait_for()
+        page.locator("nav button").nth(8).click()
+        page.get_by_text("核查提案").first.click()
+        page.check("#verified")
+        page.locator("#modal .main").click()
+        page.wait_for_selector("dialog", state="hidden")
         for width in [1366, 390]:
             page.set_viewport_size({"width": width, "height": 844})
-            for i in range(8):
+            for i in range(10):
                 page.locator("nav button").nth(i).click()
                 assert page.evaluate(
                     "document.documentElement.scrollWidth <= innerWidth"

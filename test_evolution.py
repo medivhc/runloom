@@ -1,0 +1,248 @@
+import importlib.util
+import json
+from pathlib import Path
+from fastapi.testclient import TestClient
+import pytest
+import coordinator
+import worker
+
+
+@pytest.fixture
+def board(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA", str(tmp_path))
+    spec = importlib.util.spec_from_file_location(
+        "lab", Path(__file__).with_name("app.py")
+    )
+    app = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(app)
+    client = TestClient(app.app)
+
+    def post(path, actor="owner", code=200, **body):
+        r = client.post(
+            "/api/" + path,
+            json=body,
+            headers={"Authorization": "Bearer " + app.team[actor]},
+        )
+        assert r.status_code == code, (path, r.text)
+        return r.json()
+
+    return post
+
+
+def cycle(post):
+    return coordinator.cycle(lambda op, b=None: post(op, "coordinator", **(b or {})))
+
+
+def start(post, project="core", title="boundary test"):
+    post("tasks", title=title, project=project, grade="S", eta=10)
+    return post("claim", "worker", projects=[project])
+
+
+def submit(post, j, verdict="PASS", report="evidence", ack=True):
+    learn = j["learning"]
+    return post(
+        "result",
+        "worker",
+        run=j["run"],
+        lease=j["lease"],
+        session=str(len(j["history"])),
+        model=j["phase"],
+        verdict=verdict,
+        report=report,
+        context_ack=dict(
+            version=learn["version"], rules=[r["id"] for r in learn["rules"]]
+        )
+        if ack
+        else {},
+    )
+
+
+def complete(post, bad=False, ack=True):
+    job = start(post)
+    for phase in ["develop", "review", "evidence"]:
+        assert job["phase"] == phase
+        if bad and phase == "evidence":
+            submit(post, job, report="NOT_RUN", ack=ack)
+            d = post("state")["decisions"][0]
+            assert d["target"] == "evidence"
+            post("decisions/" + d["id"] + "/resolve", choice="approve")
+            job = post("claim", "worker", projects=["core"])
+        submit(post, job, ack=ack)
+        if phase != "evidence":
+            job = post("claim", "worker", projects=["core"])
+    d = post("state")["decisions"][0]
+    assert d["target"] == "done"
+    post("decisions/" + d["id"] + "/resolve", choice="approve")
+    return job
+
+
+def approve(post, id):
+    return post("evolution/resolve", id=id, action="approve", verified=True)
+
+
+def test_operator_boundaries_and_goals(board):
+    post = board
+    for op in [
+        "tasks",
+        "claim",
+        "state",
+        "agents/pause",
+        "projects/save",
+        "queue/order",
+        "decisions/id/resolve",
+        "evolution/resolve",
+    ]:
+        post(op, "coordinator", 403)
+    post("agent/inbox", "viewer", 403)
+    post(
+        "evolution/propose",
+        "coordinator",
+        403,
+        kind="experiment",
+        rule="disable-review",
+    )
+    assert "拒绝" in post("state")["events"][0]["event"]
+    post("goals", "member", 422, goal="api_key=hidden", project="core")
+    goal = post("goals", "member", goal="仅测试登录；然后修正文案", project="core")
+    cycle(post)
+    cycle(post)
+    assert not post("queue")
+    post("goals/resolve", "coordinator", 403, id=goal, action="approve")
+    post("goals/resolve", id=goal, action="approve")
+    post("goals/resolve", "owner", 409, id=goal, action="approve")
+    q = post("queue")
+    assert len(q) == 2 and q[1]["dep"] == q[0]["id"]
+    assert post("agent/inbox", "coordinator")["queue"][1]["held"] == "dependency"
+
+
+def test_reference_feedback_and_followup(board):
+    post = board
+    run = complete(post, True)["run"]
+    post(
+        "evolution/propose",
+        "coordinator",
+        422,
+        kind="knowledge",
+        run=run,
+        n=100,
+        summary="no proof",
+    )
+    post(
+        "evolution/propose",
+        "coordinator",
+        422,
+        kind="knowledge",
+        run=run,
+        n=1,
+        summary="bearer secret",
+    )
+    cycle(post)
+    cycle(post)
+    ideas = post("state")["evolution"]["proposals"]
+    assert len(ideas) == 2
+    entry = next(x["id"] for x in ideas if x["kind"] == "knowledge")
+    post("evolution/resolve", "owner", 422, id=entry, action="approve")
+    approve(post, entry)
+    foreign = start(post, "other")
+    assert not foreign["learning"]["knowledge"]
+    submit(post, foreign, verdict="BLOCKED")
+    job = start(post)
+    assert entry in worker.learning_text(job["learning"])
+    post(
+        "evolution/feedback",
+        "member",
+        409,
+        entry=entry,
+        run=foreign["run"],
+        feedback="wrong",
+    )
+    post(
+        "evolution/feedback",
+        "coordinator",
+        entry=entry,
+        run=job["run"],
+        feedback="wrong",
+    )
+    submit(post, job, verdict="BLOCKED")
+    assert not start(post)["learning"]["knowledge"]
+    approve(post, next(x["id"] for x in ideas if x["kind"] == "task"))
+    assert post("queue")[0]["grade"] == "M"
+
+
+@pytest.mark.parametrize("bad,expected", [(True, "reverted"), (False, "retained")])
+def test_real_experiment(board, bad, expected):
+    post = board
+    complete(post, True)
+    complete(post, True)
+    cycle(post)
+
+    def experiment():
+        return next(
+            x
+            for x in post("state")["evolution"]["proposals"]
+            if x["kind"] == "experiment"
+        )
+
+    i = experiment()["id"]
+    approve(post, i)
+    complete(post, ack=False)
+    assert not experiment()["observed"]
+    for _ in range(3):
+        assert experiment()["status"] == "trial"
+        job = complete(post, bad)
+        assert job["learning"]["rules"][0]["id"] == i
+    assert experiment()["status"] == expected
+    pinned = start(post)
+    assert bool(pinned["learning"]["rules"]) == (expected == "retained")
+    if expected == "retained":
+        post("evolution/resolve", id=i, action="revert")
+        submit(post, pinned)
+        assert not post("claim", "worker", projects=["core"])["learning"]["rules"]
+
+
+def test_mcp_allowlist():
+    msg = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "approve"},
+    }
+    assert "error" in coordinator.rpc(msg)
+    msg["params"]["name"] = "inbox"
+    assert "agent/inbox" in str(coordinator.rpc(msg, lambda path, b: path))
+
+
+def test_snapshot(board, monkeypatch):
+    import os
+    import sqlite3
+    from export_knowledge import snapshot
+
+    complete(board, True)
+    cycle(board)
+    db = sqlite3.connect(Path(os.environ["DATA"]) / "state.db")
+    assert not snapshot(db, "core")["entries"]
+    entry = next(
+        x["id"]
+        for x in board("state")["evolution"]["proposals"]
+        if x["kind"] == "knowledge"
+    )
+    approve(board, entry)
+    assert snapshot(db, "core")["entries"][0]["id"] == entry
+    assert not snapshot(db, "other")["entries"]
+    db.execute("update proposals set proof='1:develop:wrong'")
+    with pytest.raises(ValueError):
+        snapshot(db, "core")
+    db.close()
+
+
+def test_agent_schema_and_title():
+    import evolution
+
+    assert evolution.subject("R139 · 测试。" + "长" * 100) == "R139 · 测试"
+    tools = coordinator.rpc({"method": "tools/list", "id": 1})["result"]["tools"]
+    steps = next(
+        t["inputSchema"]["properties"]["steps"]
+        for t in tools
+        if "steps" in t["inputSchema"]["properties"]
+    )
+    assert steps["items"]["required"] == ["title", "grade", "eta"]

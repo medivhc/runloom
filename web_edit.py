@@ -125,6 +125,9 @@ def stage(job, work, folder, setting, model, key, prompt, git):
             )
             + context
         )
+        from worker import learning_text
+
+        request += "\n" + learning_text(job.get("learning", {}))
         (folder / f"{n}.prompt").write_text(request)
         reply, session = go_review.run(request, key)
         updated = apply_change(prior.decode(), reply)

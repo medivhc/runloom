@@ -2,3 +2,5 @@
 !app.py
 !index.html
 !wheels/**
+!coordinator.py
+!evolution.py

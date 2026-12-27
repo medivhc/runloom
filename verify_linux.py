@@ -27,6 +27,6 @@ def probe(a):
 
 with ThreadPoolExecutor(10) as pool:
     results = list(pool.map(probe, people * 3))
-for a in ["worker", "collector:web", "invalid"]:
+for a in ["coordinator", "worker", "collector:web", "invalid"]:
     probe(a)
 print(len(results), "authenticated reads; restricted identities rejected;", results[0])

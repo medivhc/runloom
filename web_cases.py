@@ -165,6 +165,9 @@ Review feedback: {json.dumps([h["report"] for h in job["history"] if h["phase"] 
 """
             + context
         )
+        from worker import learning_text
+
+        request += "\n" + learning_text(job.get("learning", {}))
         (folder / f"{n}.prompt").write_text(request)
         text, session = go_review.run(request, key)
         code = render_cases(text, fn)

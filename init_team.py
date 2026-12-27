@@ -8,7 +8,7 @@ root = Path(os.getenv("DATA", "data"))
 root.mkdir(exist_ok=True)
 path = root / "team.json"
 team = json.loads(path.read_text()) if path.exists() else {}
-for role in ["owner", "member", "viewer", "worker", "collector:web"] + [
+for role in ["owner", "member", "viewer", "worker", "collector:web", "coordinator"] + [
     f"member:{i:02d}" for i in range(2, 9)
 ]:
     team.setdefault(role, secrets.token_urlsafe(32))
