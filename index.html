@@ -380,6 +380,25 @@
       display: block;
       margin-top: 4px;
     }
+    .chartBody {
+      position: relative;
+      padding-left: 24px;
+    }
+    #links {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 24px;
+      height: 100%;
+      color: var(--brand);
+      pointer-events: none;
+    }
+    .chartBody .track .waiting,
+    .chartBody .track .blocked,
+    .chartBody .track .live {
+      min-width: 4px;
+      transform: translateX(-2px);
+    }
     .track {
       height: 23px;
       position: relative;
@@ -1490,6 +1509,7 @@
         evolutionView,
         goalsView,
       ][page]();
+      if (page === 2) requestAnimationFrame(connectTasks);
     }
     function ageLabel(value) {
       const ms = Date.now() - Date.parse(value);
@@ -1497,6 +1517,36 @@
       const n = Math.floor(ms / 1000);
       return `<span class="${n >= 3600 ? "tag warn" : ""}">数据年龄 ${n < 60 ? n + " 秒" : n < 3600 ? Math.floor(n / 60) + " 分钟" : Math.floor(n / 3600) + " 小时 " + (Math.floor(n / 60) % 60) + " 分钟"}${n >= 3600 ? " · 超过一小时未更新" : ""}</span>`;
     }
+    let groupGantt = false;
+    const hiddenProjects = new Set();
+    function toggleTimelineProject(i) {
+      const name = state.tasks[i].project;
+      if (hiddenProjects.has(name)) hiddenProjects.delete(name);
+      else hiddenProjects.add(name);
+      render();
+    }
+    function connectTasks() {
+      const svg = $("links");
+      if (!svg || page !== 2) return;
+      const top = svg.getBoundingClientRect().top;
+      const tracks = new Map(
+        [...document.querySelectorAll("[data-track]")].map((x) => [
+          x.dataset.track,
+          x,
+        ]),
+      );
+      const y = (t) =>
+        Math.round(t.getBoundingClientRect().top - top + t.clientHeight / 2);
+      let arrows = "";
+      for (const t of state.tasks) {
+        if (!t.dep || !tracks.has(t.dep) || !tracks.has(t.id)) continue;
+        const a = y(tracks.get(t.dep)),
+          b = y(tracks.get(t.id));
+        arrows += `<path fill="none" stroke="currentColor" stroke-width="1.6" d="M22 ${a} H6 V${b} H20 m-5 -4 l5 4 -5 4"/>`;
+      }
+      svg.innerHTML = arrows;
+    }
+    window.addEventListener("resize", connectTasks);
     let spanHours = 168;
     function gantt() {
       const now = Date.now(),
@@ -1566,7 +1616,15 @@
           bar(
             Date.parse(r.started),
             now,
-            phaseName(r.phase) + " · " + r.worker + " · 执行中",
+            phaseName(r.phase) +
+              " · " +
+              r.worker +
+              " · 预计剩余 " +
+              Math.max(
+                0,
+                Math.ceil(t.eta - (now - Date.parse(r.started)) / 60000),
+              ) +
+              " 分钟",
             "live",
           );
         let reason = "";
@@ -1599,11 +1657,27 @@
           (t.status === "queued" && !forecast.has(t.id)
             ? "<small>前置任务完成时间未定</small>"
             : "") +
-          `<div class=track ${r ? `role="button" tabindex="0" onclick="details('${r.id}')" onkeydown="if(event.key==='Enter')this.click()"` : ""}>${bars.join("")}<i style="position:absolute;left:calc(${pos(now)}% - 1px);height:100%;border-left:2px solid coral;pointer-events:none"></i></div>`
+          `<div class=track data-track="${esc(t.id)}" ${r ? `role="button" tabindex="0" onclick="details('${r.id}')" onkeydown="if(event.key==='Enter')this.click()"` : ""}>${bars.join("")}<i style="position:absolute;left:calc(${pos(now)}% - 1px);height:100%;border-left:2px solid coral;pointer-events:none"></i></div>`
         );
       });
+      const groups = new Map();
+      for (const [i, t] of state.tasks.entries()) {
+        if (!groups.has(t.project)) groups.set(t.project, []);
+        groups.get(t.project).push(i);
+      }
+      const content = groupGantt
+        ? [...groups]
+            .map(
+              ([project, indices]) =>
+                `<button class=link onclick="toggleTimelineProject(${indices[0]})">${hiddenProjects.has(project) ? "▸" : "▾"} ${esc(project)} · ${indices.length}</button>` +
+                (hiddenProjects.has(project)
+                  ? ""
+                  : indices.map((i) => rows[i]).join("")),
+            )
+            .join("")
+        : rows.join("");
       return (
-        `<div class=flex>${[
+        `<div class=flex><button onclick="groupGantt=!groupGantt;render()">${groupGantt ? "按队列排列" : "按项目分组"}</button>${[
           [1, "时"],
           [24, "日"],
           [168, "周"],
@@ -1613,7 +1687,14 @@
               `<button class="${n === spanHours ? "main" : ""}" onclick="spanHours=${n};render()">${l}</button>`,
           )
           .join("")}<small>${fmt(start)} — ${fmt(cursor)}</small></div>` +
-        group("执行斜纹 · 红色阻塞 · 黄色待决策 · ◆ 已决策 · 虚线预估", rows)
+        group(
+          "执行斜纹 · 红色阻塞 · 黄色待决策 · ◆ 已决策 · 虚线预估",
+          content
+            ? [
+                `<div class=chartBody><svg id=links aria-hidden=true></svg>${content}</div>`,
+              ]
+            : [],
+        )
       );
     }
     function show(html) {

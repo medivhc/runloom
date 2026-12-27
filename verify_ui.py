@@ -156,6 +156,21 @@ def check(base, team):
         page.locator("nav button").nth(2).click()
         page.wait_for_selector(".track .waiting")
         page.wait_for_selector(".track .future")
+        # The first two queued rows are independent. Reordering must move the forecast.
+        first = page.locator("[data-track]:has(.future)").first
+        initial = first.get_attribute("data-track")
+        rows = page.locator("[draggable=true]")
+        rows.last.drag_to(rows.first)
+        page.wait_for_function(
+            """id=>document.querySelector('[data-track]:has(.future)').dataset.track!==id""",
+            arg=initial,
+        )
+        assert post("queue", "owner")[0]["id"] == first.get_attribute("data-track")
+        page.wait_for_selector("#links path", state="attached")
+        page.get_by_text("按项目分组", exact=True).click()
+        page.locator(".chartBody > button").first.click()
+        page.locator(".chartBody > button").first.click()
+        page.get_by_text("按队列排列", exact=True).click()
         page.get_by_text("时", exact=True).click()
         page.locator(".track[role=button]").first.click()
         page.wait_for_selector("dialog details[open] pre")
@@ -170,6 +185,24 @@ def check(base, team):
                 assert page.evaluate(
                     "document.documentElement.scrollWidth <= innerWidth"
                 )
+        post(
+            "tasks", "member", title="isolated fault", project="probe", grade="S", eta=1
+        )
+        fault = post("claim", "worker", projects=["probe"])
+        post(
+            "result",
+            "worker",
+            run=fault["run"],
+            lease=fault["lease"],
+            session="fault",
+            model="fixture",
+            verdict="BLOCKED",
+            report="isolated test fault",
+        )
+        page.click("#refresh")
+        page.locator("nav button").nth(2).click()
+        page.wait_for_selector(".track .blocked")
+        page.wait_for_selector(".track .waiting")
         assert not errors, errors
         browser.close()
 
