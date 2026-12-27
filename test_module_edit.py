@@ -63,3 +63,32 @@ def test_go_routes_only(monkeypatch):
             go_review.review(role, go_review.alternate, "x", "dummy")[0]["report"]
             == go_review.alternate
         )
+
+
+def test_evidence_fingerprints_and_policy(tmp_path, monkeypatch):
+    import hashlib
+
+    work = tmp_path / "src"
+    work.mkdir()
+    (work / "demo.py").write_text("x=1")
+    tests = tmp_path / "suite.py"
+    tests.write_text("pass")
+    policy = dict(module="demo.py", acceptance=str(tests), image="sha256:" + "a" * 64)
+    stamp = hashlib.sha256(
+        json.dumps(policy, sort_keys=True).encode() + tests.read_bytes()
+    ).hexdigest()
+    (tmp_path / "module-policy.sha256").write_text(stamp)
+
+    def gate(source, policy, suite, log):
+        log.write_text("ACCEPTANCE_OK")
+        return hashlib.sha256(log.read_bytes()).hexdigest()
+
+    monkeypatch.setattr(module_edit, "gate", gate)
+    data = json.loads(module_edit.evidence(work, tmp_path, policy, 3))
+    assert (
+        data[0]["output"] == "ACCEPTANCE_OK"
+        and data[0]["test_sha256"] == hashlib.sha256(tests.read_bytes()).hexdigest()
+    )
+    tests.write_text("changed")
+    with pytest.raises(ValueError):
+        module_edit.evidence(work, tmp_path, policy, 4)

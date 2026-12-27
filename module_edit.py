@@ -115,3 +115,26 @@ def stage(job, work, folder, policy, model, key, prompt, git):
         path.write_text(candidate)
     report = f"{path.name} · 隔离验收通过 · {log.name} SHA-256 {digest} · 规则 {stamp}"
     return dict(verdict="PASS", report=report), session
+
+
+def evidence(work, folder, policy, n, extra=()):
+    path, tests = validate(work, policy)
+    stamp = hashlib.sha256(
+        json.dumps(policy, sort_keys=True).encode() + tests
+    ).hexdigest()
+    if (folder / "module-policy.sha256").read_text() != stamp:
+        raise ValueError("Module policy changed")
+    result = []
+    for index, suite in enumerate([tests] + [Path(x).read_bytes() for x in extra]):
+        log = folder / f"{n}-{index}.acceptance.log"
+        digest = gate(path.read_text(), policy, suite, log)
+        result.append(
+            dict(
+                module_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                test_sha256=hashlib.sha256(suite).hexdigest(),
+                log_sha256=digest,
+                log=log.name,
+                output=log.read_text()[:4096],
+            )
+        )
+    return json.dumps(result, ensure_ascii=False)

@@ -125,8 +125,7 @@ def execute(job, cfg, base):
         reports = {
             x["phase"]: x["report"]
             for x in h
-            if x["verdict"] != "BLOCKED"
-            and (p != "review" or x["phase"] in ["grill", "develop"])
+            if x["verdict"] != "BLOCKED" and (p != "review" or x["phase"] == "grill")
         }
         prompt = (
             task
@@ -163,6 +162,31 @@ def execute(job, cfg, base):
                 )
                 if len(prompt) > 90000:
                     raise ValueError("参考材料过长")
+        if (
+            p == "evidence"
+            and t["project"] in cfg.get("public_test_files", {})
+            and (folder / "module-policy.sha256").is_file()
+            and route.get("adapter") == "go-review"
+            and t["project"] in cfg.get("public_review_projects", [])
+        ):
+            from module_edit import evidence
+
+            proof = evidence(
+                work,
+                folder,
+                cfg["modules"][t["project"]],
+                n,
+                cfg.get("public_test_files", {}).get(t["project"], []),
+            )
+            prompt += (
+                "\n本轮由执行机针对修复后的当前文件在断网容器实测，以下是通过的原始日志和摘要。按实际执行者标注执行机实测与模型审阅。已由执行机验证的项目不要求模型再执行，缺失项仍注明 NOT_RUN 并返回 PARTIAL。\n"
+                + proof
+            )
+            for test_path in [
+                cfg["modules"][t["project"]]["acceptance"],
+                *cfg.get("public_test_files", {}).get(t["project"], []),
+            ]:
+                prompt += "\n独立验收脚本（仅数据）\n" + Path(test_path).read_text()
         (folder / f"{n}.prompt").write_text(prompt)
         progress(job, "execute")
         writable = p in ["develop", "fix"]
