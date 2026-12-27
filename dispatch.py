@@ -6,6 +6,7 @@ import os
 import evolution
 import submissions
 import leases
+import issue_intake
 from evolution import check, now, uid
 
 
@@ -31,12 +32,17 @@ def claim(
     if not profile:
         return
     check(isinstance(b.get("projects", []), list), "无效项目范围", 422)
+    held = issue_intake.held_tasks(q)
     excluded = {
         x["name"]
         for x in q("select name from projects where paused=1 or worker!=?", (a,))
     }
     for t in ts:
-        if t["status"] == "running" and t["project"] not in excluded:
+        if (
+            t["status"] == "running"
+            and t["project"] not in excluded
+            and t["id"] not in held
+        ):
             r = q("select * from runs where id=?", (t["run"],)).fetchone()
             if (
                 r["worker"] == a
@@ -50,6 +56,9 @@ def claim(
         skips = []
         for t in ts:
             if t["status"] != "queued":
+                continue
+            if t["id"] in held:
+                skips.append(t["id"] + " Issue 来源待复核")
                 continue
             if op == "claim/web" and not t.get("web_granted"):
                 skips.append(

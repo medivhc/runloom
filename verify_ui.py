@@ -201,7 +201,10 @@ def check(base, team):
         )
         page.click("#refresh")
         page.get_by_text("批准入队", exact=True).click()
-        page.get_by_text("已入队", exact=True).first.wait_for()
+        page.get_by_text("项目已暂停", exact=False).first.wait_for()
+        plan = post("state", "owner")["evolution"]["goals"][0]
+        assert plan["status"] == "queued" and plan["progress"]["state"] == "paused"
+        assert plan["progress"]["total"] == 2
         page.locator("nav button").nth(8).click()
         page.get_by_text("核查提案").first.click()
         page.check("#verified")
@@ -294,6 +297,28 @@ def check(base, team):
         }""")
         assert "其中异常 1 个" in summary and "开发、独立评审" in summary
         assert "历史实验" in page.evaluate("trialExclusions(null)")
+        post(
+            "issues/sync",
+            "coordinator",
+            repo="example/repo",
+            items=[
+                dict(
+                    number=5,
+                    title="Only display this title",
+                    revision="d" * 64,
+                    updated="2026-01-01T00:00:00Z",
+                )
+            ],
+        )
+        page.set_viewport_size({"width": 1366, "height": 844})
+        page.click("#refresh")
+        page.locator("nav button").nth(7).click()
+        page.get_by_text("指定研发范围", exact=True).click()
+        page.fill("#issueForm textarea", "仅测试输入")
+        page.click("#issueForm button")
+        page.get_by_text("已关联", exact=False).first.wait_for()
+        assert post("state", "owner")["issues"][0]["goal"]
+        print("Paused plan progress and GitHub intake passed")
         assert not errors, errors
         print(
             "Touch reorder, quota thresholds, freshness, weak review, decision age, reduced motion and Gantt lanes passed in Chromium emulation"
@@ -316,7 +341,12 @@ if __name__ == "__main__":
                 "--log-level",
                 "warning",
             ],
-            env=dict(os.environ, DATA=data, RUNLOOM_LEASE_TTL="180"),
+            env=dict(
+                os.environ,
+                DATA=data,
+                RUNLOOM_LEASE_TTL="180",
+                RUNLOOM_ISSUES_REPO="example/repo",
+            ),
             pass_fds=(sock.fileno(),),
         )
         try:

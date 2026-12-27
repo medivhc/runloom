@@ -235,3 +235,20 @@ Agent 中心显示执行机上报的磁盘余量、一分钟负载、执行阶�
 - 心跳可声明 phases 和 max_grade。在途心跳需携带 run 和 lease。执行机和服务端的 RUNLOOM_HEARTBEAT_INTERVAL 默认 10 秒。RUNLOOM_LEASE_TTL 默认三倍间隔，RUNLOOM_MAX_ATTEMPTS 默认 3。超时回队后旧凭证失效，连续超时达到上限转人工决策。已有成果的运行须由原工作区继续，下一阶段能力不足时更新执行机配置、重启并核对心跳后再放行。
 - 置顶和整体排序均要求 before 包含当前队列编号全序，冲突返回 409。手机端支持上下移动。预估按项目或指定执行机串联，不同分道可并行。负责人设置美元上限和未来重置时间后开始新窗口，只统计有费用上报的阶段，80% 和 95% 预警不自动停止任务。
 - 使用 `ruff check`、`python -m pytest`、`python verify_ui.py` 和 `python verify_worker.py` 检查代码、接口、Chromium 触屏模拟和执行机。浏览器模拟结果不代表实体手机验收。
+
+## 自主研发候选版
+
+先阅读 [候选计划](AUTONOMY.md)、[目标与知识验证](GOAL-TRACKING.md) 和 [发布与耐久检查](RELEASE.md)。运行候选版时使用独立端口、数据目录、工作树和身份文件，不复用稳定版的执行机凭据。
+
+### 公开 Issue 进入工作台
+
+1. 在候选服务和同步进程中配置相同的 RUNLOOM_ISSUES_REPO，例如 medivhc/runloom。服务端 RUNLOOM_ISSUES_PROJECT 默认 Runloom。未设置仓库时不开启同步。使用协调者身份通过环境变量设置 RUNLOOM_COORDINATOR_TOKEN 和指向候选 API 的 RUNLOOM_URL。
+2. 执行 `python issue_intake.py` 获取一次开放问题快照，或加 `--watch` 每十分钟拉取。只访问公开 GitHub API，不使用 GitHub 写权限。分页失败、超出十页或限流将退出并保留最后一次成功快照。监控进程退出状态，不将旧快照当成最新状态。
+3. 进入目标页，负责人在原始链接中核对问题是否仍存在，独立填写允许的范围及验收条件。标题仅展示，正文仅用于计算版本摘要。一次只关联一个目标，默认不开启外部规划。运行协调者后审核方案，确认后才可入队。来源变化或不再开放时暂停新领取，已在执行的阶段可以交卷。复核前不应推送任何变更。
+4. 在待决策阶段用 `python prepare_change.py --db DATA/state.db --runs RUNS --run ID --output review.zip` 生成本地审阅包。只支持已关联 Issue 且有 go-project 验收证明的任务，文件必须不存在。脚本比对报告、日志、基线和已测试源码。incomplete 表示仍需补证，pending_owner 仅表示待审批。输出可能含项目源代码，审查后再分享。不会调用 GitHub 写接口。
+
+### 多文件执行
+
+参考 verify_project.py 的 setup 配置。将项目置于 public_review_projects 并在 project_edits 配置同名策略，限定完整 revision、files 允许列表、已安装的 Docker 镜像 sha256 ID 和仓库外的 regression 与 acceptance 脚本。脚本须独立，成功时最后一行输出 ACCEPTANCE_OK。相关阶段都选 go-project 适配器。仅允许同一语言的现有 Python 文件或 JS/MJS 文件，每轮每个文件至多一次局部替换。在断网只读容器中执行验证，生成证明摘要。禁止发送私有项目、敏感文件或凭据。脚本固定和容器限制不能代替源码审查。
+
+执行 `python verify_project.py --image sha256:完整镜像ID` 用临时项目和替身模型检查接线。仅在允许向外部模型发送公开示例时加 `--live`，由 OpenCode Go 执行价格预检与异构评审。示例项目测试不代表真实业务上线验收。

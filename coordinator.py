@@ -98,6 +98,21 @@ def suggestions(data):
             )
 
 
+def replacement(step: dict, signal: str | None) -> dict:
+    """Keep original acceptance conditions, never send a stopped run to an LLM."""
+    guidance = {
+        "BLOCKED": "先核查上次阻塞的前置条件和执行环境，保留复跑证据。",
+        "NOT_RUN": "补跑缺失的验收项，附上可复核的原始记录。",
+        "FAIL": "先复现上次失败，再核对修复前后的回归结果。",
+        "PARTIAL": "列明缺失证据，逐项完成并验证。",
+        "CHANGES_REQUESTED": "对照上次评审清单修正，并逐项复验。",
+    }.get(signal, "核查上次停止原因，确认范围后重新验收。")
+    title = step["title"]
+    if guidance not in title and len(title) + len(guidance) + 1 <= 1600:
+        title += " " + guidance
+    return dict(title=title, grade=step["grade"], eta=step["eta"])
+
+
 def draft(goal):
     # Use only explicitly separated steps. Do not infer missing acceptance criteria.
     pieces = [s.strip() for s in re.split(r"；|;|然后|接着", goal) if s.strip()]
@@ -260,7 +275,7 @@ TOOLS = {
     ),
     "inbox": (
         "agent/inbox",
-        "Read ordered tasks, holds, active runs, decisions, evidence indices and proposals.",
+        "Read ordered tasks, goal tracking, holds, active runs, decisions, evidence indices and proposals. Only the owner can accept completed goals or replace stopped steps.",
         {},
     ),
     "context": (
