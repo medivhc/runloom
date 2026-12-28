@@ -189,6 +189,8 @@ def stage(
     git,
     *,
     retry_grant=None,
+    expected_files=None,
+    on_receipt=None,
     expected_stamp=None,
 ):
     phase = job["phase"]
@@ -198,6 +200,10 @@ def stage(
     ):
         raise ValueError("Unsupported project route")
     sources, suites, stamp = inputs(work, policy, folder, git)
+    if expected_files is not None and expected_files != {
+        k: digest(v.encode()) for k, v in sources.items()
+    }:
+        raise ValueError("Self evidence source changed")
     if expected_stamp is not None and stamp != expected_stamp:
         raise ValueError("Self-development scope changed")
     lock = folder / "project-policy.sha256"
@@ -277,6 +283,16 @@ def stage(
         if len(request.encode()) > CONTEXT_LIMIT:
             raise ValueError("Project context too large")
         prompt_file.write_text(request)
+        if on_receipt:
+            for role, suite in suites.items():
+                log = folder / f"{n}.{role}.log"
+                if log.is_symlink() or proof[role] != dict(
+                    log=log.name,
+                    log_sha256=digest(log.read_bytes()),
+                    suite_sha256=digest(suite),
+                ):
+                    raise ValueError("Inconsistent gate receipt")
+            on_receipt("执行机门禁摘要 " + receipt)
         result, session = go_review.review(phase, model, request, key)
         result["report"] += "\n执行机验收记录 " + receipt
         return result, session

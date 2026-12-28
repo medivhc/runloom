@@ -149,6 +149,51 @@ def run(prompt, key, selected=route):
         return parse_events(result, key)
 
 
+def _report_object(pairs):
+    obj = {}
+    for name, value in pairs:
+        if name in obj:
+            raise ValueError("duplicate key")
+        obj[name] = value
+    return obj
+
+
+def _finite_number(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("non-finite number")
+    return number
+
+
+def _review_response(text):
+    """Parse once. Only fixed diagnostics and numeric positions go to the ledger."""
+    size = len(text)
+    try:
+        obj = json.loads(
+            text,
+            object_pairs_hook=_report_object,
+            parse_float=_finite_number,
+            parse_constant=_finite_number,
+        )
+        # Check keys and ignored fields too. Valid escaped pairs decode as one scalar.
+        json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"Invalid Go report JSON syntax, line {exc.lineno}, column {exc.colno}, "
+            f"{size} characters"
+        ) from None
+    except UnicodeError:
+        raise ValueError(f"Invalid Go report Unicode, {size} characters") from None
+    except (ValueError, RecursionError, OverflowError) as exc:
+        reason = str(exc)
+        if reason not in ("duplicate key", "non-finite number"):
+            reason = "invalid value or nesting"
+        raise ValueError(
+            f"Invalid Go report JSON, {reason}, {size} characters"
+        ) from None
+    return obj
+
+
 def review(phase, model, prompt, key):
     if phase not in (
         "grill",
@@ -165,7 +210,7 @@ def review(phase, model, prompt, key):
         key,
         model,
     )
-    obj = json.loads(text)
+    obj = _review_response(text)
     if (
         not isinstance(obj, dict)
         or not isinstance(obj.get("report"), str)

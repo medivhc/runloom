@@ -1,0 +1,307 @@
+diff --git a/README.md b/README.md
+index 2c4db8559173e4384e6bd5fb71c6e31bd7dd1384..aef6024867178e7a9660c334c31600e8f4a6ff3c 100644
+--- a/README.md
++++ b/README.md
+@@ -236,6 +236,8 @@ Agent 中心显示执行机上报的磁盘余量、一分钟负载、执行阶
+
+ - 交卷正文按 UTF-8 限 256 KiB，采集接口请求体限 1 MiB，超限返回 413。执行机保留被拒的 409、413、422 交卷供人工核查。state 的阶段历史只含摘要，正文通过 GET /api/runs/{id} 读取。只读用户默认返回 403，负责人可在总览设置全局访问权限。
+ - 每次交卷核对领取时与当前心跳中的阶段模型。路由不符时拒绝并审计。路由来自受信任的执行机，无法独立证明供应商实际调用。review 必须含一行 `TRIAGE: open=0` 或如实填写正整数。开放项和同模型评审进入负责人决策。APPROVED_WITH_NOTES 保留原标记，按批准处理。M/L 评审通过后直接独立复验，要求修改才进入修复。
++- 评审可在独立的 `TRIAGE: open=N` 下列出 `- [ ] 待办` 和 `- [x] 已关闭`。执行机和服务端也识别带 `OPEN:`、`CLOSED:`、`开放项：`、`已关闭：` 的列表项，以及含 `Status`、`State` 或 `状态` 列的 Markdown 表格。下一节标题或分隔线结束该段。引用、围栏代码示例和普通叙述不计。只有计数的旧格式仍可提交，系统无法从自由文本判断遗漏。
++- 当规范条目与计数冲突时，执行机记录 `BLOCKED` 并保留原件。直接提交矛盾报告会收到 HTTP 422，不写入阶段历史或交卷回执。旧的待交付包由执行机隔离为 `unconfirmed-*.json`，修正后可在有效租约内重新提交。可用 `python -m pytest -q test_triage_items.py test_submissions.py` 在临时账本验证。
+ - 心跳可声明 phases 和 max_grade。在途心跳需携带 run 和 lease。执行机和服务端的 RUNLOOM_HEARTBEAT_INTERVAL 默认 10 秒。RUNLOOM_LEASE_TTL 默认三倍间隔，RUNLOOM_MAX_ATTEMPTS 默认 3。超时回队后旧凭证失效，连续超时达到上限转人工决策。已有成果的运行须由原工作区继续，下一阶段能力不足时更新执行机配置、重启并核对心跳后再放行。
+ - 置顶和整体排序均要求 before 包含当前队列编号全序，冲突返回 409。手机端支持上下移动。预估按项目或指定执行机串联，不同分道可并行。负责人设置美元上限和未来重置时间后开始新窗口，只统计有费用上报的阶段，80% 和 95% 预警不自动停止任务。
+ - 使用 `ruff check`、`python -m pytest`、`python verify_ui.py` 和 `python verify_worker.py` 检查代码、接口、Chromium 触屏模拟和执行机。浏览器模拟结果不代表实体手机验收。
+diff --git a/submissions.py b/submissions.py
+index 59751f36ad44cd091e9e8f685fd6755023c5852b..fb41bcbd85806986af0b0174eabdc0722a471904 100644
+--- a/submissions.py
++++ b/submissions.py
+@@ -82,7 +82,11 @@ def submit(
+             {"detail": "交卷模型与领取时或当前心跳路由不符"}, status_code=409
+         )
+     opened = triage_open(b["report"]) if p == "review" else None
+-    check(p != "review" or opened is not None, "须填写唯一一行 TRIAGE: open=N", 422)
++    check(
++        p != "review" or opened is not None,
++        "须填写唯一一行 TRIAGE: open=N，计数须与段内开放条目一致",
++        422,
++    )
+     check(all(x["session"] != b["session"] for x in h), "必须换会话")
+     if p == "contract-review" and v != "BLOCKED":
+         check(
+diff --git a/test_triage_items.py b/test_triage_items.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f5e8d87f2db0dc8634c1a6ec48e28bf2101bbcb
+--- /dev/null
++++ b/test_triage_items.py
+@@ -0,0 +1,142 @@
++"""Cross-check explicit review dispositions using synthetic reports and a temporary API."""
++
++import json
++from urllib.error import HTTPError
++
++import pytest
++
++import delivery
++import go_review
++import worker
++from test_evolution import board
++from test_submissions import claim, prepare, submit
++from verdicts import triage_open
++
++
++@pytest.mark.parametrize(
++    "items,opened",
++    [
++        ("- [ ] check retry\n- [x] verified\n- [ ] second", 2),
++        ("* [X] fixed\n+ [closed] resolved", 0),
++        ("1. OPEN: A\n2. CLOSED: B\n3. [OPEN] C", 2),
++        ("- 开放项：重试失败\n- 已关闭：空值", 1),
++        (
++            "| Id | Status | Finding |\n|---|---|---|\n|1|OPEN|retry|\n|2|CLOSED|open file|",
++            1,
++        ),
++        ("编号 | 状态 | 建议\n---|---|---\n一 | 已处理 | 核对\n二 | 待决策 | 说明", 1),
++        ("- [ ] A\n\n|状态|问题|\n|---|---|\n|开放|B|", 2),
++    ],
++)
++def test_review_count_matches_structured_items(items, opened):
++    assert triage_open(f"TRIAGE: open={opened}\n{items}") == opened
++    assert triage_open(f"## TRIAGE\r\n开放项：{opened}\r\n{items}") == opened
++    assert triage_open(f"TRIAGE: open={opened + 1}\n{items}") is None
++    if opened:
++        assert triage_open(f"TRIAGE: open=0\n{items}") is None
++
++
++@pytest.mark.parametrize(
++    "report,expected",
++    [
++        ("TRIAGE: open=0", 0),
++        ("TRIAGE: open=0\n- [OPEN](docs/issue.md)\n- [OPEN][link]", 0),
++        ("TRIAGE: open=0\n---\n- [ ] next section", 0),
++        ("TRIAGE: open=0\n| id | Status |\n|--|--|\n| A\\|B | OPEN |", None),
++        ("TRIAGE: open=0\n~~~md\n- [ ] ignored\n~~~\n- [ ] real", None),
++        ("## TRIAGE\nOPEN: 2\nSee pending follow-up.", 2),
++        ("## TRIAGE：\r\n开放项：3", 3),
++        ("- [ ] outside\nTRIAGE: open=0\n## Tests\n- [ ] outside", 0),
++        ("TRIAGE: open=0\n- Open file safely.\n- No OPEN items.\n讨论开放项。", 0),
++        ("TRIAGE: open=0\n> - OPEN: quoted\n~~~md\n- [ ] example\n~~~", 0),
++        ("TRIAGE: open=0\n```md\nTRIAGE: open=1\n- [ ] demo\n```", 0),
++        ("TRIAGE: open=0\n| Path | Notes |\n|---|---|\n|OPEN|not a state|", 0),
++        ("## TRIAGE\n- [ ] issue\nTRIAGE: open=0", None),
++        ("TRIAGE: open=1\n- [x] done", None),
++        ("TRIAGE: open=0\n- [ ] item\n## Tests\n- [x] unrelated", None),
++        ("TRIAGE: open=0\nTRIAGE: open=1", None),
++        ("```md\nTRIAGE: open=0\n```", None),
++    ],
++)
++def test_only_explicit_triage_entries_count(report, expected):
++    assert triage_open(report) == expected
++
++
++def test_api_rejects_conflict_without_consuming_lease_or_receipt(board):
++    submit(board, prepare(board), "dev")
++    job = claim(board, "review")
++    receipt = "a" * 32
++    bad = "TRIAGE: open=0\n- [ ] unresolved"
++    for _ in range(2):
++        submit(board, job, "peer", report=bad, delivery=receipt, code=422)
++    state = board("state")
++    assert not state["decisions"] and len(state["runs"][0]["history"]) == 1
++    fixed = "TRIAGE: open=1\n- [ ] unresolved"
++    for _ in range(2):
++        submit(board, job, "peer", report=fixed, delivery=receipt)
++    state = board("state")
++    assert len(state["runs"][0]["history"]) == 2
++    assert len(state["decisions"]) == 1
++    assert "1 个开放项" in state["decisions"][0]["reason"]
++
++
++def test_worker_replaces_mismatch_before_staging(board, tmp_path, monkeypatch):
++    submit(board, prepare(board), "dev")
++    job = claim(board, "review")
++    cfg = dict(
++        projects={"demo": tmp_path},
++        routes={"default": dict(adapter="go-review", model="peer")},
++        public_review_projects=["demo"],
++    )
++    monkeypatch.setattr(worker, "git", lambda *args: "fixture")
++    monkeypatch.setattr(worker, "credential", lambda: "")
++    monkeypatch.setattr(
++        go_review,
++        "review",
++        lambda *args: (
++            dict(verdict="PASS", report="TRIAGE: open=0\n- [ ] disputed"),
++            "review",
++        ),
++    )
++    result = worker.execute(job, cfg, tmp_path)
++    assert result["verdict"] == "BLOCKED" and "与条目一致" in result["report"]
++    assert "disputed" not in result["report"] and triage_open(result["report"]) == 1
++    staged = delivery.stage(tmp_path / job["run"], job, result, "fixture")
++    delivery.send(
++        staged, "fixture", worker.files, lambda op, b: board(op, "worker", **b)
++    )
++    assert not staged.exists()
++    assert board("state")["decisions"][0]["target"] == "review"
++
++
++def test_legacy_rejected_packet_is_isolated(board, tmp_path):
++    submit(board, prepare(board), "dev")
++    job = claim(board, "review")
++    folder = tmp_path / job["run"]
++    folder.mkdir()
++    result = dict(
++        run=job["run"],
++        lease=job["lease"],
++        model="peer",
++        session="review",
++        verdict="PASS",
++        report="TRIAGE: open=0\n- [OPEN] unresolved",
++    )
++    staged = delivery.stage(folder, job, result, "fixture")
++
++    def rejected(op, body):
++        board(op, "worker", 422, **body)
++        raise HTTPError("fixture", 422, "rejected", {}, None)
++
++    delivery.send(staged, "fixture", worker.files, rejected)
++    assert not staged.exists()
++    (rejected_file,) = folder.glob("unconfirmed-*.json")
++    assert json.loads(rejected_file.read_bytes())["body"]["report"] == result["report"]
++    corrected = delivery.stage(
++        folder, job, {**result, "report": "TRIAGE: open=0\n- [x] fixed"}, "fixture"
++    )
++    delivery.send(
++        corrected, "fixture", worker.files, lambda op, b: board(op, "worker", **b)
++    )
++    assert not corrected.exists()
++    assert claim(board, "evidence")["history"][-1]["triage_open"] == 0
+diff --git a/verdicts.py b/verdicts.py
+index 57c91e69f7a756d3c2ce50c966aa9ce93a9d0157..f8813ed30a70e597070381d8504731eae9c72a70 100644
+--- a/verdicts.py
++++ b/verdicts.py
+@@ -16,7 +16,99 @@ def valid(value: object) -> bool:
+     return isinstance(value, str) and value in verdicts
+
+
++_SECTION = re.compile(r"(?:#{1,6} )?TRIAGE ?[:：]?", re.IGNORECASE)
++_ITEM = re.compile(
++    r"(?:[-+*]|[0-9]+[.)、]) +(\[[^\]]{1,16}\](?![\[(])|[^ :：]{1,16} ?[:：])"
++)
++_OPEN = {"[ ]", "open", "pending", "开放", "开放项", "待处理", "待决策", "未关闭"}
++_CLOSED = {
++    "[x]",
++    "closed",
++    "resolved",
++    "done",
++    "关闭",
++    "已关闭",
++    "已解决",
++    "已处理",
++    "已完成",
++}
++
++
++def _review_lines(report):
++    """Keep quoted examples and fenced code out of both counts and items."""
++    fence = ""
++    for raw in report.splitlines():
++        line = re.sub(r"[ \t]+", " ", raw.strip())
++        if fence:
++            if line.startswith(fence) and not line.strip(fence[0]):
++                fence = ""
++        elif marker := re.match(r"`{3,}|~{3,}", line):
++            fence = marker[0]
++        elif not line.startswith(">"):
++            yield line
++            continue
++        yield ""
++
++
++def _triage_items(lines):
++    """Yield one boolean per explicitly marked entry in a TRIAGE section."""
++    inside = False
++    column = None
++    for line in lines:
++        if _SECTION.fullmatch(line) or TRIAGE.fullmatch(line):
++            inside = True
++            column = None
++            continue
++        if not inside:
++            continue
++        if re.match(r"#{1,6} ", line) or line in ("---", "***", "___"):
++            inside = False
++            continue
++        if item := _ITEM.match(line):
++            column = None
++            status = item[1].rstrip(":：")
++        elif "|" in line:
++            cells = [
++                cell.strip(" *`").casefold()
++                for cell in re.split(
++                    r"(?<!\\)\|", line.removeprefix("|").removesuffix("|")
++                )
++            ]
++            if column is None:
++                column = next(
++                    (
++                        i
++                        for i, cell in enumerate(cells)
++                        if cell in ("status", "state", "状态")
++                    ),
++                    None,
++                )
++                continue
++            if column >= len(cells):
++                continue
++            status = cells[column]
++        else:
++            column = None
++            continue
++        status = status.strip().casefold()
++        if (
++            status.startswith("[")
++            and status.endswith("]")
++            and status not in ("[ ]", "[x]")
++        ):
++            status = status[1:-1].strip()
++        if status in _OPEN:
++            yield True
++        elif status in _CLOSED:
++            yield False
++
++
+ def triage_open(report: str) -> int | None:
+-    """Accept exactly one machine-readable TRIAGE count."""
+-    matches = TRIAGE.findall(report)
+-    return int(matches[0]) if len(matches) == 1 else None
++    """Accept one count, consistent with any explicitly marked TRIAGE items."""
++    lines = list(_review_lines(report))
++    matches = TRIAGE.findall("\n".join(lines))
++    if len(matches) != 1:
++        return None
++    declared = int(matches[0])
++    items = list(_triage_items(lines))
++    return declared if not items or sum(items) == declared else None
+diff --git a/worker.py b/worker.py
+index 73fca76439893d3b2248dfebd5b356f8223cc0f7..b709d6d8347c3c67ff44e886a18dba61ecca4131 100644
+--- a/worker.py
++++ b/worker.py
+@@ -329,7 +329,7 @@ def execute(job, cfg, base):
+         if not valid(data["verdict"]) or not data["report"].strip():
+             raise ValueError("报告无效")
+         if p == "review" and triage_open(data["report"]) is None:
+-            raise ValueError("评审报告必须给出唯一的 TRIAGE 开放项数量")
++            raise ValueError("评审报告必须给出唯一的 TRIAGE 开放项数量并与条目一致")
+         if adapter in ("go-web-cases", "go-web-edit"):
+             (folder / f"{n}.raw").write_text(json.dumps(data, ensure_ascii=False))
+         if writable and git(work, "status", "--porcelain"):
+@@ -375,7 +375,7 @@ def execute(job, cfg, base):
+         if records and not re.fullmatch(
+             r"Invalid Go report(?: JSON syntax, line [0-9]+, column [0-9]+, [0-9]+ characters"
+             r"| JSON, (?:duplicate key|non-finite number|invalid value or nesting), [0-9]+ characters"
+-            r"| Unicode, [0-9]+ characters)?|TAP changed during review|评审报告必须给出唯一的 TRIAGE 开放项数量",
++            r"| Unicode, [0-9]+ characters)?|TAP changed during review|评审报告必须给出唯一的 TRIAGE 开放项数量并与条目一致",
+             detail,
+         ):
+             detail = ""

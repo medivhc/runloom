@@ -1,0 +1,291 @@
+diff --git a/.github/workflows/checks.yml b/.github/workflows/checks.yml
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca054850b11592f0ef7735077b06a6c873b38389
+--- /dev/null
++++ b/.github/workflows/checks.yml
+@@ -0,0 +1,24 @@
++name: Runloom checks
++on:
++  pull_request:
++  push:
++    branches: [main]
++permissions:
++  contents: read
++jobs:
++  checks:
++    runs-on: ubuntu-latest
++    timeout-minutes: 10
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          persist-credentials: false
++      - uses: actions/setup-python@v5
++        with:
++          python-version: "3.12"
++      - uses: actions/setup-node@v4
++        with:
++          node-version: "24"
++      - run: python -m pip install -r requirements-dev.txt
++      - run: python -m ruff check .
++      - run: python -m pytest -q
+diff --git a/README.md b/README.md
+index 2c4db8559173e4384e6bd5fb71c6e31bd7dd1384..af13bee73774ca4ce4b03fddb7f75c7b71a442b6 100644
+--- a/README.md
++++ b/README.md
+@@ -318,3 +318,11 @@ python self_worker.py /absolute/self-workspace --evidence-grant < /private/appro
+ 先核对上一轮 evidence 报告、执行机回执和当前代码，指定紧邻的未启动轮次。仅提供明确批准的脚本原始字节摘要。工作台上的决策和任务授权仍独立生效。检查未通过时进程会停止，按原命令启动可以恢复常规摘要模式。已启动的目标轮次不会重新装入授权，调用超时也消耗该次披露许可。重新加载默认配置不会继承许可。脚本正文会保存在本机受限工作区的该轮提示文件内，不要将其连同凭据或私有日志公开。
+
+ 装载和领取时各核对一次前轮报告、两份日志、回执与当前代码，且要求目标轮次没有已开始的痕迹。领取时先写入本机的轮次披露登记文件（`N.disclosure.json`），该文件只表示已占用授权。是否收到回答须检查该轮结果。断线重领时保留首次提示、日志、回执和报告，拒绝在原轮次重复发送。自研模型的新请求不会重放可能引用脚本的历史 evidence 正文，历史报告仍可在工作台查阅。
++
++## 复评检查
++
++开发环境中执行 `python -m pip install -r requirements-dev.txt`，然后运行 `python -m ruff check .` 和 `python -m pytest -q`。CI 定义在 `.github/workflows/checks.yml`，只授予仓库内容读取权限。CI 使用临时账本，不需要试点令牌或推理密钥。断网容器、实体手机与真实模型结果单独核验。
++
++公开 Issue 同步限制在每页 100 条、8 MiB，页数上限沿用 10 页。响应过大、长度不符、内容不完整时整批同步失败，旧快照继续有效。重新规划时，已归档步骤必须连续位于目标开头。发现重复任务或顺序异常会显示阻塞原因，需先核对依赖与原始证据。
++
++证据审阅时，经批准披露的验收脚本仍属于不可信输入。摘要只证明字节与获批版本相同，无法排除注释或字符串中误导模型的文字。批准前请核查脚本和公开范围。审阅模型禁止调工具，执行机的实测和人工审批仍独立生效。
+diff --git a/goal_tracking.py b/goal_tracking.py
+index 816d4265c89ec8dc74143173aac37f379456be15..b963702fedd689252a03ebbf05360e6695836c1d 100644
+--- a/goal_tracking.py
++++ b/goal_tracking.py
+@@ -54,6 +54,9 @@ def inspect(q: Callable, goal: dict) -> dict:
+         for t in steps
+     ):
+         state, reason = "blocked", "任务或最终验收记录缺失，请核对账本"
++    elif done != first or len({s["task"] for s in steps}) != len(steps):
++        # A linear plan may only have a contiguous prefix of archived tasks.
++        state, reason = "blocked", "步骤重复或归档顺序异常，请核对依赖关系"
+     elif done == len(steps):
+         state, reason = "approval", "各步骤已归档，等待负责人核对总目标"
+     elif status in ("dropped", "failed"):
+@@ -146,7 +149,11 @@ def review(q: Callable, actor: str, op: str, b: dict) -> str:
+         return key
+     check(progress["can_replan"], "仅允许替代已终止的步骤")
+     plan = json.loads(goal["plan"])
+-    index = progress["done"]
++    index = next(
++        (i for i, step in enumerate(plan) if step["task"] == progress["next_task"]),
++        None,
++    )
++    check(index is not None and index == progress["done"], "步骤归档顺序异常")
+     step = plan[index]
+     old = step["task"]
+     grade = b.get("grade")
+diff --git a/issue_intake.py b/issue_intake.py
+index f94a3686edb2e216a28c3a3ceba2b38bd5737c08..40272b634fe199a1c7cf64527fdf0eaa8f69800d 100644
+--- a/issue_intake.py
++++ b/issue_intake.py
+@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
+
+ import evolution
+
++PAGE_BYTES = 8 * 1024 * 1024
+ REPO = re.compile(r"[a-zA-Z0-9_-]{1,39}/[a-zA-Z0-9_.-]{1,100}")
+
+
+@@ -26,6 +27,31 @@ def init(q):
+     status text, goal text, approved_revision text, primary key(repo,number))""")
+
+
++def _page(response):
++    """Reject incomplete pages rather than mark unseen issues absent."""
++    length = response.headers.get("Content-Length")
++    if length is not None and (
++        not re.fullmatch(r"[0-9]{1,16}", length) or int(length) > PAGE_BYTES
++    ):
++        raise ValueError("Invalid issue page length")
++    raw = bytearray()
++    while len(raw) <= PAGE_BYTES:
++        chunk = response.read(min(65536, PAGE_BYTES + 1 - len(raw)))
++        if not chunk:
++            break
++        raw.extend(chunk)
++    if len(raw) > PAGE_BYTES or (length is not None and len(raw) != int(length)):
++        raise ValueError("Oversized or incomplete issue page")
++    data = json.loads(raw)
++    if (
++        not isinstance(data, list)
++        or len(data) > 100
++        or not all(isinstance(x, dict) for x in data)
++    ):
++        raise ValueError("Invalid issue page")
++    return data
++
++
+ def fetch(repo: str) -> list[dict]:
+     if repo != repository():
+         raise ValueError("Unexpected source")
+@@ -35,9 +61,7 @@ def fetch(repo: str) -> list[dict]:
+         with urlopen(
+             Request(url, headers={"Accept": "application/vnd.github+json"}), timeout=20
+         ) as resp:
+-            data = json.load(resp)
+-        if not isinstance(data, list):
+-            raise ValueError("Invalid response")
++            data = _page(resp)
+         for item in data:
+             if "pull_request" in item:
+                 continue
+diff --git a/requirements-dev.txt b/requirements-dev.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..2155e9a8dab3b76fbae78fd0c06cdde13d4ac244
+--- /dev/null
++++ b/requirements-dev.txt
+@@ -0,0 +1,2 @@
++-r requirements.txt
++ruff==0.17.8
+diff --git a/test_intake.py b/test_intake.py
+index e90ce080fb8a2e0eaa1e363b5a5a57ba40931b60..83f22c4fafc743af10175deb4d35f6067d898e9d 100644
+--- a/test_intake.py
++++ b/test_intake.py
+@@ -125,3 +125,91 @@ def test_review_packet_rechecks_git_and_logs(feed, tmp_path, monkeypatch):
+     (runs / run / "3.acceptance.log").write_text("changed")
+     with pytest.raises(ValueError, match="log changed"):
+         prepare_change.packet(db, runs, run, tmp_path / "other.zip")
++
++
++@pytest.mark.parametrize(
++    "mode", ["exact", "oversize", "absent", "truncated", "many", "second"]
++)
++def test_public_pages_bounded_before_sync(monkeypatch, mode):
++    import io
++    import json
++    import issue_intake as intake
++
++    monkeypatch.setenv("RUNLOOM_ISSUES_REPO", "example/repo")
++    limit = 16384
++    monkeypatch.setattr(intake, "PAGE_BYTES", limit, raising=False)
++    item = dict(
++        number=1,
++        title="test",
++        updated_at="2026-12-28T12:00:00Z",
++        html_url="https://github.com/example/repo/issues/1",
++    )
++    whole = json.dumps(
++        [
++            dict(item, number=i, html_url=item["html_url"][:-1] + str(i))
++            for i in range(1, 101)
++        ]
++    ).encode()
++    assert len(whole) < limit
++    calls = []
++    sizes = []
++
++    class Response(io.BytesIO):
++        def __init__(self, body, declared=None):
++            super().__init__(body)
++            self.headers = {} if declared is None else {"Content-Length": str(declared)}
++
++        def read(self, n=-1):
++            assert 0 < n <= limit + 1
++            sizes.append(n)
++            return super().read(n)
++
++    cases = {
++        "exact": [Response(b"[]".ljust(limit), limit)],
++        "absent": [Response(whole), Response(b"[]")],
++        "oversize": [Response(b"[]".ljust(limit + 1))],
++        "truncated": [Response(b"[]", 3)],
++        "many": [Response(b"[{}]".replace(b"{}", b",".join([b"{}"] * 101)))],
++        "second": [Response(whole), Response(b"[]".ljust(limit + 1), limit + 1)],
++    }
++
++    def load(req, timeout):
++        return cases[mode].pop(0)
++
++    monkeypatch.setattr(intake, "urlopen", load)
++
++    def collect(path, data):
++        calls.append(len(data["items"]))
++
++    if mode in ("exact", "absent"):
++        intake.sync(collect)
++        assert calls == [0 if mode == "exact" else 100]
++    else:
++        with pytest.raises(ValueError):
++            intake.sync(collect)
++        assert not calls
++    assert not cases[mode]
++
++
++def test_fragmented_response_stops_at_sentinel_byte(monkeypatch):
++    import io
++    import issue_intake as intake
++
++    monkeypatch.setattr(intake, "PAGE_BYTES", 33)
++
++    class Response(io.BytesIO):
++        headers = {}
++
++        def read(self, n):
++            return super().read(min(3, n))
++
++    assert intake._page(Response(b"[]".ljust(33))) == []
++    stream = Response(b"[]".ljust(50))
++    with pytest.raises(ValueError, match="Oversized"):
++        intake._page(stream)
++    assert stream.tell() == 34
++    stream = Response(b"[]")
++    stream.headers = {"Content-Length": "34"}
++    with pytest.raises(ValueError, match="length"):
++        intake._page(stream)
++    assert stream.tell() == 0
+diff --git a/test_tracking.py b/test_tracking.py
+index c836c6b7101420d04d6cfe1aff04bde4cb351aae..94162cdd47c0acc1f111230118804f5dee7e23a8 100644
+--- a/test_tracking.py
++++ b/test_tracking.py
+@@ -1,5 +1,6 @@
+ """Owner gates and live progress with synthetic stage reports only."""
+
++import json
+ import sqlite3
+ from test_evolution import board, cycle, submit, complete, approve
+
+@@ -159,3 +160,47 @@ def test_owner_cannot_accept_changed_report(board, tmp_path):
+         )
+     board("goals/accept", "owner", 409, id=key, revision=final["revision"])
+     assert board("state")["evolution"]["goals"][0]["status"] == "queued"
++
++
++def test_out_of_order_archives_do_not_select_a_replacement_by_count(board, tmp_path):
++    key = plan(board)
++    archive(board)
++    with sqlite3.connect(tmp_path / "state.db") as db:
++        plan_rows = json.loads(
++            db.execute("select plan from goals where id=?", (key,)).fetchone()[0]
++        )
++        db.execute(
++            "update goals set plan=? where id=?", (json.dumps(plan_rows[::-1]), key)
++        )
++    state = progress(board)
++    assert state["state"] == "blocked" and "归档顺序" in state["reason"]
++    assert (
++        not state["can_accept"] and not state["can_replan"] and not state["suggestion"]
++    )
++    board(
++        "goals/replan",
++        "owner",
++        409,
++        id=key,
++        revision=state["revision"],
++        title="replacement",
++        grade="S",
++        eta=1,
++    )
++    assert len(board("state")["tasks"]) == 2
++
++
++def test_duplicate_archived_step_blocks_goal_acceptance(board, tmp_path):
++    key = plan(board)
++    archive(board)
++    with sqlite3.connect(tmp_path / "state.db") as db:
++        steps = json.loads(
++            db.execute("select plan from goals where id=?", (key,)).fetchone()[0]
++        )
++        db.execute(
++            "update goals set plan=? where id=?",
++            (json.dumps([steps[0], steps[0]]), key),
++        )
++    state = progress(board)
++    assert state["state"] == "blocked" and not state["can_accept"]
++    board("goals/accept", "owner", 409, id=key, revision=state["revision"])

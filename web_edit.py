@@ -69,7 +69,7 @@ def acceptance(work, setting, log):
     return True
 
 
-def stage(job, work, folder, setting, model, key, prompt, git):
+def stage(job, work, folder, setting, model, key, prompt, git, *, on_receipt=None):
     phase = job["phase"]
     if (
         model not in (go_review.route, go_review.alternate)
@@ -170,6 +170,8 @@ def stage(job, work, folder, setting, model, key, prompt, git):
         if not passed:
             request += "\n验收断言失败，列出修复建议。"
         (folder / f"{n}.prompt").write_text(request)
+        if on_receipt:
+            on_receipt(proof)
         report, session = go_review.review(phase, model, request, key)
         if not passed:
             # A passing model verdict cannot override a failing independent check.

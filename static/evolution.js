@@ -245,6 +245,12 @@ async function giveFeedback(run, entry, feedback) {
     alert(e.message);
   }
 }
+function captureLabel(item) {
+  const labels = (item.signals || [item.signal]).map(esc).join(" · ");
+  if (item.invalid_report) return labels + " · 报告待核验";
+  return item.triage_open ? labels + " · 开放项 " + esc(item.triage_open) : labels;
+}
+
 function evolutionView() {
   const e = state.evolution,
     p = e.proposals;
@@ -290,7 +296,7 @@ function evolutionView() {
         .slice(0, 20)
         .map(
           (x) =>
-            `<div class=row><div class=grow><b>${esc(x.project)}</b> · ${phaseName(x.phase)}<br><small>${fmt(x.at)}</small></div><button class=link onclick="details('${x.run}')">${esc(x.signal)} ↗</button></div>`,
+            `<div class=row><div class=grow><b>${esc(x.project)}</b> · ${phaseName(x.phase)}<br><small>${fmt(x.at)}</small><br><button class=link onclick="details('${x.run}')">${captureLabel(x)} ↗</button></div></div>`,
         ),
     ) +
     group(

@@ -1,0 +1,88 @@
+diff --git a/static/overview.js b/static/overview.js
+index 32ece88bb8669e3c4775617c3c58c5f49fb7a7f0..77f5461543b3ac8d6033d02ea8ea3b5de4d2dddc 100644
+--- a/static/overview.js
++++ b/static/overview.js
+@@ -190,7 +190,8 @@ function quotaPanel() {
+   return `<section><div class=row><div class=grow><b>模型额度</b>
+       <span class="tag ${severity}">${label} ${Number(q.percent).toFixed(1)}%</span>
+       <p>$${Number(q.used).toFixed(6)} / $${Number(q.limit)}</p>
+-      <small>${fmt(q.start)} 起 · ${fmt(q.reset)} 重置 · 仅统计已上报费用${q.missing ? " · " + Number(q.missing) + " 阶段未上报" : ""}</small>
++      ${q.missing > 0 ? `<p id=quotaMissing class="notice warn" role=note><strong>${Number(q.missing)} 个阶段未上报费用</strong>，实际费用可能更高。</p>` : ""}
++      <small>${fmt(q.start)} 起 · ${fmt(q.reset)} 重置 · 仅统计已上报费用</small>
+     </div>${edit}</div></section>`;
+ }
+
+diff --git a/verify_ui.py b/verify_ui.py
+index 96117815abebf776ec562cfe276df6546132975c..59f519f5f719e1f12b92361c1c109c90b215faa3 100644
+--- a/verify_ui.py
++++ b/verify_ui.py
+@@ -14,6 +14,30 @@ import httpx
+ from playwright.sync_api import sync_playwright
+
+
++def mobile_cost_warning(page, missing):
++    warning = page.locator("#quotaMissing.notice.warn")
++    if not missing:
++        assert not warning.count()
++        return
++    assert warning.locator("strong").inner_text() == f"{missing} 个阶段未上报费用"
++    assert "实际费用可能更高" in warning.inner_text()
++    assert warning.evaluate("""el => {
++        const box = el.getBoundingClientRect();
++        return box.width > 0 && box.height > 0 && box.left >= 0 && box.top >= 0
++            && box.right <= innerWidth && box.bottom <= innerHeight
++            && el.scrollWidth <= el.clientWidth;
++    }""")
++
++
++def mobile_primary_tabs(page):
++    tabs = page.locator("#tabs > button")
++    assert tabs.all_text_contents() == ["总览", "队列", "甘特", "决策", "进化", "更多"]
++    for i, title in enumerate(["工作总览", "任务队列", "甘特图", "决策中心", "自进化"]):
++        tabs.nth(i).tap()
++        assert tabs.nth(i).get_attribute("aria-current") == "page"
++        assert page.locator("#title").text_content() == title
++
++
+ def mobile_order(browser, base, token, errors):
+     page = browser.new_page(
+         viewport={"width": 390, "height": 844},
+@@ -26,15 +50,10 @@ def mobile_order(browser, base, token, errors):
+     page.goto(base)
+     page.fill("#auth input", token)
+     page.tap("#auth button")
++    page.wait_for_selector("#tabs > button")
++    mobile_cost_warning(page, 0)
++    mobile_primary_tabs(page)
+     page.tap("#tabs > button:nth-child(2)")
+-    assert page.locator("#tabs > button").all_text_contents() == [
+-        "总览",
+-        "队列",
+-        "甘特",
+-        "决策",
+-        "进化",
+-        "更多",
+-    ]
+     assert page.evaluate(
+         'getComputedStyle(document.querySelector("#add")).transitionDuration === "0s"'
+     )
+@@ -42,6 +61,9 @@ def mobile_order(browser, base, token, errors):
+     rows.first.get_by_text("two", exact=True).wait_for()
+     rows.first.get_by_role("button", name="下移").tap()
+     rows.first.get_by_text("one", exact=True).wait_for()
++    page.reload()
++    page.tap("#tabs > button:nth-child(2)")
++    rows.first.get_by_text("one", exact=True).wait_for()
+     rows.nth(1).get_by_role("button", name="上移").tap()
+     rows.first.get_by_text("two", exact=True).wait_for()
+     page.close()
+@@ -288,6 +310,9 @@ def check(base, team):
+         page.locator("nav button").nth(2).click()
+         page.wait_for_selector(".track .blocked")
+         page.wait_for_selector(".track .waiting")
++        page.set_viewport_size({"width": 390, "height": 844})
++        page.locator("#tabs > button").first.click()
++        mobile_cost_warning(page, 1)
+         summary = page.evaluate("""() => {
+             const box = document.createElement("div");
+             box.innerHTML = trialExclusions([

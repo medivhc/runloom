@@ -1,6 +1,7 @@
 """One trusted execution host per worker identity."""
 
 import json
+import re
 import os
 import subprocess as sp
 import sys
@@ -79,6 +80,7 @@ def learning_text(learning):
 
 def execute(job, cfg, base):
     usage.set(None)
+    records = []  # Only the current adapter can supply a verified receipt.
     p = job["phase"]
     t = job["task"]
     h = job["history"]
@@ -95,6 +97,8 @@ def execute(job, cfg, base):
         model=route["model"],
     )
     try:
+        expected_files = None
+        retry = cfg.get("evidence_retry_grants", {}).get(job["run"])
         if "self_scope" in cfg:
             import self_scope
 
@@ -104,6 +108,10 @@ def execute(job, cfg, base):
                 or route.get("adapter") != "go-project"
             ):
                 raise ValueError("自研任务授权不匹配")
+            if p == "evidence":
+                from self_worker import consume_grant
+
+                retry, expected_files = consume_grant(folder, cfg, job)
         if p == "contract-review" and out["model"] == next(
             x["model"] for x in reversed(h) if x["phase"] == "grill"
         ):
@@ -149,7 +157,11 @@ def execute(job, cfg, base):
         reports = {
             x["phase"]: x["report"]
             for x in h
-            if x["verdict"] != "BLOCKED" and (p != "review" or x["phase"] == "grill")
+            if x["verdict"] != "BLOCKED"
+            and (p != "review" or x["phase"] == "grill")
+            # A prior evidence response can quote a one-use script. Keep the
+            # original in the ledger, never replay it to another model.
+            and not ("self_scope" in cfg and x["phase"] == "evidence")
         }
         prompt = (
             task
@@ -246,7 +258,9 @@ def execute(job, cfg, base):
                 prompt,
                 git,
                 expected_stamp=cfg.get("self_scope", {}).get("stamp"),
-                retry_grant=cfg.get("evidence_retry_grants", {}).get(job["run"]),
+                retry_grant=retry,
+                expected_files=expected_files,
+                on_receipt=records.append,
             )
         elif adapter == "go-module":
             from module_edit import stage as module_stage
@@ -278,8 +292,8 @@ def execute(job, cfg, base):
                 credential(),
                 prompt,
                 git,
+                on_receipt=records.append,
             )
-            (folder / f"{n}.raw").write_text(json.dumps(data, ensure_ascii=False))
         elif route.get("adapter") == "go-review":
             from go_review import review
 
@@ -316,6 +330,8 @@ def execute(job, cfg, base):
             raise ValueError("报告无效")
         if p == "review" and triage_open(data["report"]) is None:
             raise ValueError("评审报告必须给出唯一的 TRIAGE 开放项数量")
+        if adapter in ("go-web-cases", "go-web-edit"):
+            (folder / f"{n}.raw").write_text(json.dumps(data, ensure_ascii=False))
         if writable and git(work, "status", "--porcelain"):
             if adapter == "go-project":
                 raise ValueError("多模块验收后工作区存在额外变更")
@@ -355,16 +371,32 @@ def execute(job, cfg, base):
             (folder / "lessons.md").write_text(lesson)
         out.update(verdict=data["verdict"], report=data["report"])
     except Exception as e:
+        detail = str(e) if type(e) is ValueError else ""
+        if records and not re.fullmatch(
+            r"Invalid Go report(?: JSON syntax, line [0-9]+, column [0-9]+, [0-9]+ characters"
+            r"| JSON, (?:duplicate key|non-finite number|invalid value or nesting), [0-9]+ characters"
+            r"| Unicode, [0-9]+ characters)?|TAP changed during review|评审报告必须给出唯一的 TRIAGE 开放项数量",
+            detail,
+        ):
+            detail = ""
         out.update(
             verdict="BLOCKED",
             report=f"{type(e).__name__}，请核查执行机 runs/{job['run']} 第 {n} 轮、路由及 Git 状态。"
-            + (str(e) if type(e) is ValueError else ""),
+            + detail,
         )
         if p == "review":
             out["report"] += "\nTRIAGE: open=1"
+        if records:
+            out["report"] += "\n执行机记录，模型审阅未完成。\n" + records[-1]
     if usage.get() is not None:
         out["usage"] = usage.get()
-    (folder / f"{n}-{files[p]}").write_text(out["report"])
+    artifact = folder / f"{n}-{files[p]}"
+    if "self_scope" in cfg and p == "evidence" and artifact.exists():
+        first = folder / f"{n}.first-report.md"
+        if not first.exists() and not artifact.is_symlink():
+            with first.open("xb") as stream:
+                stream.write(artifact.read_bytes())
+    delivery.atomic(artifact, out["report"].encode())
     return out
 
 

@@ -1,0 +1,325 @@
+{
+  "snapshot": {
+    "local_branch": "candidate/verified-closeout",
+    "original_commit": "751d2885cffe04286e8b6509b0d59c0aaa1e8373",
+    "original_tree": "d5ad4cf6636f76738ff2caf764c0f8b19c608e48",
+    "from": "ba7fc7e4bbfff38675296fa0069e0a85ac49807f",
+    "commits": [
+      "96c7671392d4019400a52c58c3caf6fa627d8d61",
+      "e4a0733ce214e83eb0faff1b0dfee7b364c4668b",
+      "9cafb31b2a1602846ed9331771f9de81b2963569",
+      "b4aed63dff30f67b3bc5a53aa67bf66507f1a459",
+      "705e76c9e5a5e90035bd60435ca86d1390af1cb0",
+      "553eb94dfbc02a9d3a659201f60effb336d7f81c",
+      "c3b5e818e6840260c7ab7924f35cce1de90f04ed",
+      "98c2651c419dc0a60d04093374a598a23a6226ee",
+      "7f27c27d942c4426862b49ca9c8b94d90bb9008e",
+      "7b371cefb540d5e925181d7cb87a9e208cd84a89",
+      "751d2885cffe04286e8b6509b0d59c0aaa1e8373"
+    ],
+    "files": {
+      "DUAL-MONITOR.md": {
+        "original_sha256": "1e0b57f467869eb482ea886f9a5b32bb86ac2faa77fffaf78eb7ff1d6b67e660",
+        "export_sha256": "1e0b57f467869eb482ea886f9a5b32bb86ac2faa77fffaf78eb7ff1d6b67e660",
+        "withheld": false
+      },
+      "LEDGER-ROOTS.md": {
+        "original_sha256": "5a96e9376368a757307d442c1b6bf6bdb11698abb835bd0905920fe47bd16da8",
+        "export_sha256": "5a96e9376368a757307d442c1b6bf6bdb11698abb835bd0905920fe47bd16da8",
+        "withheld": false
+      },
+      "README.md": {
+        "original_sha256": "bc88bfdb093fea5f59187f0bcf12cf142d0bd26c8bb1b0cd07f9dc628f9c1a03",
+        "export_sha256": "bc88bfdb093fea5f59187f0bcf12cf142d0bd26c8bb1b0cd07f9dc628f9c1a03",
+        "withheld": false
+      },
+      "coordinator.py": {
+        "original_sha256": "4b6260277818baa2da3cce796be0a7281f9ef189232db3ab6c0b10f072063542",
+        "export_sha256": "4b6260277818baa2da3cce796be0a7281f9ef189232db3ab6c0b10f072063542",
+        "withheld": false
+      },
+      "diagnostics.py": {
+        "original_sha256": "db6ba81b68a4c0f18f1453111d577c2d54993153b1cfe2fcfddfa33a8c61b9b8",
+        "export_sha256": "db6ba81b68a4c0f18f1453111d577c2d54993153b1cfe2fcfddfa33a8c61b9b8",
+        "withheld": false
+      },
+      "evolution.py": {
+        "original_sha256": "43aa24849176ab497115da8ab0655841b64c526968eae5c20944c42c17735147",
+        "export_sha256": "43aa24849176ab497115da8ab0655841b64c526968eae5c20944c42c17735147",
+        "withheld": false
+      },
+      "go_review.py": {
+        "original_sha256": "4c2c36c9cad74f4f95fe12c25d5d3b8434bda411d909d63a2b7bde33c708239a",
+        "export_sha256": "2afb3ae995a7d75f3588b29d91ed22dd98f30975c4ab2d40b1c4705aee20bdeb",
+        "withheld": true
+      },
+      "ledger.py": {
+        "original_sha256": "3969cb26507ce54bcbc022873ddea3b3fc4cdaaaa8792dbab09f515bfb298251",
+        "export_sha256": "3969cb26507ce54bcbc022873ddea3b3fc4cdaaaa8792dbab09f515bfb298251",
+        "withheld": false
+      },
+      "project_edit.py": {
+        "original_sha256": "46c56b750ae8f7a146700e9369df231e16335d07d9b38d921bce35de923b6e57",
+        "export_sha256": "46c56b750ae8f7a146700e9369df231e16335d07d9b38d921bce35de923b6e57",
+        "withheld": false
+      },
+      "self_worker.py": {
+        "original_sha256": "70041cedd457b1fb49c3b700a3be9e19da46349a17b6cc38d1dc36a8178e0c09",
+        "export_sha256": "70041cedd457b1fb49c3b700a3be9e19da46349a17b6cc38d1dc36a8178e0c09",
+        "withheld": false
+      },
+      "static/evolution.js": {
+        "original_sha256": "0f492dc7acd4f6adda838f9f0bd364cf7d5dbb648e3d4302064e8b8b2008ad8e",
+        "export_sha256": "0f492dc7acd4f6adda838f9f0bd364cf7d5dbb648e3d4302064e8b8b2008ad8e",
+        "withheld": false
+      },
+      "test_dual_pilot.py": {
+        "original_sha256": "87c1aed00e5807c52b4ab21414d34cd4c2ee4ae509d6502ff9512ab2ce7635c7",
+        "export_sha256": "87c1aed00e5807c52b4ab21414d34cd4c2ee4ae509d6502ff9512ab2ce7635c7",
+        "withheld": false
+      },
+      "test_go_review.py": {
+        "original_sha256": "2c3a7cabb9deea448b6e372ca733904d92f4ee4f2ffc4e04061140b4eeffb39d",
+        "export_sha256": "2c3a7cabb9deea448b6e372ca733904d92f4ee4f2ffc4e04061140b4eeffb39d",
+        "withheld": false
+      },
+      "test_intake.py": {
+        "original_sha256": "30088f16608c9a0df5c77710315690da4de1416fd4408634df3d15d545b2fac8",
+        "export_sha256": "30088f16608c9a0df5c77710315690da4de1416fd4408634df3d15d545b2fac8",
+        "withheld": false
+      },
+      "test_ledger_roots.py": {
+        "original_sha256": "9386dbc27a9f5529d3d8c7d30617f254f1c217c8fc7205017baf08339fd8acb9",
+        "export_sha256": "9386dbc27a9f5529d3d8c7d30617f254f1c217c8fc7205017baf08339fd8acb9",
+        "withheld": false
+      },
+      "test_project_edit.py": {
+        "original_sha256": "d281b7e703c9d8978cfcee3d22fa914b95cafb80404f75c0ac26fba321b8062c",
+        "export_sha256": "d281b7e703c9d8978cfcee3d22fa914b95cafb80404f75c0ac26fba321b8062c",
+        "withheld": false
+      },
+      "test_review_signals.py": {
+        "original_sha256": "423370371ae7040898d91c55fa4739e2c14c859078d5f23cf6d544bac0e58123",
+        "export_sha256": "423370371ae7040898d91c55fa4739e2c14c859078d5f23cf6d544bac0e58123",
+        "withheld": false
+      },
+      "test_self_evidence.py": {
+        "original_sha256": "8444e0d003c11e744c137f32b2075f06cfeb20dcc9f67239dee63a2216956c68",
+        "export_sha256": "8444e0d003c11e744c137f32b2075f06cfeb20dcc9f67239dee63a2216956c68",
+        "withheld": false
+      },
+      "test_web_cases.py": {
+        "original_sha256": "7e035d6428b962317d779aab25d1981de81f13c76e047efadf83ed29c2edec37",
+        "export_sha256": "7e035d6428b962317d779aab25d1981de81f13c76e047efadf83ed29c2edec37",
+        "withheld": false
+      },
+      "test_web_edit.py": {
+        "original_sha256": "547bd4708f7d45cc85e46824bde304daf9c896d4ea121cd895594215dd452dfb",
+        "export_sha256": "547bd4708f7d45cc85e46824bde304daf9c896d4ea121cd895594215dd452dfb",
+        "withheld": false
+      },
+      "verify_endurance.py": {
+        "original_sha256": "85be78cbc759745d721be61f7b5a7dba408b95c13a31b0b39b44f57dc93b379b",
+        "export_sha256": "85be78cbc759745d721be61f7b5a7dba408b95c13a31b0b39b44f57dc93b379b",
+        "withheld": false
+      },
+      "verify_pilot_health.py": {
+        "original_sha256": "89ac805ab536429f21f9b0d9494129bde831bdc1a489d307b6455540b2cabc90",
+        "export_sha256": "89ac805ab536429f21f9b0d9494129bde831bdc1a489d307b6455540b2cabc90",
+        "withheld": false
+      },
+      "verify_restore.py": {
+        "original_sha256": "8ea0c49304da35c8c1589b658bdb44c019240e84c1585abdc3220793074e6f73",
+        "export_sha256": "8ea0c49304da35c8c1589b658bdb44c019240e84c1585abdc3220793074e6f73",
+        "withheld": false
+      },
+      "web_cases.py": {
+        "original_sha256": "7f7c47bcebf9acdedb7f25c3044851637489e8b4b78dc64cacc329c8f49a1112",
+        "export_sha256": "7f7c47bcebf9acdedb7f25c3044851637489e8b4b78dc64cacc329c8f49a1112",
+        "withheld": false
+      },
+      "web_edit.py": {
+        "original_sha256": "a8ab745ac8f1f3c2ea188e961c4e8fd057b93eccc633bd2ae29f377135a77155",
+        "export_sha256": "a8ab745ac8f1f3c2ea188e961c4e8fd057b93eccc633bd2ae29f377135a77155",
+        "withheld": false
+      },
+      "worker.py": {
+        "original_sha256": "f2cf478b1872af7e0cc0a7ab2356e7bf4c2974b7c89295d7f89b213ffe50e0d6",
+        "export_sha256": "f2cf478b1872af7e0cc0a7ab2356e7bf4c2974b7c89295d7f89b213ffe50e0d6",
+        "withheld": false
+      }
+    },
+    "export_tree_before_docs": "a6f7afce087ee581eb2c0576087d3f8b8fc4967f"
+  },
+  "alternatives": [
+    {
+      "local_branch": "fix/bounded-gates",
+      "original_commit": "c5ff451061f1b953c895dd804d2ffc38f146c864",
+      "original_tree": "6c1610f7bc7d39a5e37872f92d22078a8c6c1582",
+      "from": "751d2885cffe04286e8b6509b0d59c0aaa1e8373",
+      "commits": [
+        "c5ff451061f1b953c895dd804d2ffc38f146c864"
+      ],
+      "files": {
+        "check_web.py": {
+          "original_sha256": "580402c5731bae055b918036d1803ce11b93eea8a3da62667c869527e5682348",
+          "export_sha256": "580402c5731bae055b918036d1803ce11b93eea8a3da62667c869527e5682348",
+          "withheld": false
+        },
+        "gate_logs.py": {
+          "original_sha256": "a26691bbe7cd1aa36638d19e83ba1074c655e2c7715cd88c8595d77edfae25a0",
+          "export_sha256": "a26691bbe7cd1aa36638d19e83ba1074c655e2c7715cd88c8595d77edfae25a0",
+          "withheld": false
+        },
+        "module_edit.py": {
+          "original_sha256": "2731a0a2d3c944d8374859caa7de3cf1c24c2a3ef0844d074dd863d229e15a55",
+          "export_sha256": "2731a0a2d3c944d8374859caa7de3cf1c24c2a3ef0844d074dd863d229e15a55",
+          "withheld": false
+        },
+        "prepare_change.py": {
+          "original_sha256": "7b36fe8239e8ff15fc4c92f689d42d9d3fe41a0ab9f7316177f2d3139324f88e",
+          "export_sha256": "7b36fe8239e8ff15fc4c92f689d42d9d3fe41a0ab9f7316177f2d3139324f88e",
+          "withheld": false
+        },
+        "project_edit.py": {
+          "original_sha256": "de6f92c64e66d699bcf27077cdb5b9fceb88991c894f50bbcdfb66b799d2c93c",
+          "export_sha256": "de6f92c64e66d699bcf27077cdb5b9fceb88991c894f50bbcdfb66b799d2c93c",
+          "withheld": false
+        },
+        "self_worker.py": {
+          "original_sha256": "2530314e4fc6876da6e46fc71d3f22b3ae2516d2a8fb9f5b33d2fb080795bf40",
+          "export_sha256": "2530314e4fc6876da6e46fc71d3f22b3ae2516d2a8fb9f5b33d2fb080795bf40",
+          "withheld": false
+        },
+        "test_gate_logs.py": {
+          "original_sha256": "714d00246b78717e901de05dfd685dfbb892fe8e0dd54bc456d35f46bebf28ad",
+          "export_sha256": "714d00246b78717e901de05dfd685dfbb892fe8e0dd54bc456d35f46bebf28ad",
+          "withheld": false
+        },
+        "web_cases.py": {
+          "original_sha256": "81dcd572e65a128e3c4f55f591a20e70c2a85f21bc7fc4a1eec7203c1f7726eb",
+          "export_sha256": "81dcd572e65a128e3c4f55f591a20e70c2a85f21bc7fc4a1eec7203c1f7726eb",
+          "withheld": false
+        },
+        "web_edit.py": {
+          "original_sha256": "5beaf5f3363356aa748d974d661239ed1aaf96fc5e63ef291739e68247ab85fe",
+          "export_sha256": "5beaf5f3363356aa748d974d661239ed1aaf96fc5e63ef291739e68247ab85fe",
+          "withheld": false
+        }
+      },
+      "patch": "handoff/patches/gate-logs.patch",
+      "patch_sha256": "d337834914cd1d4aec1656490b53d184d2508c3598af82d8f1e5a7456938a42a"
+    },
+    {
+      "local_branch": "fix/trusted-routes",
+      "original_commit": "af522c27aeaa9d10fc8a0528a47187e4f7d8f70f",
+      "original_tree": "088ebadd25d7c9d7b412069efbc1a39b4ddf48ad",
+      "from": "751d2885cffe04286e8b6509b0d59c0aaa1e8373",
+      "commits": [
+        "af522c27aeaa9d10fc8a0528a47187e4f7d8f70f"
+      ],
+      "files": {
+        "README.md": {
+          "original_sha256": "f3b120af345748dfd4eba2727d61fe92890ac876275c5aff5d867554e6fc2a33",
+          "export_sha256": "f3b120af345748dfd4eba2727d61fe92890ac876275c5aff5d867554e6fc2a33",
+          "withheld": false
+        },
+        "submissions.py": {
+          "original_sha256": "de418616b6481f2799b05c03b10bc1499f610c032f2510b5c52f35a4f97a1b3a",
+          "export_sha256": "de418616b6481f2799b05c03b10bc1499f610c032f2510b5c52f35a4f97a1b3a",
+          "withheld": false
+        },
+        "test_triage_items.py": {
+          "original_sha256": "ffcc094f08746277af4100dd708519f55840c0b3ba3e658f3377ccd2a48577d6",
+          "export_sha256": "ffcc094f08746277af4100dd708519f55840c0b3ba3e658f3377ccd2a48577d6",
+          "withheld": false
+        },
+        "verdicts.py": {
+          "original_sha256": "6e1025cca88f11ea661c69aa0f6984e9a0e109e22a1fbc07b4466b6c68f638cb",
+          "export_sha256": "6e1025cca88f11ea661c69aa0f6984e9a0e109e22a1fbc07b4466b6c68f638cb",
+          "withheld": false
+        },
+        "worker.py": {
+          "original_sha256": "504360e26bf6258d9d547228af8f5487cf119410c87208a15b8d11ca3f4b7403",
+          "export_sha256": "294bb10b192224f430270c866dbcd95b58537b5a603b92e94d2467045dda091f",
+          "withheld": true
+        }
+      },
+      "patch": "handoff/patches/triage-items.patch",
+      "patch_sha256": "da4d5de920ed59cfcb9b628c4b9cdc9e554d36bfe7f7bb384d6700e7b580e96c"
+    },
+    {
+      "local_branch": "fix/state-history",
+      "original_commit": "2a08adabd2047087f9532e3ab072f0189a3c3deb",
+      "original_tree": "4ea2ff51e250c8080be7a906d068812758b319c0",
+      "from": "751d2885cffe04286e8b6509b0d59c0aaa1e8373",
+      "commits": [
+        "2a08adabd2047087f9532e3ab072f0189a3c3deb"
+      ],
+      "files": {
+        "static/overview.js": {
+          "original_sha256": "577b8780b201181a9e30f0e77ef2d38b60721134c1d438e3f836ff711ddb9de1",
+          "export_sha256": "577b8780b201181a9e30f0e77ef2d38b60721134c1d438e3f836ff711ddb9de1",
+          "withheld": false
+        },
+        "verify_ui.py": {
+          "original_sha256": "0e70d0cc327aaa8754fd8bf1b4f6d51122b5f94ff814eca3e9f53d2eadbccfe3",
+          "export_sha256": "0e70d0cc327aaa8754fd8bf1b4f6d51122b5f94ff814eca3e9f53d2eadbccfe3",
+          "withheld": false
+        }
+      },
+      "patch": "handoff/patches/quota-warning.patch",
+      "patch_sha256": "fe7788c484309aca19c95b8dcf37bb61d97ff09156ae2a0c8282e307b3e0a922"
+    },
+    {
+      "local_branch": "fix/issue-limits-and-release",
+      "original_commit": "5a2b334642e3107ac88fdd61e6536c2032ceb26a",
+      "original_tree": "dbeb81a20d45648d8f226a2484b249ae7d4341c1",
+      "from": "751d2885cffe04286e8b6509b0d59c0aaa1e8373",
+      "commits": [
+        "2c6da6a2650c98fbba37078a4dae44276d699c75",
+        "d49cb773ce46ba88b34a122746a3ef54eefabad2",
+        "5a2b334642e3107ac88fdd61e6536c2032ceb26a"
+      ],
+      "files": {
+        ".github/workflows/checks.yml": {
+          "original_sha256": "51d88a0542210932300bd065d4b2f5b2a2437c0c91ac0cbcfd258033c93752e7",
+          "export_sha256": "51d88a0542210932300bd065d4b2f5b2a2437c0c91ac0cbcfd258033c93752e7",
+          "withheld": false
+        },
+        "README.md": {
+          "original_sha256": "f17238fa847b13bcffeac1f8337ad48313aa47953e1087032423d85dff442283",
+          "export_sha256": "f17238fa847b13bcffeac1f8337ad48313aa47953e1087032423d85dff442283",
+          "withheld": false
+        },
+        "goal_tracking.py": {
+          "original_sha256": "562f06d07f355079c14a5eefb49fbdbc9bba5153565a930d67874b8729681752",
+          "export_sha256": "562f06d07f355079c14a5eefb49fbdbc9bba5153565a930d67874b8729681752",
+          "withheld": false
+        },
+        "issue_intake.py": {
+          "original_sha256": "b2efcc37ab6848b1cbfa063158e764de19693472448e0357b0eb38d92a5e0fb2",
+          "export_sha256": "b2efcc37ab6848b1cbfa063158e764de19693472448e0357b0eb38d92a5e0fb2",
+          "withheld": false
+        },
+        "requirements-dev.txt": {
+          "original_sha256": "c6c00fb9fbb5556df13cb28ad3337baac59d8579e94c3fd8f82d29b9dcbd3e9b",
+          "export_sha256": "c6c00fb9fbb5556df13cb28ad3337baac59d8579e94c3fd8f82d29b9dcbd3e9b",
+          "withheld": false
+        },
+        "test_intake.py": {
+          "original_sha256": "39d232fb1471a06ac0f58daa09255517d4b972f8ae1e2d5c27bd9aa39996b8be",
+          "export_sha256": "39d232fb1471a06ac0f58daa09255517d4b972f8ae1e2d5c27bd9aa39996b8be",
+          "withheld": false
+        },
+        "test_tracking.py": {
+          "original_sha256": "0848455daa7b9e8454a47f2b47c5d69b482f2798954071983ed97a2f347cfc55",
+          "export_sha256": "0848455daa7b9e8454a47f2b47c5d69b482f2798954071983ed97a2f347cfc55",
+          "withheld": false
+        }
+      },
+      "patch": "handoff/patches/issue-replan-ci.patch",
+      "patch_sha256": "5e0f007d08ff9938d774ec95f64da2b5e42389f0f371b89ca150122f62a44339"
+    }
+  ]
+}

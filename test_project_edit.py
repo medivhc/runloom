@@ -27,7 +27,11 @@ def sample(tmp_path, monkeypatch):
 
 def fake_gate(sources, image, suite, log):
     log.write_text("ACCEPTANCE_OK")
-    return dict(log=log.name, suite_sha256=project_edit.digest(suite))
+    return dict(
+        log=log.name,
+        log_sha256=project_edit.digest(log.read_bytes()),
+        suite_sha256=project_edit.digest(suite),
+    )
 
 
 def test_cross_module_blind_review_and_policy_pin(sample, monkeypatch):
@@ -251,3 +255,56 @@ def test_evidence_only_grant_bound_to_prior_run_and_stage(sample, monkeypatch):
     assert script in (root / "4.prompt").read_bytes()
     job["history"].append(dict(result, phase="evidence"))
     assert worker.execute(job, cfg, base)["verdict"] == "BLOCKED"
+
+
+def test_bound_receipt_survives_review_error(sample, monkeypatch):
+    cfg, job, root = sample
+    monkeypatch.setattr(project_edit, "gate", fake_gate)
+    for phase in ("develop", "review"):
+        job["phase"] = phase
+        r = worker.execute(job, cfg, root)
+        assert r["verdict"] == "PASS"
+        job["history"].append(dict(r, phase=phase))
+    job.update(phase="evidence", receipt="fake", machine_record="fake")
+
+    def timed_out(*a):
+        raise TimeoutError("secret response")
+
+    monkeypatch.setattr(go_review, "review", timed_out)
+    result = worker.execute(job, cfg, root)
+    folder = root / job["run"]
+    assert result["verdict"] == "BLOCKED" and "secret" not in result["report"]
+    assert result["report"].endswith(
+        "执行机门禁摘要 " + (folder / "3.proof.json").read_text()
+    )
+    assert "fake" not in result["report"]
+
+    def reject(*a):
+        raise ValueError("gate rejected")
+
+    monkeypatch.setattr(project_edit, "gate", reject)
+    next_result = worker.execute(job, cfg, root)
+    assert next_result["verdict"] == "BLOCKED"
+    assert "执行机门禁摘要" not in next_result["report"]
+
+
+@pytest.mark.parametrize("field", ["log", "suite_sha256", "log_sha256"])
+def test_unbound_machine_gate_stops_before_model(sample, monkeypatch, field):
+    cfg, job, root = sample
+    monkeypatch.setattr(project_edit, "gate", fake_gate)
+    first = worker.execute(job, cfg, root)
+    assert first["verdict"] == "PASS"
+    job.update(phase="review", history=[dict(first, phase="develop")])
+
+    def missing(*args):
+        data = fake_gate(*args)
+        data.pop(field)
+        return data
+
+    monkeypatch.setattr(project_edit, "gate", missing)
+    monkeypatch.setattr(
+        go_review, "review", lambda *_: pytest.fail("sent invalid receipt")
+    )
+    r = worker.execute(job, cfg, root)
+    assert r["verdict"] == "BLOCKED" and "Inconsistent gate receipt" in r["report"]
+    assert worker.triage_open(r["report"]) == 1 and "执行机门禁摘要" not in r["report"]

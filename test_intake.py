@@ -88,8 +88,12 @@ def test_review_packet_rechecks_git_and_logs(feed, tmp_path, monkeypatch):
     monkeypatch.setattr(go_review, "review", verify_project.review)
 
     def gate(sources, image, suite, log):
-        log.write_bytes(b"accepted")
-        return dict(log=log.name, log_sha256=project_edit.digest(log.read_bytes()))
+        log.write_bytes(b"ACCEPTANCE_OK\n")
+        return dict(
+            log=log.name,
+            log_sha256=project_edit.digest(log.read_bytes()),
+            suite_sha256=project_edit.digest(suite),
+        )
 
     monkeypatch.setattr(project_edit, "gate", gate)
     runs = tmp_path / "runs"

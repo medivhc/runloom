@@ -1,12 +1,59 @@
 """Reproducible project diagnostics, without model prompts, report text or tokens."""
 
 import argparse
+import hashlib
 import json
 import sqlite3
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import median
+
+from verdicts import triage_open, valid
+
+ISSUES = {"NOT_RUN", "FAIL", "BLOCKED", "PARTIAL", "CHANGES_REQUESTED", "TRIAGE"}
+
+
+def history(raw):
+    try:
+        stages = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return stages if isinstance(stages, list) else []
+
+
+def describe(stage, phase, signal, digest):
+    """Read-only labels. The stored signal remains the trial and ledger contract."""
+    text = stage.get("report") if isinstance(stage, dict) else None
+    try:
+        verified = (
+            isinstance(text, str)
+            and text.strip()
+            and stage.get("phase") == phase
+            and valid(stage.get("verdict"))
+            and hashlib.sha256(text.encode()).hexdigest() == digest
+        )
+    except UnicodeEncodeError:
+        verified = False
+    if not verified:
+        return dict(signals=[signal], invalid_report=True)
+    labels = [signal]
+    result = dict(signals=labels)
+    opened = None
+    if phase == "review":
+        opened = stage.get("triage_open")
+        if type(opened) is not int or not 0 <= opened <= 99999999:
+            opened = triage_open(text)
+        result["triage_open"] = opened
+    # An open count qualifies a change request, not a second review finding.
+    if stage["verdict"] == "CHANGES_REQUESTED":
+        if signal != "CHANGES_REQUESTED":
+            labels.insert(0, "CHANGES_REQUESTED")
+    elif opened and signal != "TRIAGE":
+        labels.insert(0 if signal == "NOT_RUN" else 1, "TRIAGE")
+    if "NOT_RUN" in text and "NOT_RUN" not in labels:
+        labels.append("NOT_RUN")
+    return result
 
 
 def report(q):
@@ -24,12 +71,35 @@ def report(q):
         weak = 0
         fixes = 0
         missing = 0
-        for i, history in q(
+        captures = {
+            (run, n): (phase, signal, digest)
+            for run, n, phase, signal, digest in q(
+                """select c.run,c.n,c.phase,c.signal,c.digest
+                   from captures c join tasks t on t.run=c.run
+                   where t.project=? and c.signal not in ('PASS','LESSON')""",
+                (project,),
+            )
+        }
+        for i, raw in q(
             "select r.id,r.history from runs r join tasks t on t.run=r.id where t.project=?",
             (project,),
         ):
             runs += 1
-            for h in json.loads(history):
+            for n, h in enumerate(history(raw), 1):
+                if not isinstance(h, dict) or not {
+                    "phase",
+                    "verdict",
+                    "started",
+                    "at",
+                    "model",
+                }.issubset(h):
+                    continue
+                if capture := captures.get((i, n)):
+                    info = describe(h, *capture)
+                    if not info.get("invalid_report"):
+                        for label in info["signals"]:
+                            if label in ISSUES:
+                                signals[(h["phase"], label)].add(i)
                 elapsed = datetime.fromisoformat(h["at"]) - datetime.fromisoformat(
                     h["started"]
                 )
@@ -37,7 +107,7 @@ def report(q):
                 verdicts[h["verdict"]] += 1
                 fixes += h["phase"] == "fix"
                 weak += bool(h.get("weak"))
-                missing += "NOT_RUN" in h["report"]
+                missing += isinstance(h.get("report"), str) and "NOT_RUN" in h["report"]
                 model = usage[h["model"]]
                 model["stages"] += 1
                 if h.get("usage"):
@@ -47,11 +117,6 @@ def report(q):
                     if "usd" in h["usage"]:
                         model["cost_samples"] += 1
                         model["usd"] += h["usage"]["usd"]
-        for i, phase, sig in q(
-            "select c.run,c.phase,c.signal from captures c join tasks t on t.run=c.run where t.project=? and c.signal in ('FAIL','NOT_RUN','BLOCKED','PARTIAL','CHANGES_REQUESTED')",
-            (project,),
-        ):
-            signals[(phase, sig)].add(i)
         waits = []
         unknown = 0
         pending = 0

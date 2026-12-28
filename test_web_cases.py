@@ -101,12 +101,31 @@ def test_workflow(tmp_path, monkeypatch, fail):
     assert "5.tap" in prompt and "工作区干净" in prompt
     assert worker.git(folder / "src", "rev-parse", "HEAD").strip() in prompt
     assert "Git diff SHA256" in out["report"]
+    job.update(receipt="forged", _receipt="forged")
+
+    def reject(*args):
+        raise ValueError(
+            "Invalid Go report JSON syntax, line 1, column 4, 15 characters"
+        )
+
+    monkeypatch.setattr(go_review, "review", reject)
+    blocked = worker.execute(job, cfg, tmp_path)
+    assert blocked["verdict"] == "BLOCKED" and "column 4" in blocked["report"]
+    assert "forged" not in blocked["report"]
+    assert wc.evidence(folder / "5.tap") in blocked["report"]
+    assert "Git diff SHA256" in blocked["report"]
+    assert (
+        "执行机基线 " + wc.evidence(folder / "baseline.tap").splitlines()[0]
+        in blocked["report"]
+    )
+    assert (folder / "5-evidence.md").read_text() == blocked["report"]
     for filename in ["baseline.tap", "4.tap"]:
         log = folder / filename
         original = log.read_bytes()
         log.write_bytes(original + b"# forged\n")
         blocked = worker.execute(job, cfg, tmp_path)
         assert blocked["verdict"] == "BLOCKED" and "TAP" in blocked["report"]
+        assert "执行机基线 " not in blocked["report"]
         log.write_bytes(original)
 
     def changing_gate(work, log):
@@ -151,3 +170,13 @@ def test_historical_tap_records(tmp_path):
     history[-1]["report"] = "执行机基线 " + info
     with pytest.raises(ValueError, match="阶段摘要缺失"):
         wc.prior_records(tmp_path, history, info)
+
+
+def test_blocked_tap_not_accepted_as_approved_history(tmp_path):
+    base = tmp_path / "baseline.tap"
+    base.write_text("# pass 101\n")
+    tap = tmp_path / "1.tap"
+    tap.write_text("# pass 102\n")
+    report = "执行机基线 " + wc.evidence(base).splitlines()[0] + "\n" + wc.evidence(tap)
+    history = [dict(phase="evidence", verdict="BLOCKED", report=report)]
+    assert wc.prior_records(tmp_path, history, wc.evidence(base)) == []

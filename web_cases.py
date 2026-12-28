@@ -149,7 +149,7 @@ def prior_records(folder, history, baseline):
     return records[-3:]
 
 
-def stage(job, work, folder, setting, model, key, prompt, git):
+def stage(job, work, folder, setting, model, key, prompt, git, *, on_receipt=None):
     phase = job["phase"]
     if (
         model not in (go_review.route, go_review.alternate)
@@ -233,6 +233,7 @@ Review feedback: {json.dumps([h["report"] for h in job["history"] if h["phase"] 
             f"执行机 Git 核查 · 基线 {base} · HEAD {head} · 工作区干净 · 仅追加 {rel}，原始测试完整。"
             f"\nGit diff SHA256 {hashlib.sha256(diff.encode()).hexdigest()}"
         )
+        latest = evidence(folder / f"{n}.tap")
         request = (
             prompt
             + context
@@ -249,10 +250,19 @@ Review feedback: {json.dumps([h["report"] for h in job["history"] if h["phase"] 
             + "\n请按验收项核对执行机证据，区分执行机实测与模型审阅。无需模型再次执行命令，禁止声称自己执行。缺证据的验收项必须标 NOT_RUN 并返回 PARTIAL。\n"
             + baseline_info
             + "\n"
-            + evidence(folder / f"{n}.tap")
+            + latest
         )
         (folder / f"{n}.prompt").write_text(request)
+        if on_receipt:
+            on_receipt(
+                proof + "\n执行机基线 " + baseline_info.splitlines()[0] + "\n" + latest
+            )
         data, session = go_review.review(phase, model, request, key)
+        if (
+            evidence(folder / f"{n}.tap") != latest
+            or evidence(baseline) != baseline_info
+        ):
+            raise ValueError("TAP changed during review")
         report, verdict = data["report"], data["verdict"]
     return dict(
         verdict=verdict,
@@ -261,5 +271,5 @@ Review feedback: {json.dumps([h["report"] for h in job["history"] if h["phase"] 
         + "\n执行机基线 "
         + baseline_info.splitlines()[0]
         + f"\n\n执行机记录 · {base[:10]} · Web {before} → {after}/{after} PASS · {n}.tap\n"
-        + evidence(folder / f"{n}.tap"),
+        + (latest if proof else evidence(folder / f"{n}.tap")),
     ), session

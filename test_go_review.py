@@ -131,3 +131,123 @@ def test_usage_no_estimated_zeros():
     assert "usd" not in g.usage.get()
     parse(event())
     assert g.usage.get() is None
+
+
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        ('{"report":"private-marker\ntext","verdict":"PASS"}', "JSON syntax"),
+        ('```json\n{"report":"private-marker","verdict":"PASS"}\n```', "JSON syntax"),
+        ('{"report":"private-marker","verdict":"PASS"} suffix', "JSON syntax"),
+        ('{"report":"private-marker","verdict":"FAIL","verdict":"PASS"}', "duplicate"),
+        (
+            '{"report":"private-marker","verdict":"PASS","more":{"a":1,"a":2}}',
+            "duplicate",
+        ),
+        ('{"report":"private-marker","verdict":"PASS","more":NaN}', "non-finite"),
+        ('{"report":"private-marker","verdict":"PASS","more":1e999}', "non-finite"),
+        (r'{"report":"private-marker\udc00","verdict":"PASS"}', "Unicode"),
+    ],
+)
+def test_reject_ambiguous_model_report_without_echo(monkeypatch, answer, error):
+    called = []
+
+    def fake_run(*args):
+        called.append(args[0])
+        return answer, "s1"
+
+    monkeypatch.setattr(g, "run", fake_run)
+    with pytest.raises(ValueError) as raised:
+        g.review("evidence", g.route, "task", "private-key")
+    message = str(raised.value)
+    assert type(raised.value) is ValueError
+    assert len(called) == 1 and error in message
+    assert "private-marker" not in message and "private-key" not in message
+    if error == "JSON syntax":
+        assert (
+            "line 1" in message and "column" in message and str(len(answer)) in message
+        )
+
+
+def test_malformed_answer_is_blocked_and_metered(tmp_path, monkeypatch):
+    from worker import execute, git
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(
+        repo,
+        "-c",
+        "user.email=test@example.org",
+        "-c",
+        "user.name=test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "init",
+    )
+    job = dict(
+        run="test",
+        lease="token",
+        history=[],
+        phase="evidence",
+        task=dict(title="review", project="demo", grade="S"),
+    )
+    cfg = dict(
+        projects={"demo": repo},
+        public_review_projects=["demo"],
+        routes={"default": dict(adapter="go-review", model=g.route)},
+    )
+
+    def fake_run(*args):
+        return parse(
+            event('{"report":"private-marker"\n"verdict":"PASS"}'),
+            json.dumps(
+                dict(
+                    type="step_finish",
+                    sessionID="s1",
+                    part=dict(tokens=dict(input=3, output=2), cost=0),
+                )
+            ),
+        )
+
+    monkeypatch.setattr(g, "run", fake_run)
+    result = execute(job, cfg, tmp_path)
+    assert result["verdict"] == "BLOCKED"
+    assert result["usage"] == dict(input=3, output=2, usd=0)
+    assert "line 2" in result["report"] and "column 1" in result["report"]
+    assert (tmp_path / "test/1-evidence.md").read_text() == result["report"]
+    assert (
+        "private-marker" not in result["report"]
+        and "private-value" not in result["report"]
+    )
+
+
+def test_review_accepts_escaped_markdown_and_preserves_unknowns(monkeypatch):
+    expected = {
+        "report": '## 验收\nNOT_RUN “未覆盖”\n"review" 🧪',
+        "verdict": "PARTIAL",
+    }
+    monkeypatch.setattr(g, "run", lambda *args: (json.dumps(expected), "s1"))
+    assert g.review("evidence", g.route, "", "") == (expected, "s1")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        r'{"report":"yes","verdict":"PASS","\u0076erdict":"FAIL"}',
+        r'{"report":"yes","verdict":"PASS","extra":["\ud800"]}',
+        r'{"report":"yes","verdict":"PASS","\udfff":2}',
+        '{"report":"yes","verdict":"PASS","other":-Infinity}',
+        '{"report":"yes","verdict":"PASS","other":Infinity}',
+        '{"report":"yes","verdict":"PASS","other":'
+        + "[" * 2000
+        + r'"\udfff"'
+        + "]" * 2000
+        + "}",
+    ],
+)
+def test_reject_ambiguous_nested_fields(text, monkeypatch):
+    monkeypatch.setattr(g, "run", lambda *args: (text, "s1"))
+    with pytest.raises(ValueError, match="Invalid Go report"):
+        g.review("review", g.route, "", "")
