@@ -94,6 +94,28 @@ def test_workflow(tmp_path, monkeypatch, fail):
         out = worker.execute(job, cfg, tmp_path)
         assert out["verdict"] == "PASS"
     assert target.read_text().count("assert.equal") == 1
+    folder = tmp_path / "r"
+    prompt = (folder / "5.prompt").read_text()
+    assert "仅追加 web/x.test.mjs" in prompt
+    assert "4.tap" in prompt and "re-verify" in prompt
+    assert "5.tap" in prompt and "工作区干净" in prompt
+    assert worker.git(folder / "src", "rev-parse", "HEAD").strip() in prompt
+    assert "Git diff SHA256" in out["report"]
+    for filename in ["baseline.tap", "4.tap"]:
+        log = folder / filename
+        original = log.read_bytes()
+        log.write_bytes(original + b"# forged\n")
+        blocked = worker.execute(job, cfg, tmp_path)
+        assert blocked["verdict"] == "BLOCKED" and "TAP" in blocked["report"]
+        log.write_bytes(original)
+
+    def changing_gate(work, log):
+        count = gate(work, log)
+        target.write_text(target.read_text() + "// changed during run")
+        return count
+
+    monkeypatch.setattr(wc, "gate", changing_gate)
+    assert worker.execute(job, cfg, tmp_path)["verdict"] == "BLOCKED"
 
 
 def test_tap_evidence(tmp_path):
@@ -104,3 +126,28 @@ def test_tap_evidence(tmp_path):
     info = wc.evidence(log)
     assert "# pass 3" in info and "arbitrary" not in info
     assert hashlib.sha256(log.read_bytes()).hexdigest() in info
+
+
+def test_historical_tap_records(tmp_path):
+    baseline = tmp_path / "baseline.tap"
+    baseline.write_text("# pass 2\n")
+    info = wc.evidence(baseline)
+    history = [
+        dict(phase="develop", verdict="PASS", report="legacy without digest"),
+        dict(phase="review", verdict="BLOCKED", report="no file"),
+    ]
+    assert not wc.prior_records(tmp_path, history, info)
+    log = tmp_path / "3.tap"
+    log.write_text("# pass 3\n")
+    history.append(dict(phase="review", verdict="PASS", report=wc.evidence(log)))
+    records = wc.prior_records(tmp_path, history, info)
+    assert len(records) == 1 and "第 3 轮 review" in records[0]
+    log.rename(tmp_path / "saved.tap")
+    with pytest.raises(ValueError, match="缺失"):
+        wc.prior_records(tmp_path, history, info)
+    log.symlink_to(tmp_path / "saved.tap")
+    with pytest.raises(ValueError, match="缺失"):
+        wc.prior_records(tmp_path, history, info)
+    history[-1]["report"] = "执行机基线 " + info
+    with pytest.raises(ValueError, match="阶段摘要缺失"):
+        wc.prior_records(tmp_path, history, info)
