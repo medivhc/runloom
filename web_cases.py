@@ -121,6 +121,34 @@ def evidence(log):
     return f"{log.name} SHA256 {hashlib.sha256(raw).hexdigest()}\n{stats}"
 
 
+def prior_records(folder, history, baseline):
+    """Cross-check worker TAP digests against the reports returned by the ledger."""
+    records = []
+    anchor = baseline.splitlines()[0]
+    for index, item in enumerate(history, 1):
+        if item["verdict"] == "BLOCKED":
+            continue
+        report = item["report"]
+        anchors = re.findall(
+            r"^执行机基线 (baseline[.]tap SHA256 [a-f0-9]{64})$", report, re.M
+        )
+        if anchors and anchors[-1] != anchor:
+            raise ValueError("TAP 基线摘要与历史报告不一致")
+        log = folder / f"{index}.tap"
+        expected = re.findall(rf"^{index}[.]tap SHA256 ([a-f0-9]{{64}})$", report, re.M)
+        if not expected:
+            if anchors:
+                raise ValueError("TAP 阶段摘要缺失")
+            continue
+        if log.is_symlink() or not log.is_file():
+            raise ValueError("TAP 历史记录缺失")
+        digest = hashlib.sha256(log.read_bytes()).hexdigest()
+        if digest != expected[-1]:
+            raise ValueError("TAP 历史记录与阶段报告不一致")
+        records.append(f"第 {index} 轮 {item['phase']} · {log.name} SHA256 {digest}")
+    return records[-3:]
+
+
 def stage(job, work, folder, setting, model, key, prompt, git):
     phase = job["phase"]
     if (
@@ -154,9 +182,12 @@ def stage(job, work, folder, setting, model, key, prompt, git):
         pending = folder / f"{n}.baseline.tap"
         gate(work, pending)
         pending.replace(baseline)
-    if not baseline.is_file():
+    if baseline.is_symlink() or not baseline.is_file():
         raise ValueError("Missing baseline")
-    before = int(re.findall(r"^# pass (\d+)$", baseline.read_text(), re.M)[-1])
+    baseline_info = evidence(baseline)
+    verified_taps = prior_records(folder, job["history"], baseline_info)
+    proof = ""
+    before = int(re.findall(r"^# pass (\d+)$", baseline_info, re.M)[-1])
     if phase in ("develop", "fix"):
         request = (
             f"""You design regression cases for {fn}. Never use tools. Return strict JSON only, no fences.
@@ -184,15 +215,39 @@ Review feedback: {json.dumps([h["report"] for h in job["history"] if h["phase"] 
         report = f"{rel} 新增 {fn} 边界回归测试。"
         verdict = "PASS"
     else:
+        head = git(work, "rev-parse", "HEAD").strip()
         after = gate(work, folder / f"{n}.tap")
         if after != before + 1:
             raise ValueError("Missing test")
+        diff = git(work, "diff", base)
+        if (
+            git(work, "status", "--porcelain")
+            or git(work, "rev-parse", "HEAD").strip() != head
+            or git(work, "diff", "--name-only", base).splitlines() != [rel]
+            or not target.read_text().startswith(original)
+            or diff != (folder / f"{n}.diff").read_text()
+            or evidence(baseline) != baseline_info
+        ):
+            raise ValueError("Web 验证期间代码或基线发生变化")
+        proof = (
+            f"执行机 Git 核查 · 基线 {base} · HEAD {head} · 工作区干净 · 仅追加 {rel}，原始测试完整。"
+            f"\nGit diff SHA256 {hashlib.sha256(diff.encode()).hexdigest()}"
+        )
         request = (
             prompt
             + context
+            + "\n"
+            + proof
+            + (
+                "\n历史阶段分别执行，已核对各自 TAP 与账本摘要。\n"
+                + "\n".join(verified_taps)
+                if verified_taps
+                else ""
+            )
+            + f"\n当前第 {n} 轮 {phase}。"
             + "\n以下为执行机本阶段在断网容器运行 node --test --test-reporter=tap *.test.mjs 的原始统计与文件摘要。"
             + "\n请按验收项核对执行机证据，区分执行机实测与模型审阅。无需模型再次执行命令，禁止声称自己执行。缺证据的验收项必须标 NOT_RUN 并返回 PARTIAL。\n"
-            + evidence(baseline)
+            + baseline_info
             + "\n"
             + evidence(folder / f"{n}.tap")
         )
@@ -202,6 +257,9 @@ Review feedback: {json.dumps([h["report"] for h in job["history"] if h["phase"] 
     return dict(
         verdict=verdict,
         report=report
+        + ("\n" + proof if proof else "")
+        + "\n执行机基线 "
+        + baseline_info.splitlines()[0]
         + f"\n\n执行机记录 · {base[:10]} · Web {before} → {after}/{after} PASS · {n}.tap\n"
         + evidence(folder / f"{n}.tap"),
     ), session
