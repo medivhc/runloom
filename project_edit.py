@@ -178,7 +178,19 @@ def gate(sources: dict, image: str, suite: bytes, log: Path) -> dict:
         return dict(log=log.name, log_sha256=digest(raw), suite_sha256=digest(suite))
 
 
-def stage(job, work, folder, policy, model, key, prompt, git, *, retry_grant=None):
+def stage(
+    job,
+    work,
+    folder,
+    policy,
+    model,
+    key,
+    prompt,
+    git,
+    *,
+    retry_grant=None,
+    expected_stamp=None,
+):
     phase = job["phase"]
     write = phase in ("develop", "fix")
     if model not in (go_review.route, go_review.alternate) or (
@@ -186,6 +198,8 @@ def stage(job, work, folder, policy, model, key, prompt, git, *, retry_grant=Non
     ):
         raise ValueError("Unsupported project route")
     sources, suites, stamp = inputs(work, policy, folder, git)
+    if expected_stamp is not None and stamp != expected_stamp:
+        raise ValueError("Self-development scope changed")
     lock = folder / "project-policy.sha256"
     if not lock.exists() and phase in ("grill", "develop") and not job["history"]:
         lock.write_text(stamp)

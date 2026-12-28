@@ -7,6 +7,7 @@ import evolution
 import submissions
 import leases
 import issue_intake
+import self_scope
 from evolution import check, now, uid
 
 
@@ -19,6 +20,7 @@ def claim(
     ts: list[dict],
     audit: Callable,
     chain: Callable,
+    dedicated=False,
 ) -> dict | None:
     if a == "worker" and os.getenv("RUNLOOM_WEB_ONLY") == "1":
         check(op == "claim/web", "此执行机仅允许领取已授权的公开测试", 403)
@@ -32,6 +34,7 @@ def claim(
     if not profile:
         return
     check(isinstance(b.get("projects", []), list), "无效项目范围", 422)
+    denied = self_scope.restrict(q, a, op, b, ts, dedicated)
     held = issue_intake.held_tasks(q)
     excluded = {
         x["name"]
@@ -42,6 +45,7 @@ def claim(
             t["status"] == "running"
             and t["project"] not in excluded
             and t["id"] not in held
+            and t["id"] not in denied
         ):
             r = q("select * from runs where id=?", (t["run"],)).fetchone()
             if (
@@ -56,6 +60,9 @@ def claim(
         skips = []
         for t in ts:
             if t["status"] != "queued":
+                continue
+            if t["id"] in denied:
+                skips.append(t["id"] + " 自研范围未授权")
                 continue
             if t["id"] in held:
                 skips.append(t["id"] + " Issue 来源待复核")
