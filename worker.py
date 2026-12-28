@@ -236,6 +236,7 @@ def execute(job, cfg, base):
                 credential(),
                 prompt,
                 git,
+                retry_grant=cfg.get("evidence_retry_grants", {}).get(job["run"]),
             )
         elif adapter == "go-module":
             from module_edit import stage as module_stage

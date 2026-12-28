@@ -136,3 +136,118 @@ def test_public_javascript_with_independent_mjs_suites(tmp_path):
             tmp_path,
             git,
         )
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_suite_disclosure_only_in_authorized_evidence(sample, monkeypatch, allow):
+    cfg, job, base = sample
+    policy = cfg["project_edits"]["demo"]
+    scripts = {r: Path(policy[r]).read_bytes() for r in ("acceptance", "regression")}
+    if allow:
+        policy["public_suite_sha256"] = {
+            "acceptance": project_edit.digest(scripts["acceptance"])
+        }
+
+    def gate(sources, image, suite, log):
+        proof = fake_gate(sources, image, suite, log)
+        proof["log_sha256"] = project_edit.digest(log.read_bytes())
+        return proof
+
+    monkeypatch.setattr(project_edit, "gate", gate)
+    for n, phase in enumerate(("develop", "review", "evidence"), 1):
+        job["phase"] = phase
+        result = worker.execute(job, cfg, base)
+        assert result["verdict"] == "PASS"
+        job["history"].append(dict(result, phase=phase))
+        request = (base / job["run"] / f"{n}.prompt").read_bytes()
+        assert scripts["regression"] not in request
+        disclose = allow and phase == "evidence"
+        assert (scripts["acceptance"] in request) == disclose
+        assert ("原始输出".encode() in request) == disclose
+        assert scripts["acceptance"] not in result["report"].encode()
+        if phase == "evidence":
+            assert b"NOT_RUN" in request and b"PARTIAL" in request
+
+
+def test_disclosure_does_not_publish_wrapped_output_or_path(sample):
+    cfg, job, base = sample
+    script = b"print('ACCEPTANCE_OK')\n"
+    sha = project_edit.digest(script)
+    policy = dict(
+        acceptance="/private/owner/path.py", public_suite_sha256={"acceptance": sha}
+    )
+    record = dict(
+        suite_sha256=sha,
+        log_sha256=project_edit.digest(b"private info\nACCEPTANCE_OK\n"),
+    )
+    public = project_edit.disclosure(
+        policy, {"acceptance": script}, {"acceptance": record}
+    )
+    assert script.decode() in public
+    assert "private" not in public and "原始输出" not in public
+    record["suite_sha256"] = "bad"
+    with pytest.raises(ValueError, match="receipt"):
+        project_edit.disclosure(policy, {"acceptance": script}, {"acceptance": record})
+
+
+@pytest.mark.parametrize("bad", ["mismatch", "oversize", "invalid", "unknown", "late"])
+def test_unapproved_disclosure_fails_closed(sample, monkeypatch, bad):
+    cfg, job, base = sample
+    policy = cfg["project_edits"]["demo"]
+    monkeypatch.setattr(project_edit, "gate", fake_gate)
+    if bad == "late":
+        result = worker.execute(job, cfg, base)
+        assert result["verdict"] == "PASS"
+        job.update(phase="evidence", history=[dict(result, phase="develop")])
+    script = Path(policy["acceptance"])
+    if bad == "oversize":
+        script.write_bytes(b"x" * (project_edit.PUBLIC_SUITE_LIMIT + 1))
+    if bad == "invalid":
+        script.write_bytes(b"\xff")
+    role = "extra" if bad == "unknown" else "acceptance"
+    policy["public_suite_sha256"] = {
+        role: "0" * 64
+        if bad == "mismatch"
+        else project_edit.digest(script.read_bytes())
+    }
+
+    def forbidden(*args):
+        pytest.fail("model received unapproved request")
+
+    monkeypatch.setattr(go_review, "run", forbidden)
+    monkeypatch.setattr(go_review, "review", forbidden)
+    result = worker.execute(job, cfg, base)
+    assert result["verdict"] == "BLOCKED"
+
+
+def test_evidence_only_grant_bound_to_prior_run_and_stage(sample, monkeypatch):
+    cfg, job, base = sample
+    monkeypatch.setattr(project_edit, "gate", fake_gate)
+    for phase in ("develop", "review", "evidence"):
+        job["phase"] = phase
+        result = worker.execute(job, cfg, base)
+        assert result["verdict"] == "PASS"
+        job["history"].append(dict(result, phase=phase))
+    root = base / job["run"]
+    script = Path(cfg["project_edits"]["demo"]["acceptance"]).read_bytes()
+    assert script not in (root / "3.prompt").read_bytes()
+    grant = dict(
+        run=job["run"],
+        stage_number=4,
+        policy=(root / "project-policy.sha256").read_text(),
+        public_suite_sha256={"acceptance": project_edit.digest(script)},
+    )
+    for changes in (
+        dict(run="another"),
+        dict(stage_number=5),
+        dict(policy="changed"),
+        dict(public_suite_sha256={"acceptance": "bad"}),
+    ):
+        cfg["evidence_retry_grants"] = {job["run"]: grant | changes}
+        assert worker.execute(job, cfg, base)["verdict"] == "BLOCKED"
+    cfg["evidence_retry_grants"] = {job["run"]: grant}
+    result = worker.execute(job, cfg, base)
+    assert result["verdict"] == "PASS"
+    assert script in (root / "4.prompt").read_bytes()
+    job["history"].append(dict(result, phase="evidence"))
+    assert worker.execute(job, cfg, base)["verdict"] == "BLOCKED"

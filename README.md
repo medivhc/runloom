@@ -252,3 +252,24 @@ Agent 中心显示执行机上报的磁盘余量、一分钟负载、执行阶�
 参考 verify_project.py 的 setup 配置。将项目置于 public_review_projects 并在 project_edits 配置同名策略，限定完整 revision、files 允许列表、已安装的 Docker 镜像 sha256 ID 和仓库外的 regression 与 acceptance 脚本。脚本须独立，成功时最后一行输出 ACCEPTANCE_OK。相关阶段都选 go-project 适配器。仅允许同一语言的现有 Python 文件或 JS/MJS 文件，每轮每个文件至多一次局部替换。在断网只读容器中执行验证，生成证明摘要。禁止发送私有项目、敏感文件或凭据。脚本固定和容器限制不能代替源码审查。
 
 执行 `python verify_project.py --image sha256:完整镜像ID` 用临时项目和替身模型检查接线。仅在允许向外部模型发送公开示例时加 `--live`，由 OpenCode Go 执行价格预检与异构评审。示例项目测试不代表真实业务上线验收。
+
+### 多文件适配器的补证授权
+
+默认只向证据模型提供测试摘要。若负责人确认脚本可公开，可在首次领取前于对应项目策略配置 public_suite_sha256，键为 regression 或 acceptance，值为批准的脚本原始字节 SHA-256。每份文件最多 8192 字节，必须是 UTF-8。只有独立的 ACCEPTANCE_OK 输出可按摘要还原为原始成功标记，其他输出只提供摘要。测试仍由执行机运行，模型负责核对范围与结果。
+
+已固定策略的任务不得改写原策略重试。负责人批准补证后，可在执行机配置根级的 evidence_retry_grants 下按运行编号增加以下结构，适用于紧随 evidence 的指定交卷序号。使用后移除授权配置。此项不能代替工作台内的重试审批。
+
+```json
+{
+  "evidence_retry_grants": {
+    "RUN_ID": {
+      "run": "RUN_ID",
+      "stage_number": 4,
+      "policy": "原 project-policy.sha256 内容",
+      "public_suite_sha256": {"regression": "经核准的 64 位十六进制摘要"}
+    }
+  }
+}
+```
+
+脚本或策略变化、编号不符、缺少相应授权时，不会通过该授权发送脚本。证据不足仍须标记 NOT_RUN。禁止使用包含秘密或未授权材料的脚本。

@@ -46,3 +46,17 @@ python verify_endurance.py --output /srv/runloom/probes/pilot.jsonl --summary
 预建私有日志父目录，交由系统服务管理进程。每次采样直接请求回环地址，不跟随重定向，不带令牌，通过只读 SQLite 检查 quick_check、worker 和 coordinator 心跳、在途及待决策数。试点阈值为执行机 30 秒，协调者 145 秒。单进程独占写入，每行刷新到磁盘。未指定时长只采一次。重启可追加到原文件，跨目标、时钟倒退、采样间距超过间隔 1.5 倍、失败或损坏的行均会中断连续记录。通过条件取实际连续健康采样的最长区间。查看 failures、gaps 和 last_streak_seconds 判断最近状况。观测期间没有任务时只能验证服务存活，不能证明满载研发可靠性或真人协作。合成时间测试只验证统计逻辑。
 
 `python -m pytest -q test_release_pilot.py` 在临时目录模拟镜像切换、回滚及中断。真实环境验收还需负责人核准的版本、真实切换及持续采样。
+
+## 离线回滚演练
+
+在支持 Docker 的 Linux 测试机上使用两个已经核查过的本地镜像。运行前为 Docker 文件系统预留空间。镜像须使用非特权用户 1000，主机临时数据目录对该用户可写。演练不开放端口，也不挂载团队数据。
+
+```sh
+python verify_rollback.py --previous "$OLD_IMAGE_ID" --candidate "$NEW_IMAGE_ID"
+```
+
+脚本串行预检候选、启动基线容器、创建首条临时任务并备份账本。切到候选后写入第二条任务，再注入切换后探针故障。实际执行发布控制器的失败处理，验证旧镜像恢复、备份仅含首条任务、当前账本包含两条任务。演练使用临时身份输入和独立 Docker 容器替代生产 Compose 路由。日志中的 approved 属于演练，不能用于生产审批。真实 Compose 切换、网络路由与高负载回滚仍需单独验证。
+
+## 区分历史与当前可用性
+
+监测进程应配置与 API 相同的 RUNLOOM_HEARTBEAT_INTERVAL 和 RUNLOOM_LEASE_TTL。旧日志沿用默认 30 秒。阈值变化会断开连续观测区间。当前状态使用 current_ok 和 current_seconds，超过 1.5 个采样间隔没有新样本会标为 stale。当前验收看 current_passed_24h 和 current_passed_72h。historical_passed_24h、historical_passed_72h 与旧版 passed_24h、passed_72h 表示历史上曾达到的最长连续时长，无法说明此刻仍在采样。

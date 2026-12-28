@@ -13,6 +13,8 @@ import stat
 import time
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler
 
+import leases
+
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
@@ -47,6 +49,7 @@ def probe(db: Path, port: int) -> dict:
         planner = q("select seen from operators where name='coordinator'").fetchone()
         active = q("select count(*) from runs where lease is not null").fetchone()[0]
         pending = q("select count(*) from decisions where choice is null").fetchone()[0]
+    ttl = leases.timeout()
     now = time.time()
     worker_age = now - worker[0] if worker and worker[0] else None
     planner_age = (
@@ -58,11 +61,12 @@ def probe(db: Path, port: int) -> dict:
         ok=bool(
             integrity
             and worker_age is not None
-            and 0 <= worker_age < 30
+            and 0 <= worker_age < ttl
             and planner_age is not None
             and 0 <= planner_age < 145
         ),
         integrity=integrity,
+        worker_ttl=ttl,
         worker_age=worker_age,
         planner_age=planner_age,
         active=active,
@@ -70,20 +74,33 @@ def probe(db: Path, port: int) -> dict:
     )
 
 
-def summary(path: Path) -> dict:
+def summary(path: Path, *, now: float | None = None) -> dict:
+    """Historical pass flags remain compatible; current_* additionally requires freshness."""
     start = previous = None
     failed = gaps = count = 0
     longest = current = 0
-    with path.open() as stream:
+    with path.open("rb") as stream:
         for line in stream:
             count += 1
             try:
                 row = json.loads(line)
                 at, interval, target = row["at"], row["interval"], row["target"]
-                ok = row["ok"] is True
-                if not math.isfinite(at) or not 1 <= interval <= 300:
+                ok = row["ok"]
+                # Prior monitor versions used a fixed 30-second TTL.
+                ttl = row.get("worker_ttl", 30)
+                if (
+                    type(ok) is not bool
+                    or type(at) not in (float, int)
+                    or not math.isfinite(at)
+                    or type(interval) is not int
+                    or not 1 <= interval <= 300
+                    or type(ttl) is not int
+                    or ttl < 1
+                    or not isinstance(target, str)
+                    or not target
+                ):
                     raise ValueError
-            except (KeyError, ValueError, TypeError):
+            except (KeyError, ValueError, TypeError, OverflowError):
                 failed += 1
                 previous = start = None
                 current = 0
@@ -91,6 +108,7 @@ def summary(path: Path) -> dict:
             if previous and (
                 target != previous[1]
                 or interval != previous[2]
+                or ttl != previous[3]
                 or not 0 < at - previous[0] <= interval * 1.5
             ):
                 gaps += 1
@@ -104,8 +122,24 @@ def summary(path: Path) -> dict:
                 failed += 1
                 current = 0
                 start = None
-            previous = (at, target, interval)
+            previous = (at, target, interval, ttl, ok)
+    if now is None:
+        now = time.time()
+    age = now - previous[0] if previous else None
+    stale = not previous or not 0 <= age <= previous[2] * 1.5
+    healthy = not stale and previous[4]
+    live = current if healthy else 0
     return dict(
+        last_sample_at=previous[0] if previous else None,
+        sample_age_seconds=age,
+        worker_ttl=previous[3] if previous else None,
+        stale=stale,
+        current_ok=healthy,
+        current_seconds=live,
+        current_passed_24h=live >= 86400,
+        current_passed_72h=live >= 259200,
+        historical_passed_24h=longest >= 86400,
+        historical_passed_72h=longest >= 259200,
         samples=count,
         failures=failed,
         gaps=gaps,
