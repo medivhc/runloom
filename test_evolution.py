@@ -629,7 +629,10 @@ def test_revert_freezes_exclusions_before_late_archive(board):
     assert [x["run"] for x in final["excluded"]] == [first["run"]]
 
 
-def test_legacy_evidence_grant_is_single_use(board):
+def test_legacy_evidence_grant_is_single_use(board, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
     from web_policy import policy
 
     job = start(board, "nexus-next", "secondsLeft 测试")
@@ -654,7 +657,20 @@ def test_legacy_evidence_grant_is_single_use(board):
     board("web/grant", **(args | dict(allow=False)))
     assert not claim()
     board("web/grant", **args)
-    retry = claim()
+    with monkeypatch.context() as changed:
+        changed.setitem(policy, "key", "changed-policy")
+        assert not claim()
+    barrier = Barrier(6)
+
+    def race():
+        barrier.wait(timeout=10)
+        return claim()
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futures = [pool.submit(race) for _ in range(6)]
+        winners = [result for future in futures if (result := future.result())]
+    assert len(winners) == 1
+    retry = winners[0]
     assert retry["phase"] == "evidence" and retry["run"] == job["run"]
     board("web/grant", "owner", 409, **args)
     submit(board, retry, report="NOT_RUN")
