@@ -95,6 +95,15 @@ def execute(job, cfg, base):
         model=route["model"],
     )
     try:
+        if "self_scope" in cfg:
+            import self_scope
+
+            if (
+                not t.get("self_granted")
+                or t.get("self_binding") != self_scope.binding(t, cfg["self_scope"])
+                or route.get("adapter") != "go-project"
+            ):
+                raise ValueError("自研任务授权不匹配")
         if p == "contract-review" and out["model"] == next(
             x["model"] for x in reversed(h) if x["phase"] == "grill"
         ):
@@ -236,6 +245,7 @@ def execute(job, cfg, base):
                 credential(),
                 prompt,
                 git,
+                expected_stamp=cfg.get("self_scope", {}).get("stamp"),
                 retry_grant=cfg.get("evidence_retry_grants", {}).get(job["run"]),
             )
         elif adapter == "go-module":
@@ -361,6 +371,7 @@ def execute(job, cfg, base):
 def capabilities(config):
     # Never forward adapter commands, credentials, repository paths or environment.
     return dict(
+        **({"self_scope": config["self_scope"]} if "self_scope" in config else {}),
         projects=sorted(config["projects"]),
         phases=config.get("phases", list(files)),
         max_grade=config.get("max_grade", "L"),
@@ -392,7 +403,11 @@ def serve():
             try:
                 job = call(
                     "claim/web" if cfg.get("web_grants_only") else "claim",
-                    dict(projects=payload["projects"], policy=cfg.get("web_policy")),
+                    dict(
+                        projects=payload["projects"],
+                        policy=cfg.get("web_policy"),
+                        self_scope=cfg.get("self_scope"),
+                    ),
                 )
             except urllib.error.HTTPError:
                 raise

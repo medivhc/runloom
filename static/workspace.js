@@ -123,6 +123,23 @@ async function previewBatch() {
     alert(err.message);
   }
 }
+function selfGrant(t) {
+  if (!owner || !t.self_binding || ["done", "dropped"].includes(t.status)) return "";
+  if (!t.self_eligible) return "";
+  return `<button onclick="toggleSelfGrant('${t.id}','${t.self_binding}',${!t.self_granted})">${t.self_granted ? "撤回自研授权" : "授权自研任务"}</button>`;
+}
+function toggleSelfGrant(id, binding, allow) {
+  const t = task(id), scope = state.self_scope;
+  if (!scope || t?.self_binding !== binding || t.self_granted === allow) return;
+  const description = allow
+    ? `授权本任务及其后续阶段使用 OpenCode Go。任务、知识、列出的源码、差异和报告可能用于训练。确认资料均可公开？
+${t.title}
+版本 ${scope.revision}
+${scope.files.join("\n")}
+策略摘要 ${scope.stamp}`
+    : "撤回后将停止后续领取。正在执行的阶段仍可完成，恢复需重新核对授权。";
+  if (confirm(description)) act("self/grant", {id, binding, allow});
+}
 function webGrant(t) {
   if (!owner || (t.status !== "queued" && !t.web_retry) || typeof t.web_granted !== "boolean")
     return "";
@@ -154,7 +171,7 @@ function row(t, q = false) {
       r?.started &&
       t.status == "running" &&
       Date.now() - Date.parse(r.started) > t.eta * 60000;
-  return `<div class="row ${wait(t) ? "locked" : ""}" ${q && owner ? "draggable=true ondragstart=\"drag='" + t.id + '\'" ondragend="drag=null" ondragover="event.preventDefault()" ondrop="moveTo(\'' + t.id + "')\"" : ""}><span class=tag>${q ? "⠿ " : ""}${t.grade}</span><div class=grow><strong>${esc(t.title)}</strong><br><small>${esc(t.project)} · 预计 ${t.eta} 分钟 · ${fmt(t.created)}</small></div><span class="tag ${wait(t) || t.status == "awaiting_decision" ? "warn" : ""}">${wait(t) ? "🔒 等待 " + esc(task(t.dep)?.title || t.dep) : late ? "已超预估，需核查" : labels[t.status]}</span>${weakTag(r?.history)}${webGrant(t)}${q ? moveButtons(t) : ""}${r ? `<button onclick="details('${r.id}')">${phaseName(r.phase)} ↗</button>` : owner ? `<button onclick="act('queue/${t.id}/pin-next',{before:Q.map(t=>t.id)})">设为下一个</button>` : ""}</div>`;
+  return `<div class="row ${wait(t) ? "locked" : ""}" ${q && owner ? "draggable=true ondragstart=\"drag='" + t.id + '\'" ondragend="drag=null" ondragover="event.preventDefault()" ondrop="moveTo(\'' + t.id + "')\"" : ""}><span class=tag>${q ? "⠿ " : ""}${t.grade}</span><div class=grow><strong>${esc(t.title)}</strong><br><small>${esc(t.project)} · 预计 ${t.eta} 分钟 · ${fmt(t.created)}</small></div><span class="tag ${wait(t) || t.status == "awaiting_decision" ? "warn" : ""}">${wait(t) ? "🔒 等待 " + esc(task(t.dep)?.title || t.dep) : late ? "已超预估，需核查" : labels[t.status]}</span>${weakTag(r?.history)}${selfGrant(t)}${webGrant(t)}${q ? moveButtons(t) : ""}${r ? `<button onclick="details('${r.id}')">${phaseName(r.phase)} ↗</button>` : owner ? `<button onclick="act('queue/${t.id}/pin-next',{before:Q.map(t=>t.id)})">设为下一个</button>` : ""}</div>`;
 }
 function moveTo(id) {
   let before = Q.map((t) => t.id),

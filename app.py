@@ -11,6 +11,7 @@ import api_policy
 import issue_intake
 import queue_ops
 import dispatch
+import self_scope
 from fastapi.staticfiles import StaticFiles
 import ledger
 import monitoring
@@ -124,6 +125,7 @@ def db(*, sweep=False):
 
 
 with db() as q:
+    self_scope.init(q)
     q(
         "create table if not exists tasks(id primary key,title,project,grade,eta,dep,status,created,run)"
     )
@@ -283,6 +285,7 @@ def heartbeat(q, actor: str, b: dict):
         "心跳仅接受项目标识与阶段模型名",
         422,
     )
+    self_scope.register(q, actor, b, audit)
     leases.register(q, actor, b, chain("L"))
     metrics = b.get("metrics")
     if metrics is not None:
@@ -347,6 +350,15 @@ def save_project(q, actor, b):
         "项目、执行机或版本无效",
         422,
     )
+    if worker == self_scope.WORKER or (
+        name == self_scope.PROJECT
+        and (self_scope.WORKER in team or self_scope.current(q))
+    ):
+        check(
+            name == self_scope.PROJECT and worker == self_scope.WORKER,
+            "自研项目需使用独立执行机",
+            422,
+        )
     previous = q("select * from projects where name=?", (name,)).fetchone()
     check(version == (previous["version"] if previous else 0), "项目配置已变化，请刷新")
     if worker:
@@ -456,6 +468,8 @@ def api(
         if op.startswith("issues/"):
             return issue_intake.handle(q, a, op, b)
         ts = tasks(q)
+        if op in ("state", "queue", "self/grant") and role == "owner":
+            self_scope.annotate(q, ts, self_scope.current(q))
         if role == "coordinator" and op == "agent/report":
             monitoring.watch(q, HEARTBEAT_TTL, audit)
         if op == "goals" or op.startswith(("agent/", "evolution/", "goals/")):
@@ -523,6 +537,7 @@ def api(
                 quota=quota,
                 viewer_reports=bool(api_policy.setting(q, "viewer-access")),
                 web_policy=policy,
+                self_scope=self_scope.current(q) if role == "owner" else None,
                 watches=rows(q, "select * from watches"),
                 evolution=evolution.overview(q),
                 agents=agents,
@@ -558,6 +573,9 @@ def api(
             return True
         if op in ("batch/preview", "batch/confirm"):
             return queue_ops.batch(q, a, op, b, ts, audit, nextphase)
+        if op == "self/grant":
+            check(role == "owner", "需要负责人身份", 403)
+            return self_scope.grant(q, a, b, ts, audit)
         if op == "web/grant":
             t = next((t for t in ts if t["id"] == b.get("id")), None)
             if "retry" in b:
@@ -653,7 +671,9 @@ def api(
             )
             audit(q, a, op, "同步快照")
         elif op in ("claim", "claim/web"):
-            return dispatch.claim(q, a, role, op, b, ts, audit, chain)
+            return dispatch.claim(
+                q, a, role, op, b, ts, audit, chain, self_scope.WORKER in team
+            )
         elif op == "recover":
             r = q(
                 "select * from runs where id=? and lease is not null", (b.get("id"),)
