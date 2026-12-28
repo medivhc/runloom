@@ -18,3 +18,5 @@
 !verdicts.py
 !submissions.py
 !dispatch.py
+!goal_tracking.py
+!issue_intake.py

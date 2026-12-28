@@ -8,6 +8,7 @@ import subprocess
 import sys
 import evolution
 import api_policy
+import issue_intake
 import queue_ops
 import dispatch
 from fastapi.staticfiles import StaticFiles
@@ -154,6 +155,7 @@ with db() as q:
         "create table if not exists receipts(worker text,id text,digest text,run text,n integer,primary key(worker,id))"
     )
     api_policy.init(q)
+    issue_intake.init(q)
     submissions.init(q)
     leases.init(q)
     evolution.init(q)
@@ -445,6 +447,11 @@ def api(
                     403,
                 )
             return live_run(q, op[5:])
+        issue_intake.guard(q, op, b)
+        if op == "issues/reconfirm":
+            return issue_intake.reconfirm(q, a, b)
+        if op.startswith("issues/"):
+            return issue_intake.handle(q, a, op, b)
         ts = tasks(q)
         if role == "coordinator" and op == "agent/report":
             monitoring.watch(q, HEARTBEAT_TTL, audit)
@@ -492,6 +499,7 @@ def api(
             agents = agent_view(q)
             return dict(
                 actor=a,
+                issues=issue_intake.overview(q),
                 quota=quota,
                 viewer_reports=bool(api_policy.setting(q, "viewer-access")),
                 web_policy=policy,

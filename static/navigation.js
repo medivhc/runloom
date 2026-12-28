@@ -11,8 +11,11 @@ function render() {
         reason: kinds[p.kind] + " · " + p.summary,
       })),
     ...state.evolution.goals
-      .filter((g) => g.status === "pending")
-      .map((g) => ({ goal: g, reason: "目标拆解 · " + g.goal })),
+      .filter((g) => g.status === "pending" || g.progress?.can_accept || g.progress?.can_replan)
+      .map((g) => ({
+        goal: g,
+        reason: (g.progress?.can_accept ? "总体验收" : g.progress?.can_replan ? "核对替代任务" : "目标拆解") + " · " + g.goal,
+      })),
   ];
   updateAge();
   mobileTabs();

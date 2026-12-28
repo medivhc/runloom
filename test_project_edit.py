@@ -1,0 +1,253 @@
+import json
+from pathlib import Path
+
+import pytest
+
+import go_review
+import project_edit
+import verify_project
+import worker
+
+
+@pytest.fixture()
+def sample(tmp_path, monkeypatch):
+    cfg = verify_project.setup(tmp_path, "sha256:" + "a" * 64)
+    job = dict(
+        run="cross",
+        lease="fixture",
+        phase="develop",
+        history=[],
+        task=dict(project="demo", grade="S", title="two modules"),
+    )
+    monkeypatch.setattr(go_review, "run", verify_project.generate)
+    monkeypatch.setattr(go_review, "review", verify_project.review)
+    monkeypatch.setattr(worker, "credential", lambda: "fixture")
+    return cfg, job, tmp_path / "runs"
+
+
+def fake_gate(sources, image, suite, log):
+    log.write_text("ACCEPTANCE_OK")
+    return dict(log=log.name, suite_sha256=project_edit.digest(suite))
+
+
+def test_cross_module_blind_review_and_policy_pin(sample, monkeypatch):
+    cfg, job, base = sample
+    monkeypatch.setattr(project_edit, "gate", fake_gate)
+    folder = base / job["run"]
+    result = worker.execute(job, cfg, base)
+    assert result["verdict"] == "PASS"
+    assert (
+        len(worker.git(folder / "src", "diff", "--name-only", "HEAD~1").splitlines())
+        == 2
+    )
+    assert not worker.git(cfg["projects"]["demo"], "status", "--porcelain")
+    job.update(
+        phase="review", history=[dict(result, phase="develop", report="developer-only")]
+    )
+    result = worker.execute(job, cfg, base)
+    assert result["verdict"] == "PASS" and result["model"] == go_review.alternate
+    prompt = (folder / "2.prompt").read_text()
+    assert "developer-only" not in prompt and "suite_sha256" in prompt
+    cfg["routes"]["review"]["adapter"] = "go-review"
+    assert worker.execute(job, cfg, base)["verdict"] == "BLOCKED"
+    cfg["routes"]["review"]["adapter"] = "go-project"
+    Path(cfg["project_edits"]["demo"]["acceptance"]).write_text("changed")
+    assert "policy changed" in worker.execute(job, cfg, base)["report"]
+
+
+def test_independent_failure_preserves_all_sources(sample, monkeypatch):
+    cfg, job, base = sample
+
+    def reject(*args):
+        if args[-1].name.endswith("acceptance.log"):
+            raise ValueError("rejected")
+        return fake_gate(*args)
+
+    monkeypatch.setattr(project_edit, "gate", reject)
+    result = worker.execute(job, cfg, base)
+    assert result["verdict"] == "BLOCKED" and "rejected" in result["report"]
+    work = base / job["run"] / "src"
+    assert not worker.git(work, "status", "--porcelain")
+    assert (
+        worker.git(work, "rev-parse", "HEAD").strip()
+        == cfg["project_edits"]["demo"]["revision"]
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../outside.py",
+        "pricing/money.py",
+        "pricing/input.mjs",
+        "/etc/config.py",
+        "suite.py",
+    ],
+)
+def test_invalid_paths(sample, name):
+    cfg, job, base = sample
+    cfg["project_edits"]["demo"]["files"][1] = name
+    assert worker.execute(job, cfg, base)["verdict"] == "BLOCKED"
+
+
+def test_outside_edit_and_unapproved_project(sample, monkeypatch):
+    cfg, job, base = sample
+    with pytest.raises(ValueError):
+        project_edit.candidate(
+            {"a.py": "a"}, json.dumps({"b.py": {"before": "a", "after": "b"}})
+        )
+    monkeypatch.setattr(
+        go_review, "run", lambda *args: pytest.fail("unexpected model request")
+    )
+    cfg["public_review_projects"] = []
+    assert worker.execute(job, cfg, base)["verdict"] == "BLOCKED"
+
+
+def test_public_javascript_with_independent_mjs_suites(tmp_path):
+    work = tmp_path / "src"
+    work.mkdir()
+    (work / "widget.js").write_text("function ok(){return true}")
+    (work / "math.mjs").write_text("export default 1")
+    (tmp_path / "base").write_text("ref")
+    for name in ("regression", "acceptance"):
+        (tmp_path / f"{name}.mjs").write_text(
+            f'// {name}\nconsole.log("ACCEPTANCE_OK")'
+        )
+
+    def git(_, op, *args):
+        return args[-1] if op == "ls-files" else ""
+
+    policy = dict(
+        revision="ref",
+        files=["widget.js", "math.mjs"],
+        image="sha256:" + "a" * 64,
+        regression=str(tmp_path / "regression.mjs"),
+        acceptance=str(tmp_path / "acceptance.mjs"),
+    )
+    sources, suites, _ = project_edit.inputs(work, policy, tmp_path, git)
+    assert set(sources) == set(policy["files"]) and set(suites) == {
+        "regression",
+        "acceptance",
+    }
+    with pytest.raises(ValueError):
+        project_edit.inputs(
+            work,
+            dict(policy, acceptance=str(tmp_path / "acceptance.js")),
+            tmp_path,
+            git,
+        )
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_suite_disclosure_only_in_authorized_evidence(sample, monkeypatch, allow):
+    cfg, job, base = sample
+    policy = cfg["project_edits"]["demo"]
+    scripts = {r: Path(policy[r]).read_bytes() for r in ("acceptance", "regression")}
+    if allow:
+        policy["public_suite_sha256"] = {
+            "acceptance": project_edit.digest(scripts["acceptance"])
+        }
+
+    def gate(sources, image, suite, log):
+        proof = fake_gate(sources, image, suite, log)
+        proof["log_sha256"] = project_edit.digest(log.read_bytes())
+        return proof
+
+    monkeypatch.setattr(project_edit, "gate", gate)
+    for n, phase in enumerate(("develop", "review", "evidence"), 1):
+        job["phase"] = phase
+        result = worker.execute(job, cfg, base)
+        assert result["verdict"] == "PASS"
+        job["history"].append(dict(result, phase=phase))
+        request = (base / job["run"] / f"{n}.prompt").read_bytes()
+        assert scripts["regression"] not in request
+        disclose = allow and phase == "evidence"
+        assert (scripts["acceptance"] in request) == disclose
+        assert ("原始输出".encode() in request) == disclose
+        assert scripts["acceptance"] not in result["report"].encode()
+        if phase == "evidence":
+            assert b"NOT_RUN" in request and b"PARTIAL" in request
+
+
+def test_disclosure_does_not_publish_wrapped_output_or_path(sample):
+    cfg, job, base = sample
+    script = b"print('ACCEPTANCE_OK')\n"
+    sha = project_edit.digest(script)
+    policy = dict(
+        acceptance="/private/owner/path.py", public_suite_sha256={"acceptance": sha}
+    )
+    record = dict(
+        suite_sha256=sha,
+        log_sha256=project_edit.digest(b"private info\nACCEPTANCE_OK\n"),
+    )
+    public = project_edit.disclosure(
+        policy, {"acceptance": script}, {"acceptance": record}
+    )
+    assert script.decode() in public
+    assert "private" not in public and "原始输出" not in public
+    record["suite_sha256"] = "bad"
+    with pytest.raises(ValueError, match="receipt"):
+        project_edit.disclosure(policy, {"acceptance": script}, {"acceptance": record})
+
+
+@pytest.mark.parametrize("bad", ["mismatch", "oversize", "invalid", "unknown", "late"])
+def test_unapproved_disclosure_fails_closed(sample, monkeypatch, bad):
+    cfg, job, base = sample
+    policy = cfg["project_edits"]["demo"]
+    monkeypatch.setattr(project_edit, "gate", fake_gate)
+    if bad == "late":
+        result = worker.execute(job, cfg, base)
+        assert result["verdict"] == "PASS"
+        job.update(phase="evidence", history=[dict(result, phase="develop")])
+    script = Path(policy["acceptance"])
+    if bad == "oversize":
+        script.write_bytes(b"x" * (project_edit.PUBLIC_SUITE_LIMIT + 1))
+    if bad == "invalid":
+        script.write_bytes(b"\xff")
+    role = "extra" if bad == "unknown" else "acceptance"
+    policy["public_suite_sha256"] = {
+        role: "0" * 64
+        if bad == "mismatch"
+        else project_edit.digest(script.read_bytes())
+    }
+
+    def forbidden(*args):
+        pytest.fail("model received unapproved request")
+
+    monkeypatch.setattr(go_review, "run", forbidden)
+    monkeypatch.setattr(go_review, "review", forbidden)
+    result = worker.execute(job, cfg, base)
+    assert result["verdict"] == "BLOCKED"
+
+
+def test_evidence_only_grant_bound_to_prior_run_and_stage(sample, monkeypatch):
+    cfg, job, base = sample
+    monkeypatch.setattr(project_edit, "gate", fake_gate)
+    for phase in ("develop", "review", "evidence"):
+        job["phase"] = phase
+        result = worker.execute(job, cfg, base)
+        assert result["verdict"] == "PASS"
+        job["history"].append(dict(result, phase=phase))
+    root = base / job["run"]
+    script = Path(cfg["project_edits"]["demo"]["acceptance"]).read_bytes()
+    assert script not in (root / "3.prompt").read_bytes()
+    grant = dict(
+        run=job["run"],
+        stage_number=4,
+        policy=(root / "project-policy.sha256").read_text(),
+        public_suite_sha256={"acceptance": project_edit.digest(script)},
+    )
+    for changes in (
+        dict(run="another"),
+        dict(stage_number=5),
+        dict(policy="changed"),
+        dict(public_suite_sha256={"acceptance": "bad"}),
+    ):
+        cfg["evidence_retry_grants"] = {job["run"]: grant | changes}
+        assert worker.execute(job, cfg, base)["verdict"] == "BLOCKED"
+    cfg["evidence_retry_grants"] = {job["run"]: grant}
+    result = worker.execute(job, cfg, base)
+    assert result["verdict"] == "PASS"
+    assert script in (root / "4.prompt").read_bytes()
+    job["history"].append(dict(result, phase="evidence"))
+    assert worker.execute(job, cfg, base)["verdict"] == "BLOCKED"

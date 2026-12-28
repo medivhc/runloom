@@ -15,13 +15,19 @@ const stages = {
   retained: "已保留",
   reverted: "已回滚",
   open: "待拆解",
+  running: "执行中",
+  approval: "待总体验收",
+  accepted: "已验收",
+  waiting: "待运行决策",
+  blocked: "受阻",
+  paused: "已暂停",
 };
 const rate = (items) =>
   items.length
     ? Math.round((100 * items.filter((x) => x.bad).length) / items.length) + "%"
     : "暂无样本";
 function statusTag(s) {
-  return `<span class="tag ${["active", "retained", "queued"].includes(s) ? "ok" : ["pending", "stale", "open"].includes(s) ? "warn" : ""}">${stages[s] || esc(s)}</span>`;
+  return `<span class="tag ${["active", "retained", "accepted"].includes(s) ? "ok" : ["pending", "stale", "open", "waiting", "blocked", "approval"].includes(s) ? "warn" : ""}">${stages[s] || esc(s)}</span>`;
 }
 function operatorCard() {
   const ops = state.evolution.operators;
@@ -56,6 +62,20 @@ function trialExclusions(items) {
     )
     .join("")}</details>`;
 }
+function impactSummary(p) {
+  const data = p.impact;
+  if (!data) return "";
+  if (p.kind === "knowledge") {
+    if (!data.assigned) return "";
+    return `<p><small>已分配 ${data.assigned} 次，已归档 ${data.archived} 次 · 反馈使用 ${data.used} · 未用 ${data.unused} · 有误 ${data.wrong} · 未反馈 ${data.unrated}</small></p>`;
+  }
+  function line(label, c) {
+    if (!c.runs) return `<p>${label}暂无样本</p>`;
+    const cost = c.usd == null ? "费用未知" : "已报 $" + c.usd.toFixed(5);
+    return `<p>${label} · ${c.runs} 个运行 · 修复 ${c.rework} 次 · 阶段合计 ${c.seconds.toFixed(1)} 秒 · ${cost}${c.missing_cost ? " · 缺 " + c.missing_cost + " 个阶段费用" : ""}</p>`;
+  }
+  return `<details><summary>比较修复次数、耗时和费用</summary>${line("基线", data.baseline)}${line("观察", data.observed)}<small>两组按各自样本汇总，耗时不含排队和人工等待。</small></details>`;
+}
 function ideaRow(p, compact = false) {
   const proof = p.proof.split(":");
   const control =
@@ -64,7 +84,7 @@ function ideaRow(p, compact = false) {
       : owner && ["retained", "trial", "active"].includes(p.status)
         ? `<button onclick="handleIdea('${p.id}','revert')">${p.kind === "knowledge" ? "撤回" : "回滚"}</button>`
         : "";
-  return `<div class=row><div class=grow><span class=tag>${kinds[p.kind]}</span> ${p.task ? followup(p.task) : statusTag(p.status)} <small>${esc(p.project)}</small><p><b>${esc(p.summary)}</b></p>${p.kind === "experiment" ? `<p>${esc(p.change)}</p><small>异常运行占比　基线 ${rate(p.baseline)}（${p.baseline.length}） → 观察 ${rate(p.observed)}（${p.observed.length}/3）</small><br>${trialExclusions(p.excluded)}` : ""}<small>${esc(p.author)} · ${phaseName(proof[1])} · ${fmt(p.created)} ${p.status === "pending" ? decisionWait(p.created) : ""}<br>${esc(p.reason)}${p.category ? " · " + knowledgeLabels[p.category] + " · " + knowledgeLabels[p.confidence] + " · " + esc(p.reviewer) : ""}${p.kind === "knowledge" ? " · 匹配 " + (p.scope === "*" ? "整个项目" : esc(p.scope)) : ""}</small></div><div class=actions><button class=link onclick="details('${p.source}')">来源 ↗</button>${control}</div></div>`;
+  return `<div class=row><div class=grow><span class=tag>${kinds[p.kind]}</span> ${p.task ? followup(p.task) : statusTag(p.status)} <small>${esc(p.project)}</small><p><b>${esc(p.summary)}</b></p>${impactSummary(p)}${p.kind === "experiment" ? `<p>${esc(p.change)}</p><small>异常运行占比　基线 ${rate(p.baseline)}（${p.baseline.length}） → 观察 ${rate(p.observed)}（${p.observed.length}/3）</small><br>${trialExclusions(p.excluded)}` : ""}<small>${esc(p.author)} · ${phaseName(proof[1])} · ${fmt(p.created)} ${p.status === "pending" ? decisionWait(p.created) : ""}<br>${esc(p.reason)}${p.category ? " · " + knowledgeLabels[p.category] + " · " + knowledgeLabels[p.confidence] + " · " + esc(p.reviewer) : ""}${p.kind === "knowledge" ? " · 匹配 " + (p.scope === "*" ? "整个项目" : esc(p.scope)) : ""}</small></div><div class=actions><button class=link onclick="details('${p.source}')">来源 ↗</button>${control}</div></div>`;
 }
 const knowledgeLabels = {
   fact: "事实",
@@ -149,13 +169,42 @@ function goalForm(g) {
     );
   };
 }
+function replacementForm(id) {
+  const g = state.evolution.goals.find((g) => g.id === id);
+  const { suggestion, revision } = g.progress;
+  const grades = ["S", "M", "L"];
+  const choices = grades.slice(grades.indexOf(suggestion.grade)).map(x => `<option>${x}</option>`).join("");
+  show(`<h3>核对替代任务</h3>
+    <p>${esc(g.goal)}</p>
+    <form id=replacement>目标和验收标准<textarea name=title rows=5 maxlength=1600 required>${esc(suggestion.title)}</textarea>
+    级别<select name=grade>${choices}</select>
+    预计分钟<input name=eta type=number min=1 max=43200 required value="${suggestion.eta}">
+    <p><small>规则建议供核对。批准后新任务进入队尾，执行机可自动领取。原记录保留，仅调整本目标未开始的后续依赖。</small></p>
+    <button class=main>批准替代并入队</button></form>`);
+  $("replacement").onsubmit = (e) => {
+    e.preventDefault();
+    const b = Object.fromEntries(new FormData(e.target));
+    act("goals/replan", {id,revision,title:b.title,grade:b.grade,eta:Number(b.eta)});
+  };
+}
+function progressSummary(g) {
+  const p = g.progress;
+  if (!p) return "";
+  const changes = p.repairs.map(x => `<p><small>${fmt(x.at)} · ${esc(x.actor)} 批准替代 ${esc(x.old_task)} ${followup(x.old_task)} → ${esc(x.new_task)}</small></p>`).join("");
+  const action = !owner ? "" : p.can_replan
+    ? `<button class=main onclick="replacementForm('${g.id}')">核对替代任务</button>`
+    : p.can_accept
+      ? `<button class=main onclick="if(confirm('已逐项核查证据并确认总目标达成？此操作不会合并或发布。'))act('goals/accept',{id:'${g.id}',revision:'${p.revision}'})">确认目标达成</button>`
+      : "";
+  return `<p><b>${p.done}/${p.total} 已归档 · ${p.percent}%</b>　${esc(p.reason)}</p>${changes}${action}`;
+}
 function goalRow(g) {
   const steps = JSON.parse(g.plan || "[]");
   const actions =
     owner && ["pending", "open"].includes(g.status)
       ? `<div class=actions><button onclick="goalForm(state.evolution.goals.find(x=>x.id==='${g.id}'))">补充目标</button><button onclick="if(confirm('拒绝此目标？'))act('goals/resolve',{id:'${g.id}',action:'reject'})">拒绝</button>${g.status === "pending" ? `<button class=main onclick="if(confirm('确认按此顺序加入队尾？在线执行机可自动领取。'))act('goals/resolve',{id:'${g.id}',action:'approve'})">批准入队</button>` : ""}</div>`
       : "";
-  return `<div class=row><div class=grow>${statusTag(g.status)} <small>${esc(g.project)} · ${esc(g.author)} · ${fmt(g.created)}</small> ${g.status === "pending" ? decisionWait(g.created) : ""}<p><b>${esc(g.goal)}</b></p>${steps.length ? "<small>" + esc(g.operator) + " · 依次执行</small>" : ""}${steps.map((s, i) => `<p>${i + 1}. ${esc(s.title)} <small>${s.grade} · ${s.eta} 分钟</small> ${followup(s.task)}</p>`).join("")}</div>${actions}</div>`;
+  return `<div class=row><div class=grow>${statusTag(g.progress?.state || g.status)} <small>${esc(g.project)} · ${esc(g.author)} · ${fmt(g.created)}</small> ${g.status === "pending" ? decisionWait(g.created) : ""}<p><b>${esc(g.goal)}</b></p>${steps.length ? "<small>" + esc(g.operator) + " · 依次执行</small>" : ""}${steps.map((s, i) => `<p>${i + 1}. ${esc(s.title)} <small>${s.grade} · ${s.eta} 分钟</small> ${followup(s.task)}</p>`).join("")}${progressSummary(g)}</div>${actions}</div>`;
 }
 function learning(r) {
   const l = r.learning;
@@ -257,6 +306,7 @@ function evolutionView() {
 }
 function goalsView() {
   return (
+    issuePanel() +
     operatorCard() +
     (!state.actor.startsWith("viewer")
       ? '<button class=main style="margin-bottom:18px" onclick="goalForm()">＋ 提交目标</button>'

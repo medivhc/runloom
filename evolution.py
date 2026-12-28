@@ -2,6 +2,7 @@
 
 import hashlib
 import diagnostics
+import goal_tracking
 from verdicts import ACCEPTED, triage_open
 import json
 import re
@@ -53,6 +54,7 @@ def clean(text, limit=320):
 
 
 def init(q):
+    goal_tracking.init(q)
     q(
         "create table if not exists goals(id primary key,author,project,goal,created,plan,operator,status)"
     )
@@ -511,10 +513,16 @@ def overview(q):
                 ).fetchone()
             ):
                 p["excluded"] = None
+            p["impact"] = {
+                name: goal_tracking.cohort(q, p[name])
+                for name in ("baseline", "observed")
+            }
+        elif p["kind"] == "knowledge":
+            p["impact"] = goal_tracking.knowledge(q, p["id"])
     return dict(
         proposals=items,
         diagnostics=diagnostics.report(q),
-        goals=rows(q, "select * from goals order by created desc"),
+        goals=goal_tracking.tracked(q),
         operators=rows(q, "select * from operators"),
         versions=rows(q, "select * from versions order by id desc limit 50"),
         rules=RULES,
@@ -576,6 +584,10 @@ def inbox(q, ts):
             t["title"] = "[filtered]"
     return dict(
         queue=queue,
+        tracking=[
+            dict(id=g["id"], project=g["project"], **g["progress"])
+            for g in goal_tracking.tracked(q, active_only=True)
+        ],
         goals=rows(
             q,
             "select g.id,g.project,g.goal,coalesce(p.revision,g.id) as revision,coalesce(p.external,0) as external from goals g left join planning p on p.id=g.id where status='open' order by created",
@@ -596,6 +608,8 @@ def inbox(q, ts):
 
 def handle(q, actor, op, b, ts):
     role = actor.split(":")[0]
+    if op in ("goals/replan", "goals/accept"):
+        return goal_tracking.review(q, actor, op, b)
     if op in ("goals", "agent/plan", "goals/resolve"):
         return goal_action(q, actor, op, b)
     if op == "evolution/resolve":
@@ -658,6 +672,16 @@ def handle(q, actor, op, b, ts):
                 dict(project=k[0], phase=k[1], signal=k[2], count=len(ids))
                 for k, ids in repeats.items()
                 if len(ids) >= 3
+            ],
+            goal_actions=[
+                dict(
+                    id=g["id"],
+                    state=g["state"],
+                    task=g["next_task"],
+                    reason=g["reason"],
+                )
+                for g in data["tracking"]
+                if g["state"] in ("approval", "blocked", "waiting", "paused")
             ],
             next=first,
             queue=len(data["queue"]),
