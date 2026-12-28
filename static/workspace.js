@@ -124,13 +124,13 @@ async function previewBatch() {
   }
 }
 function selfGrant(t) {
-  if (!owner || !t.self_binding || ["done", "dropped"].includes(t.status)) return "";
+  if (!owner || !t.self_confirmation || ["done", "dropped"].includes(t.status)) return "";
   if (!t.self_eligible) return "";
-  return `<button onclick="toggleSelfGrant('${t.id}','${t.self_binding}',${!t.self_granted})">${t.self_granted ? "撤回自研授权" : "授权自研任务"}</button>`;
+  return `<button onclick="toggleSelfGrant('${t.id}','${t.self_confirmation}',${!t.self_granted})">${t.self_granted ? "撤回自研授权" : "授权自研任务"}</button>`;
 }
 function toggleSelfGrant(id, binding, allow) {
   const t = task(id), scope = state.self_scope;
-  if (!scope || t?.self_binding !== binding || t.self_granted === allow) return;
+  if (!scope || t?.self_confirmation !== binding || t.self_granted === allow) return;
   const description = allow
     ? `授权本任务及其后续阶段使用 OpenCode Go。任务、知识、列出的源码、差异和报告可能用于训练。确认资料均可公开？
 ${t.title}

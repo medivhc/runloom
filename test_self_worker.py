@@ -102,7 +102,7 @@ def test_dual_worker(tmp_path, monkeypatch):
     post("claim/web", WORKER, 403, projects=[PROJECT], policy=policy["key"])
     post("claim", "worker", 403, projects=[PROJECT])
     post("claim", WORKER, 403, projects=[PROJECT], self_scope={})
-    grant = dict(id=second, binding=details()["self_binding"], allow=True)
+    grant = dict(id=second, binding=details()["self_confirmation"], allow=True)
     post("self/grant", "member", 403, **grant)
     post("self/grant", **grant)
     post(
@@ -111,6 +111,8 @@ def test_dual_worker(tmp_path, monkeypatch):
     post("self/grant", "owner", 409, **grant)
     post("heartbeat", WORKER, **payload)
     assert not claim()
+    post("self/grant", "owner", 409, **grant)
+    grant["binding"] = details()["self_confirmation"]
     post("self/grant", **grant)
     barrier = Barrier(2)
 
@@ -139,7 +141,10 @@ def test_dual_worker(tmp_path, monkeypatch):
     post = service(data)
     post("heartbeat", WORKER, **payload)
     assert not claim()
-    post("self/grant", **(grant | dict(allow=False)))
+    post(
+        "self/grant",
+        **(grant | dict(allow=False, binding=details()["self_confirmation"])),
+    )
     post(
         "result",
         WORKER,
@@ -151,6 +156,8 @@ def test_dual_worker(tmp_path, monkeypatch):
         report="mock",
     )
     assert not claim()
+    post("self/grant", "owner", 409, **grant)
+    grant["binding"] = details()["self_confirmation"]
     post("self/grant", **grant)
     resumed = claim()
     assert resumed["run"] == job["run"] and resumed["phase"] == "review"
@@ -185,3 +192,44 @@ def test_isolated_outbox(tmp_path):
     (tmp_path / "runs" / "foreign").symlink_to(other)
     with pytest.raises(ValueError, match="Unexpected"):
         self_worker.bind_runs(tmp_path, url)
+
+
+def test_revocation_survives_timeout_and_stale_confirmation(tmp_path, monkeypatch):
+    import sqlite3
+
+    data = tmp_path / "api"
+    monkeypatch.setenv("DATA", str(data))
+    monkeypatch.setenv("RUNLOOM_WEB_ONLY", "1")
+    monkeypatch.setenv("RUNLOOM_OPERATOR", "0")
+    post = service(data)
+    payload = worker.capabilities(setup(tmp_path, "sha256:" + "a" * 64))
+    scope = payload["self_scope"]
+    post("heartbeat", WORKER, **payload)
+    post("projects/save", name=PROJECT, worker=WORKER, paused=False, version=0)
+    task = post("tasks", project=PROJECT, title="fixture", grade="S", eta=5)
+
+    def action(allow):
+        current = post("state")["tasks"][0]
+        return dict(id=task, binding=current["self_confirmation"], allow=allow)
+
+    def claim():
+        return post("claim", WORKER, projects=[PROJECT], self_scope=scope)
+
+    original = action(True)
+    post("self/grant", **original)
+    job = claim()
+    post("self/grant", **action(False))
+    with sqlite3.connect(data / "state.db") as conn:
+        conn.execute("update lease_clock set renewed=0 where run=?", (job["run"],))
+    assert not claim()
+    assert post("state")["tasks"][0]["status"] == "queued"
+    post("self/grant", "owner", 409, **original)
+    assert not claim()
+    post("self/grant", **action(True))
+    retry = claim()
+    assert (
+        retry["attempt"] == 1
+        and retry["run"] == job["run"]
+        and retry["lease"] != job["lease"]
+    )
+    post("progress", WORKER, 409, run=job["run"], lease=job["lease"], step="execute")

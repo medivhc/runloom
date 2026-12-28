@@ -167,7 +167,7 @@ def run(root, image):
             wait(lambda: post("state").get("self_scope"))
             item = post("state")["tasks"][0]
             assert not item["run"] and not item["self_granted"]
-            post("self/grant", id=task, binding=item["self_binding"], allow=True)
+            post("self/grant", id=task, binding=item["self_confirmation"], allow=True)
             first.join(90)
             assert first.exitcode == 77
             (pending,) = (root / "runs").glob("*/pending.json")
