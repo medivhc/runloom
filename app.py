@@ -150,6 +150,9 @@ with db() as q:
     )
     q("create table if not exists watches(run text primary key,issue text,since real)")
     q("create table if not exists resources(worker text primary key,metrics text)")
+    q(
+        "create table if not exists web_retries(decision text primary key,policy text,used integer)"
+    )
     q("create table if not exists web_scopes(task text primary key,policy text)")
     q(
         "create table if not exists receipts(worker text,id text,digest text,run text,n integer,primary key(worker,id))"
@@ -490,6 +493,23 @@ def api(
                     and evolution.clean(t["title"], 2000)
                 ):
                     t["web_granted"] = t["id"] in grants
+                    if t["status"] == "running" and not t["web_granted"]:
+                        retry = q(
+                            """select d.id,d.target,d.choice,w.policy,w.used
+                            from decisions d join runs r on r.id=d.run
+                            left join web_retries w on w.decision=d.id
+                            where r.id=? and r.phase='evidence' and r.lease is null
+                            order by d.rowid desc limit 1""",
+                            (t["run"],),
+                        ).fetchone()
+                        if (
+                            retry
+                            and retry["target"] == "evidence"
+                            and retry["choice"] == "approve"
+                            and not retry["used"]
+                        ):
+                            t["web_retry"] = retry["id"]
+                            t["web_granted"] = retry["policy"] == policy["key"]
         if op == "state" or op == "queue":
             check(role in ("owner", "member", "viewer"), "无权限", 403)
             if op == "queue":
@@ -540,6 +560,29 @@ def api(
             return queue_ops.batch(q, a, op, b, ts, audit, nextphase)
         if op == "web/grant":
             t = next((t for t in ts if t["id"] == b.get("id")), None)
+            if "retry" in b:
+                check(
+                    t
+                    and t.get("web_retry")
+                    and t["web_retry"] == b["retry"]
+                    and b.get("policy") == policy["key"]
+                )
+                allow = b.get("allow")
+                check(type(allow) is bool and allow != t["web_granted"])
+                if allow:
+                    q(
+                        "insert or replace into web_retries values(?,?,0)",
+                        (b["retry"], policy["key"]),
+                    )
+                else:
+                    q("delete from web_retries where decision=?", (b["retry"],))
+                audit(
+                    q,
+                    a,
+                    "授权单次证据复验" if allow else "撤回单次证据复验",
+                    b["retry"],
+                )
+                return True
             check(
                 t and t["status"] == "queued" and "web_granted" in t,
                 "仅支持排队中且符合配置的公开测试",

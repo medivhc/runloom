@@ -104,6 +104,9 @@ def claim(
                 (i, t["id"], chain(t["grade"])[0], a),
             )
         r = q("select * from runs where id=?", (i,)).fetchone()
+    if t.get("web_retry") and t.get("web_granted"):
+        q("update web_retries set used=1 where decision=?", (t["web_retry"],))
+        audit(q, a, "领取单次证据复验", t["web_retry"])
     token = uid() + uid()
     q("update runs set lease=?,started=? where id=?", (token, now(), r["id"]))
     submissions.bind(q, a, r["id"], r["phase"])

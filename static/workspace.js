@@ -124,15 +124,20 @@ async function previewBatch() {
   }
 }
 function webGrant(t) {
-  if (!owner || t.status !== "queued" || typeof t.web_granted !== "boolean")
+  if (!owner || (t.status !== "queued" && !t.web_retry) || typeof t.web_granted !== "boolean")
     return "";
+  if (t.web_retry)
+    return `<button onclick="toggleWebGrant('${t.id}', '${t.web_retry}')">${t.web_granted ? "撤回单次授权" : "授权单次证据复验"}</button>`;
   return `<button onclick="toggleWebGrant('${t.id}')">${t.web_granted ? "撤回测试授权" : "授权公开测试"}</button>`;
 }
-function toggleWebGrant(id) {
+function toggleWebGrant(id, retry) {
+  if (task(id).web_retry !== retry) return;
   const allow = !task(id).web_granted;
   if (
     confirm(
-      allow
+      retry
+        ? (allow ? "仅授权本次证据复验。任务、知识、模块、测试、差异及报告将发给 OpenCode Go，可能用于训练。确认均可公开并立即执行？" : "撤回本次证据复验授权？")
+        : allow
         ? "授权执行机将本任务、注入的知识、公开模块和测试、差异及报告发送给 OpenCode Go，可能用于训练。仅生成 " +
             state.web_policy.module +
             " 模块的 " +
@@ -141,7 +146,7 @@ function toggleWebGrant(id) {
         : "确认撤回此任务的公开测试授权？",
     )
   )
-    act("web/grant", { id, allow, policy: state.web_policy.key });
+    act("web/grant", { id, allow, retry, policy: state.web_policy.key });
 }
 function row(t, q = false) {
   let r = run(t),

@@ -627,3 +627,38 @@ def test_revert_freezes_exclusions_before_late_archive(board):
     assert final["status"] == "reverted"
     assert not final["observed"]
     assert [x["run"] for x in final["excluded"]] == [first["run"]]
+
+
+def test_legacy_evidence_grant_is_single_use(board):
+    from web_policy import policy
+
+    job = start(board, "nexus-next", "secondsLeft 测试")
+    for phase in ("develop", "review"):
+        assert job["phase"] == phase
+        submit(board, job)
+        job = board("claim", "worker", projects=["nexus-next"])
+    submit(board, job, report="NOT_RUN")
+    d = board("state")["decisions"][0]
+    args = dict(id=job["task"]["id"], policy=policy["key"], retry=d["id"], allow=True)
+    board("web/grant", "owner", 409, **args)
+    board("decisions/" + d["id"] + "/resolve", choice="approve")
+
+    def claim():
+        return board("claim/web", "worker", projects=["nexus-next"])
+
+    assert not claim()
+    board("web/grant", "member", 403, **args)
+    for bad in (dict(retry=None), dict(policy="old"), dict(retry="old")):
+        board("web/grant", "owner", 409, **(args | bad))
+    board("web/grant", **args)
+    board("web/grant", **(args | dict(allow=False)))
+    assert not claim()
+    board("web/grant", **args)
+    retry = claim()
+    assert retry["phase"] == "evidence" and retry["run"] == job["run"]
+    board("web/grant", "owner", 409, **args)
+    submit(board, retry, report="NOT_RUN")
+    next_d = next(x for x in board("state")["decisions"] if not x["choice"])
+    board("decisions/" + next_d["id"] + "/resolve", choice="approve")
+    assert not claim()
+    board("web/grant", "owner", 409, **args)
