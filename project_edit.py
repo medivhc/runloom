@@ -4,11 +4,11 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 import uuid
 
 import go_review
+from gate_limits import capture_gate, read_log
 from web_edit import apply_change
 
 
@@ -146,6 +146,7 @@ def gate(sources: dict, image: str, suite: bytes, log: Path) -> dict:
             "--name",
             name,
             "--network=none",
+            "--log-driver=none",
             "--read-only",
             "--user=1000:1000",
             "--cap-drop=ALL",
@@ -162,18 +163,9 @@ def gate(sources: dict, image: str, suite: bytes, log: Path) -> dict:
             image,
             *cmd,
         ]
-        try:
-            with log.open("wb") as stream:
-                proc = subprocess.run(
-                    args, stdout=stream, stderr=subprocess.STDOUT, timeout=60
-                )
-        except subprocess.TimeoutExpired:
-            subprocess.run(
-                ["docker", "rm", "-f", name], capture_output=True, timeout=10
-            )
-            raise
-        raw = log.read_bytes()
-        if proc.returncode or raw.rstrip().splitlines()[-1:] != [b"ACCEPTANCE_OK"]:
+        code = capture_gate(args, name, log, timeout=60)
+        raw = read_log(log)
+        if code or raw.rstrip().splitlines()[-1:] != [b"ACCEPTANCE_OK"]:
             raise ValueError("Independent gate failed: " + log.name)
         return dict(log=log.name, log_sha256=digest(raw), suite_sha256=digest(suite))
 

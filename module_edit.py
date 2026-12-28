@@ -4,11 +4,11 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 import uuid
 
 from go_review import run
+from gate_limits import capture_gate, read_log
 from web_edit import apply_change
 
 
@@ -49,6 +49,7 @@ def gate(source, policy, tests, log):
             "--name",
             name,
             "--network=none",
+            "--log-driver=none",
             "--read-only",
             "--user=1000:1000",
             "--cap-drop=ALL",
@@ -67,18 +68,9 @@ def gate(source, policy, tests, log):
             "-B",
             "acceptance.py",
         ]
-        try:
-            with log.open("wb") as f:
-                proc = subprocess.run(
-                    cmd, stdout=f, stderr=subprocess.STDOUT, timeout=60
-                )
-        except subprocess.TimeoutExpired:
-            subprocess.run(
-                ["docker", "rm", "-f", name], timeout=10, capture_output=True
-            )
-            raise
-        output = log.read_bytes()
-        if proc.returncode or not output.rstrip().endswith(b"ACCEPTANCE_OK"):
+        code = capture_gate(cmd, name, log, timeout=60)
+        output = read_log(log)
+        if code or not output.rstrip().endswith(b"ACCEPTANCE_OK"):
             raise ValueError("Independent test failed: " + log.name)
         return hashlib.sha256(output).hexdigest()
 
@@ -134,7 +126,7 @@ def evidence(work, folder, policy, n, extra=()):
                 test_sha256=hashlib.sha256(suite).hexdigest(),
                 log_sha256=digest,
                 log=log.name,
-                output=log.read_text()[:4096],
+                output=read_log(log).decode(errors="replace")[:4096],
             )
         )
     return json.dumps(result, ensure_ascii=False)

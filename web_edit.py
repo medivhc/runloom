@@ -8,6 +8,7 @@ from pathlib import Path
 
 import go_review
 import web_cases
+from gate_limits import read_log
 
 
 def apply_change(source, payload):
@@ -52,7 +53,7 @@ def acceptance(work, setting, log):
         try:
             count = web_cases.gate(root, log)
         except ValueError:
-            text = log.read_text(errors="replace")
+            text = read_log(log).decode(errors="replace")
             if (
                 re.search(
                     r"^not ok 1 - " + re.escape(fn) + r" boundary regression$",
@@ -110,7 +111,7 @@ def stage(job, work, folder, setting, model, key, prompt, git):
         pending = folder / f"{n}.baseline.tap"
         web_cases.gate(work, pending)
         pending.replace(baseline)
-    before = int(re.findall(r"^# pass (\d+)$", baseline.read_text(), re.M)[-1])
+    before = int(re.findall(r"^# pass (\d+)$", read_log(baseline).decode(errors="replace"), re.M)[-1])
     context = f"\nSource file {rel}:\n" + prior.decode()
     write = phase in ("develop", "fix")
     if write:

@@ -251,6 +251,8 @@ Agent 中心显示执行机上报的磁盘余量、一分钟负载、执行阶�
 
 参考 verify_project.py 的 setup 配置。将项目置于 public_review_projects 并在 project_edits 配置同名策略，限定完整 revision、files 允许列表、已安装的 Docker 镜像 sha256 ID 和仓库外的 regression 与 acceptance 脚本。脚本须独立，成功时最后一行输出 ACCEPTANCE_OK。相关阶段都选 go-project 适配器。仅允许同一语言的现有 Python 文件或 JS/MJS 文件，每轮每个文件至多一次局部替换。在断网只读容器中执行验证，生成证明摘要。禁止发送私有项目、敏感文件或凭据。脚本固定和容器限制不能代替源码审查。
 
+门禁 stdout/stderr 使用同一 1 MiB 硬上限；禁用 Docker 持久日志，超限或超时使门禁失败并清理独立容器，读取旧证据时同样检查上限。可运行 `python verify_gate_limits.py` 在已安装固定 Node 镜像的 Linux Docker 执行机上复验实际输出边界。
+
 执行 `python verify_project.py --image sha256:完整镜像ID` 用临时项目和替身模型检查接线。仅在允许向外部模型发送公开示例时加 `--live`，由 OpenCode Go 执行价格预检与异构评审。示例项目测试不代表真实业务上线验收。
 
 ### 多文件适配器的补证授权

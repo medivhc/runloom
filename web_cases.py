@@ -3,10 +3,10 @@
 import hashlib
 import json
 import re
-import subprocess
 import uuid
 
 import go_review
+from gate_limits import capture_gate, read_log
 
 IMAGE = "node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f"
 
@@ -70,6 +70,7 @@ def gate(work, log):
         "--name",
         name,
         "--network=none",
+        "--log-driver=none",
         "--read-only",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
@@ -84,23 +85,16 @@ def gate(work, log):
         "--test-reporter=tap",
         "*.test.mjs",
     ]
-    with log.open("wb") as f:
-        try:
-            result = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, timeout=90)
-        except subprocess.TimeoutExpired:
-            subprocess.run(
-                ["docker", "rm", "-f", name], capture_output=True, timeout=15
-            )
-            raise
+    code = capture_gate(cmd, name, log, timeout=90)
     counts = dict(
         re.findall(
             r"^# (tests|pass|fail|skipped|todo|cancelled) (\d+)$",
-            log.read_text(errors="replace"),
+            read_log(log).decode(errors="replace"),
             re.M,
         )
     )
     if (
-        result.returncode
+        code
         or not counts.get("tests")
         or int(counts["tests"]) < 1
         or counts.get("pass") != counts["tests"]
@@ -110,7 +104,7 @@ def gate(work, log):
 
 
 def evidence(log):
-    raw = log.read_bytes()
+    raw = read_log(log)
     stats = "\n".join(
         line
         for line in raw.decode(errors="replace").splitlines()
@@ -142,7 +136,7 @@ def prior_records(folder, history, baseline):
             continue
         if log.is_symlink() or not log.is_file():
             raise ValueError("TAP 历史记录缺失")
-        digest = hashlib.sha256(log.read_bytes()).hexdigest()
+        digest = hashlib.sha256(read_log(log)).hexdigest()
         if digest != expected[-1]:
             raise ValueError("TAP 历史记录与阶段报告不一致")
         records.append(f"第 {index} 轮 {item['phase']} · {log.name} SHA256 {digest}")
