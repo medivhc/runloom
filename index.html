@@ -50,7 +50,9 @@
           placeholder="搜索任务、项目或运行编号"
           id="search"
           hidden
-          oninput="render()"
+          oninput="searchTasks(event)"
+          onkeydown="if (page === 4 && event.key === 'Enter' && !event.isComposing && runDelay) load()"
+          oncompositionend="if (page === 4) searchTasks(event)"
         />
         <div id="body"></div>
       </div>

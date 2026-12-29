@@ -173,3 +173,99 @@ class PageUsage:
                         item[count] += 1
                 quota.add(at, usage)
         return list(models.values()), quota.summary()
+
+
+# ECMAScript trim() removes BOM and excludes e.g. U+0085. Neither side
+# normalizes accents or treats punctuation as SQL wildcards.
+JS_SPACE = "\t\n\v\f\r \xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff" + "".join(
+    chr(n) for n in range(0x2000, 0x200B)
+)
+
+
+def run_page(q, body):
+    """Page the original task list order, including queued retries with a run."""
+    limit = body.get("limit", 20)
+    text = body.get("q", "")
+    cursor = body.get("after", body.get("before"))
+    if (
+        body.keys() - {"limit", "q", "after", "before"}
+        or type(limit) is not int
+        or not 1 <= limit <= MAX_LIMIT
+        or not isinstance(text, str)
+        or len(text) > 4096
+        or ("after" in body and "before" in body)
+        or (
+            ("after" in body or "before" in body)
+            and not (
+                isinstance(cursor, str)
+                and 1 <= len(cursor) <= 128
+                and cursor.isprintable()
+            )
+        )
+    ):
+        raise HTTPException(422, "无效运行记录查询")
+    try:
+        text.encode("utf-8")
+    except UnicodeError:
+        raise HTTPException(422, "搜索包含无效 Unicode 字符") from None
+    needle = text.strip(JS_SPACE).lower()
+    # SQLite lower()/LIKE are ASCII-only by default. Match the concatenated
+    # string as in matches(t), using rowid to break creation-time ties.
+    fields = "t.id,t.title,t.project,t.run" if needle else "t.id"
+    ids = [
+        row[0]
+        for row in q(
+            f"""select {fields} from tasks t left join queue_order o using(id)
+                where t.run is not null and t.run != ''
+                order by pos is null,pos,created desc,t.rowid"""
+        )
+        if not needle or needle in " ".join(row[1:]).lower()
+    ]
+    start, end = 0, min(limit, len(ids))
+    if cursor is not None:
+        try:
+            anchor = ids.index(cursor)
+        except ValueError:
+            raise HTTPException(409, "运行记录位置已变化，请返回首页") from None
+        if "before" in body:
+            start, end = max(0, anchor - limit), anchor
+        else:
+            start, end = anchor + 1, min(anchor + 1 + limit, len(ids))
+    if cursor is not None and start == end:
+        raise HTTPException(409, "运行记录位置已变化，请返回首页")
+    selected = ids[start:end]
+    tasks = [
+        dict(t)
+        for t in q(
+            """select t.* from json_each(?) s join tasks t on t.id=s.value order by s.key""",
+            (json.dumps(selected),),
+        )
+    ]
+    deps = [
+        dict(t)
+        for t in q(
+            "select id,title,status from tasks where id in (select value from json_each(?))",
+            (json.dumps([t["dep"] for t in tasks if t["dep"] is not None]),),
+        )
+    ]
+    runs = [
+        dict(r)
+        for r in q(
+            """select id,phase,worker,started,history from runs
+           where id in (select value from json_each(?)) order by rowid""",
+            (json.dumps([t["run"] for t in tasks]),),
+        )
+    ]
+    api_policy.summarize(runs, None)
+    return (
+        tasks,
+        runs,
+        dict(
+            total=len(ids),
+            start=start,
+            end=end,
+            dependencies=deps,
+            previous=selected[0] if selected and start else None,
+            next=selected[-1] if selected and end < len(ids) else None,
+        ),
+    )
