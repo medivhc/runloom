@@ -413,6 +413,11 @@ def check(base, team):
         page.get_by_text("已关联", exact=False).first.wait_for()
         assert post("state", "owner")["issues"][0]["goal"]
         print("Paused plan progress and GitHub intake passed")
+        page.click('nav [onclick="go(7)"]')
+        page.get_by_text("暂停派发", exact=True).first.wait_for()
+        subtitle = page.inner_text("#subtitle")
+        assert "180 秒" in subtitle and "45 秒" not in subtitle, subtitle
+        print("Agent center shows the server heartbeat timeout", subtitle)
         assert not errors, errors
         print(
             "Touch reorder, quota thresholds, freshness, weak review, decision age, reduced motion and Gantt lanes passed in Chromium emulation"

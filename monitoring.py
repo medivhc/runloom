@@ -4,6 +4,21 @@ import os
 import shutil
 import time
 from datetime import datetime
+from typing import NamedTuple
+
+
+class Heartbeat(NamedTuple):
+    age: int | None
+    online: bool
+
+
+def heartbeat_status(seen, ttl):
+    """Use the server's observation only. A clock rollback needs a fresh heartbeat."""
+    now = time.time()
+    if not isinstance(seen, (int, float)) or not 0 < seen <= now:
+        return Heartbeat(None, False)
+    age = now - seen
+    return Heartbeat(int(age), age < ttl)
 
 
 def snapshot():
@@ -22,7 +37,10 @@ def watch(q, ttl, audit):
     current = {}
     for r in active:
         age = time.time() - datetime.fromisoformat(r["started"]).timestamp()
-        missing = time.time() - r["seen"] >= ttl if r["seen"] else age >= ttl
+        missing = (
+            not heartbeat_status(r["seen"], ttl).online
+            if r["seen"] is not None else age >= ttl
+        )
         if missing or age > r["eta"] * 60:
             current[r["id"]] = (
                 "心跳中断，请核查原会话" if missing else "超过预估时间，请查执行状态"
