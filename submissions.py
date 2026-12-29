@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 
 import delivery
 import evolution
-from verdicts import ACCEPTED, triage_open, valid
+from verdicts import ACCEPTED, requires_triage, triage_open, valid
 
 
 def init(q: Callable) -> None:
@@ -24,6 +24,37 @@ def bind(q: Callable, actor: str, run: str, phase: str, trusted_routes) -> str |
     model = trusted_routes.expected(actor, phase) if trusted_routes.enforced else reported
     q("insert or replace into claim_routes values(?,?)", (run, model))
     return model
+
+
+def owner_recheck(q, run, phase):
+    # Durable even if the worker restarts or re-verification is retried.
+    return phase == "re-verify" and q(
+        "select 1 from decisions where run=? and choice='request_fix' limit 1", (run,)
+    ).fetchone() is not None
+
+
+def fix_candidates(q, decision_id=None):
+    """Only offer a return from a passing review that would otherwise advance."""
+    eligible = set()
+    for key, phase, raw in q(
+        """select d.id,r.phase,json_extract(r.history,'$[#-1]') from decisions d
+           join runs r on r.id=d.run join tasks t on t.id=r.task and t.run=r.id
+           where d.choice is null and t.status='awaiting_decision' and r.lease is null
+             and (? is null or d.id=?)
+             and ((r.phase='review' and d.target in ('evidence','re-verify'))
+               or (r.phase='re-verify' and d.target in ('evidence','product-review')))""",
+        (decision_id, decision_id),
+    ):
+        last = json.loads(raw) if raw else {}
+        opened = last.get("triage_open")
+        if (
+            last.get("phase") == phase
+            and last.get("verdict") in ACCEPTED
+            and type(opened) is int
+            and opened > 0
+        ):
+            eligible.add(key)
+    return eligible
 
 
 def submit(
@@ -90,9 +121,10 @@ def submit(
         return JSONResponse(
             {"detail": "交卷模型与领取时或当前心跳路由不符"}, status_code=409
         )
-    opened = triage_open(b["report"]) if p == "review" else None
+    required = requires_triage(p, b["report"], rework=owner_recheck(q, r["id"], p))
+    opened = triage_open(b["report"]) if required else None
     check(
-        p != "review" or opened is not None,
+        not required or opened is not None,
         "须填写唯一一行 TRIAGE: open=N，计数须与段内开放条目一致",
         422,
     )

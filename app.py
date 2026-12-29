@@ -614,6 +614,11 @@ def api(
                     "select d.*,r.at resolved from decisions d left join resolution_times r using(id) order by created desc",
                 )
                 overview = evolution.overview(q)
+            if role == "owner" and any(not d["choice"] for d in ds):
+                candidates = submissions.fix_candidates(q)
+                for d in ds:
+                    if d["id"] in candidates:
+                        d["can_request_fix"] = True
             return dict(
                 **history,
                 actor=a,
@@ -781,30 +786,30 @@ def api(
                 "select * from decisions where id=? and choice is null",
                 (op.split("/")[1],),
             ).fetchone()
-            check(d and b.get("choice") in ["approve", "drop"])
-            if b["choice"] == "approve":
+            choice = b.get("choice")
+            check(d and choice in ("approve", "drop", "request_fix"))
+            target = d["target"]
+            if choice == "request_fix":
+                check(d["id"] in submissions.fix_candidates(q, d["id"]), "当前决策不能退回修复")
+                target = "fix"
+            elif choice == "drop":
+                target = "dropped"
+            if choice != "drop":
                 check(
-                    supports_phase(q, d["run"], d["target"]),
+                    supports_phase(q, d["run"], target),
                     "原执行机尚未声明目标阶段能力",
                 )
-            q("update decisions set choice=? where id=?", (b["choice"], d["id"]))
+            q("update decisions set choice=? where id=?", (choice, d["id"]))
             q("insert into resolution_times values(?,?)", (d["id"], now()))
-            nextphase(
-                q, d["run"], d["target"] if b["choice"] == "approve" else "dropped"
-            )
-            if b["choice"] == "drop" or d["target"] == "done":
+            nextphase(q, d["run"], target)
+            if target in ("dropped", "done"):
                 project = q(
                     "select project from tasks where run=?", (d["run"],)
                 ).fetchone()[0]
                 evolution.assess(q, project)
-            audit(q, a, op, b["choice"])
-            audit(
-                q,
-                a,
-                "决策 · "
-                + ("放弃" if b["choice"] == "drop" else "批准 " + d["target"]),
-                d["run"],
-            )
+            audit(q, a, op, choice)
+            label = {"drop": "放弃", "request_fix": "退回修复"}.get(choice, "批准 " + target)
+            audit(q, a, "决策 · " + label, d["run"])
         else:
             raise HTTPException(404)
         return True

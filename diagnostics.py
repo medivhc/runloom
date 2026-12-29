@@ -40,7 +40,7 @@ def describe(stage, phase, signal, digest):
     labels = [signal]
     result = dict(signals=labels)
     opened = None
-    if phase == "review":
+    if phase in ("review", "re-verify"):
         opened = stage.get("triage_open")
         if type(opened) is not int or not 0 <= opened <= 99999999:
             opened = triage_open(text)
