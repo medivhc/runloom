@@ -1,0 +1,33 @@
+name: Runloom gate log integration
+on:
+  pull_request:
+    branches: [handoff/dot-runloom-20261228]
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.repository == 'medivhc/runloom' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/runloom-gate-handoff-integration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest -q
+      - name: Pull existing pinned test image
+        run: docker pull node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
+      - name: Actual offline Docker gate regression
+        run: |
+          set -euo pipefail
+          python verify_gate_logs.py | tee gate-logs-receipt.json
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: runloom-gate-logs-receipt
+          path: gate-logs-receipt.json
+          if-no-files-found: error
