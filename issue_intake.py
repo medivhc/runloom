@@ -2,15 +2,29 @@
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
 import time
-from urllib.request import Request, urlopen
+from datetime import datetime
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import evolution
 
+PAGE_BYTES = 8 * 1024 * 1024
+PAGE_SECONDS = 40
 REPO = re.compile(r"[a-zA-Z0-9_-]{1,39}/[a-zA-Z0-9_.-]{1,100}")
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    """A renamed or redirected source needs explicit reconfiguration."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+urlopen = build_opener(_NoRedirect()).open
 
 
 def repository() -> str:
@@ -26,29 +40,110 @@ def init(q):
     status text, goal text, approved_revision text, primary key(repo,number))""")
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _invalid_number(_value):
+    raise ValueError("Invalid JSON number")
+
+
+def _page(response):
+    """Reject incomplete pages rather than mark unseen issues absent."""
+    if getattr(response, "status", 200) != 200 or response.headers.get("Content-Range") is not None:
+        raise ValueError("Partial or invalid issue response")
+    if (
+        hasattr(response.headers, "get_all")
+        and len(response.headers.get_all("Content-Length") or []) > 1
+    ):
+        raise ValueError("Ambiguous issue page length")
+    length = response.headers.get("Content-Length")
+    if length is not None and (
+        response.headers.get("Transfer-Encoding") is not None
+        or not re.fullmatch(r"[0-9]{1,16}", length)
+        or int(length) > PAGE_BYTES
+    ):
+        raise ValueError("Invalid issue page length")
+    raw = bytearray()
+    deadline = time.monotonic() + PAGE_SECONDS
+    # HTTPResponse.read(n) can wait for n bytes under a trickle; read1
+    # returns available data and lets our deadline run between socket reads.
+    read = response.read1 if isinstance(response, http.client.HTTPResponse) else response.read
+    while len(raw) <= PAGE_BYTES:
+        if time.monotonic() >= deadline:
+            raise ValueError("Issue page time limit exceeded")
+        chunk = read(min(65536, PAGE_BYTES + 1 - len(raw)))
+        if time.monotonic() >= deadline:
+            raise ValueError("Issue page time limit exceeded")
+        if not chunk:
+            break
+        raw.extend(chunk)
+    if len(raw) > PAGE_BYTES or (length is not None and len(raw) != int(length)):
+        raise ValueError("Oversized or incomplete issue page")
+    data = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_number)
+    if (
+        not isinstance(data, list)
+        or len(data) > 100
+        or not all(isinstance(x, dict) for x in data)
+    ):
+        raise ValueError("Invalid issue page")
+    return data
+
+
+def _updated(value):
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value
+    ):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
+
+
 def fetch(repo: str) -> list[dict]:
     if repo != repository():
         raise ValueError("Unexpected source")
     result = []
+    seen = set()
     for page in range(1, 11):
         url = f"https://api.github.com/repos/{repo}/issues?state=open&per_page=100&page={page}"
         with urlopen(
             Request(url, headers={"Accept": "application/vnd.github+json"}), timeout=20
         ) as resp:
-            data = json.load(resp)
-        if not isinstance(data, list):
-            raise ValueError("Invalid response")
+            data = _page(resp)
         for item in data:
-            if "pull_request" in item:
-                continue
-            number = item["number"]
+            number = item.get("number")
+            is_pr = "pull_request" in item
             if (
-                item["html_url"].lower()
-                != f"https://github.com/{repo}/issues/{number}".lower()
+                type(number) is not int
+                or not 0 < number < 2**53
+                or number in seen
+                or item.get("state") != "open"
+                or (is_pr and not isinstance(item["pull_request"], dict))
+                or not isinstance(item.get("html_url"), str)
             ):
+                raise ValueError("Invalid or duplicate issue page entry")
+            seen.add(number)
+            resource = "pull" if is_pr else "issues"
+            if item["html_url"].lower() != f"https://github.com/{repo}/{resource}/{number}".lower():
                 raise ValueError("Issue repository mismatch")
-            title = item["title"]
-            updated = item["updated_at"]
+            if is_pr:
+                continue
+            title = item.get("title")
+            updated = item.get("updated_at")
+            if (
+                not isinstance(title, str)
+                or not _updated(updated)
+                or (item.get("body") is not None and not isinstance(item["body"], str))
+            ):
+                raise ValueError("Invalid issue fields")
             digest = hashlib.sha256(
                 json.dumps([number, title, updated, item.get("body")]).encode()
             ).hexdigest()
@@ -96,8 +191,7 @@ def handle(q, actor: str, op: str, b: dict) -> dict:
                 and 0 < x["number"] < 2**53
                 and x["number"] not in seen
                 and evolution.clean(x.get("title"), 256)
-                and isinstance(x.get("updated"), str)
-                and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", x["updated"])
+                and _updated(x.get("updated"))
                 and isinstance(x.get("revision"), str)
                 and re.fullmatch("[0-9a-f]{64}", x["revision"]),
                 "无效条目",

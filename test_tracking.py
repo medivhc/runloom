@@ -1,5 +1,6 @@
 """Owner gates and live progress with synthetic stage reports only."""
 
+import json
 import sqlite3
 from test_evolution import board, cycle, submit, complete, approve
 
@@ -159,3 +160,60 @@ def test_owner_cannot_accept_changed_report(board, tmp_path):
         )
     board("goals/accept", "owner", 409, id=key, revision=final["revision"])
     assert board("state")["evolution"]["goals"][0]["status"] == "queued"
+
+
+def test_out_of_order_archives_do_not_select_a_replacement_by_count(board, tmp_path):
+    key = plan(board)
+    archive(board)
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        plan_rows = json.loads(
+            db.execute("select plan from goals where id=?", (key,)).fetchone()[0]
+        )
+        db.execute(
+            "update goals set plan=? where id=?", (json.dumps(plan_rows[::-1]), key)
+        )
+    state = progress(board)
+    assert state["state"] == "blocked" and "归档顺序" in state["reason"]
+    assert (
+        not state["can_accept"] and not state["can_replan"] and not state["suggestion"]
+    )
+    board(
+        "goals/replan",
+        "owner",
+        409,
+        id=key,
+        revision=state["revision"],
+        title="replacement",
+        grade="S",
+        eta=1,
+    )
+    assert len(board("state")["tasks"]) == 2
+
+
+def test_duplicate_archived_step_blocks_goal_acceptance(board, tmp_path):
+    key = plan(board)
+    archive(board)
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        steps = json.loads(
+            db.execute("select plan from goals where id=?", (key,)).fetchone()[0]
+        )
+        db.execute(
+            "update goals set plan=? where id=?",
+            (json.dumps([steps[0], steps[0]]), key),
+        )
+    state = progress(board)
+    assert state["state"] == "blocked" and not state["can_accept"]
+    board("goals/accept", "owner", 409, id=key, revision=state["revision"])
+
+
+def test_reordered_completed_steps_do_not_accept_goal(board, tmp_path):
+    key = plan(board)
+    archive(board)
+    archive(board)
+    assert progress(board)["can_accept"]
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        steps = json.loads(db.execute("select plan from goals where id=?", (key,)).fetchone()[0])
+        db.execute("update goals set plan=? where id=?", (json.dumps(steps[::-1]), key))
+    state = progress(board)
+    assert state["state"] == "blocked" and not state["can_accept"]
+    board("goals/accept", "owner", 409, id=key, revision=state["revision"])
