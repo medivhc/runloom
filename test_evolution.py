@@ -629,7 +629,8 @@ def test_revert_freezes_exclusions_before_late_archive(board):
     assert [x["run"] for x in final["excluded"]] == [first["run"]]
 
 
-def test_legacy_evidence_grant_is_single_use(board, monkeypatch):
+def test_legacy_evidence_grant_is_single_use(board, monkeypatch, tmp_path):
+    import sqlite3
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
@@ -660,6 +661,18 @@ def test_legacy_evidence_grant_is_single_use(board, monkeypatch):
     with monkeypatch.context() as changed:
         changed.setitem(policy, "key", "changed-policy")
         assert not claim()
+    # Stale polls must not spend the owner's single-use evidence permission.
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("update agents set seen=seen-10000")
+    assert claim() is None
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        assert db.execute("select used from web_retries where decision=?", (d["id"],)).fetchone() == (0,)
+    board(
+        "heartbeat",
+        "worker",
+        projects=["nexus-next"],
+        routes={"default": "develop", "review": "review", "evidence": "evidence"},
+    )
     barrier = Barrier(6)
 
     def race():

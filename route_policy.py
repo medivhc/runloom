@@ -6,11 +6,11 @@ operator owns the policy file; workers never write it through the API.
 
 import hashlib
 import json
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import evolution
+import monitoring
 
 
 def _object(pairs):
@@ -60,14 +60,11 @@ class RoutePolicy:
         return not self.enforced or self.workers.get(actor) == reported
 
     def eligible(self, q, actor, ttl):
-        if not self.enforced:
-            return True
         row = q("select seen,routes from agents where name=?", (actor,)).fetchone()
         return bool(
             row
-            and row["seen"] is not None
-            and time.time() - row["seen"] < ttl
-            and self.allows(actor, json.loads(row["routes"]))
+            and monitoring.heartbeat_status(row["seen"], ttl).online
+            and (not self.enforced or self.allows(actor, json.loads(row["routes"])))
         )
 
 

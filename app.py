@@ -260,15 +260,15 @@ def agent_view(q):
         record = records.get(name)
         profile = leases.limits(q, name)
         seen = record and record["seen"]
-        age = max(0, int(time.time() - seen)) if seen else None
+        beat = monitoring.heartbeat_status(seen, HEARTBEAT_TTL)
         result.append(
             dict(
                 name=name,
-                age=age,
+                age=beat.age,
                 metrics=resources.get(name),
                 phases=profile.get("phases", []),
                 max_grade=profile.get("max_grade"),
-                online=age is not None and age < HEARTBEAT_TTL,
+                online=beat.online,
                 paused=bool(record and record["paused"]),
                 run=active.get(name),
                 projects=json.loads(record["projects"]) if record else [],
@@ -323,7 +323,7 @@ def heartbeat(q, actor: str, b: dict):
         q("delete from resources where worker=?", (actor,))
     old = q("select * from agents where name=?", (actor,)).fetchone()
     values = (json.dumps(sorted(set(projects))), json.dumps(routes, sort_keys=True))
-    if not old or not old["seen"] or time.time() - old["seen"] >= HEARTBEAT_TTL:
+    if not old or not monitoring.heartbeat_status(old["seen"], HEARTBEAT_TTL).online:
         audit(q, actor, "执行机上线", actor)
     elif (old["projects"], old["routes"]) != values:
         audit(q, actor, "执行机配置更新", actor)
@@ -626,6 +626,7 @@ def api(
                 watches=rows(q, "select * from watches"),
                 evolution=overview,
                 agents=agents,
+                heartbeat_ttl=HEARTBEAT_TTL,
                 projects=project_view(
                     q, overview["diagnostics"] if pagination else ts, agents
                 ),

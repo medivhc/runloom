@@ -190,3 +190,60 @@ def test_legacy_without_policy_keeps_previous_behavior(tmp_path, monkeypatch):
     assert job["route_authority"] == "worker-reported"
     post("result", **result(job))
     assert post("state", "owner")["runs"][0]["history"][0]["route_authority"] == "worker-reported"
+
+
+@pytest.mark.parametrize("mode", ["implicit", "worker-reported", "server-pinned"])
+@pytest.mark.parametrize("age", [None, -0.25, 6.999, 7, 70])
+def test_heartbeat_boundary_matches_dispatch(tmp_path, monkeypatch, mode, age):
+    import time
+
+    monkeypatch.setenv("RUNLOOM_LEASE_TTL", "7")
+    if mode != "implicit":
+        write_policy(tmp_path, {"worker": ROUTES} if mode == "server-pinned" else {}, mode)
+    post = open_api(tmp_path, monkeypatch)
+    task(post)
+    post("heartbeat", **INFO)
+    now = int(time.time())
+    monkeypatch.setattr(time, "time", lambda: now)
+    with post.api.db() as q:
+        q("update agents set seen=?", (None if age is None else now - age,))
+
+    online = age is not None and 0 <= age < 7
+    state = post("state", "owner")
+    assert state["agents"][0]["online"] is online
+    # A claim is not a heartbeat. Client fields must not refresh a stale registration.
+    job = post("claim", projects=["demo"], seen=now, routes=ROUTES)
+    assert (job is not None) is online
+    if not online:
+        after = post("state", "owner")
+        assert not after["runs"] and not after["agents"][0]["online"]
+        assert after["tasks"] == state["tasks"] and after["events"] == state["events"]
+        post("heartbeat", **INFO)
+        job = claim(post)
+    assert job["phase"] == "develop" and job["attempt"] == 0
+    for path in ("state", "state?limit=10"):
+        snapshot = post(path, "viewer")
+        assert snapshot["heartbeat_ttl"] == 7 and snapshot["agents"][0]["online"]
+
+
+def test_stale_worker_cannot_resume_review_after_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv("RUNLOOM_HEARTBEAT_INTERVAL", "10")
+    monkeypatch.delenv("RUNLOOM_LEASE_TTL", raising=False)
+    post = open_api(tmp_path, monkeypatch)
+    task(post)
+    post("heartbeat", **INFO)
+    job = claim(post)
+    post("result", **result(job))
+    with post.api.db() as q:
+        q("update agents set seen=seen-35")
+        history = json.loads(q("select history from runs").fetchone()[0])
+    restarted = open_api(tmp_path, monkeypatch)
+    before = restarted("state", "owner")
+    assert not before["agents"][0]["online"]
+    assert claim(restarted) is None
+    assert restarted("state", "owner")["runs"] == before["runs"]
+    assert before["heartbeat_ttl"] == 30
+    restarted("heartbeat", **INFO)
+    review = claim(restarted)
+    assert review["phase"] == "review" and review["run"] == job["run"]
+    assert review["history"] == history and history[0]["report"] == "fixture"
