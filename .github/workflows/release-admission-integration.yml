@@ -17,7 +17,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -r requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: python -m pip install -r requirements.txt playwright==1.66.1
       - name: Actual isolated two-slot API and release/claim interlock
         run: |
           set -euo pipefail
@@ -31,3 +34,27 @@ jobs:
           name: release-admission-receipt
           path: release-admission-receipt.json
           if-no-files-found: error
+      - name: Same exact candidate API routing and history smoke
+        run: |
+          set -euo pipefail
+          python verify_api_image.py runloom-gate-new:smoke
+          python verify_route_policy_image.py runloom-gate-new:smoke
+      - name: Real pinned Docker gate boundary regression
+        run: |
+          set -euo pipefail
+          docker pull node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
+          python verify_gate_logs.py | tee final-gate-logs-receipt.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runloom-final-gate-logs-receipt
+          path: final-gate-logs-receipt.json
+          if-no-files-found: error
+      - name: Actual Chromium history and dashboard regression on final code
+        run: |
+          set -euo pipefail
+          chrome="$(command -v google-chrome || command -v chromium || true)"
+          if [[ -z "$chrome" ]]; then
+            python -m playwright install --with-deps --only-shell chromium
+          fi
+          RUNLOOM_TEST_CHROMIUM="$chrome" python verify_history_ui.py
+          RUNLOOM_TEST_CHROMIUM="$chrome" python verify_ui.py
