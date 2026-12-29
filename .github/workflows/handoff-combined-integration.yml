@@ -31,11 +31,12 @@ jobs:
           name: runloom-combined-gate-logs-receipt
           path: gate-logs-receipt.json
           if-no-files-found: error
-      - name: Actual Chromium desktop and touch UI
+      - name: Actual Chromium history, desktop and touch UI
         run: |
           set -euo pipefail
           chrome="$(command -v google-chrome || command -v chromium || true)"
           if [[ -z "$chrome" ]]; then
             python -m playwright install --with-deps --only-shell chromium
           fi
+          RUNLOOM_TEST_CHROMIUM="$chrome" python verify_history_ui.py
           RUNLOOM_TEST_CHROMIUM="$chrome" python verify_ui.py

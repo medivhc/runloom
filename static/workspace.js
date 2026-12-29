@@ -27,6 +27,7 @@ const $ = (id) => document.getElementById(id),
   };
 let syncTime,
   state,
+  loadSerial = 0,
   page = 0,
   token = sessionStorage.token,
   drag,
@@ -60,8 +61,12 @@ $("auth").onsubmit = (e) => {
   load();
 };
 async function load() {
+  const serial = ++loadSerial, compact = page === 0;
   try {
-    state = await api("state");
+    const next = await api(compact ? "state?limit=10" : "state");
+    // Old requests must never replace the data for a newly selected view.
+    if (serial !== loadSerial || compact !== (page === 0)) return;
+    state = next;
     syncTime = new Date().toISOString();
     sessionStorage.token = token;
     $("login").hidden = true;
@@ -69,7 +74,8 @@ async function load() {
     $("err").textContent = "";
     render();
   } catch (e) {
-    $("bad").textContent = $("err").textContent = "同步失败 · " + e.message;
+    if (serial === loadSerial && compact === (page === 0))
+      $("bad").textContent = $("err").textContent = "同步失败 · " + e.message;
   }
 }
 async function act(p, b = {}) {
@@ -221,6 +227,8 @@ function go(i) {
   page = i;
   $("search").value = "";
   render();
+  if ((page === 0 && !state.history_page) || (page !== 0 && state.history_page))
+    load();
   window.scrollTo(0, 0);
 }
 const phaseName = (p) =>

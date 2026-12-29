@@ -56,6 +56,12 @@ function render() {
     "核查项目经验、跟踪改进任务与流程实验",
     "让协调 Agent 拆解目标，批准后按依赖执行",
   ][page];
+  // A projected overview is not the full history for other panels.
+  // Keep the selected tab visible, but never present truncated history as full.
+  if (state.history_page && page !== 0) {
+    $("body").innerHTML = '<div class=empty role=status>正在读取完整视图…</div>';
+    return;
+  }
   $("body").innerHTML = [
     overview,
     () =>
