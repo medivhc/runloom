@@ -4,10 +4,9 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
-import subprocess
 import tempfile
-import uuid
 
+import gate_logs
 import go_review
 from web_edit import apply_change
 
@@ -121,7 +120,6 @@ def candidate(sources: dict, answer: str) -> dict:
 
 def gate(sources: dict, image: str, suite: bytes, log: Path) -> dict:
     """Use a separate read-only snapshot and a fixed runner for each suite."""
-    name = "runloom-project-" + uuid.uuid4().hex
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         root.chmod(0o755)
@@ -139,12 +137,8 @@ def gate(sources: dict, image: str, suite: bytes, log: Path) -> dict:
         (root / cmd[-1]).write_bytes(suite)
         (root / cmd[-1]).chmod(0o444)
         args = [
-            "docker",
-            "run",
             "--rm",
             "--pull=never",
-            "--name",
-            name,
             "--network=none",
             "--read-only",
             "--user=1000:1000",
@@ -162,18 +156,9 @@ def gate(sources: dict, image: str, suite: bytes, log: Path) -> dict:
             image,
             *cmd,
         ]
-        try:
-            with log.open("wb") as stream:
-                proc = subprocess.run(
-                    args, stdout=stream, stderr=subprocess.STDOUT, timeout=60
-                )
-        except subprocess.TimeoutExpired:
-            subprocess.run(
-                ["docker", "rm", "-f", name], capture_output=True, timeout=10
-            )
-            raise
-        raw = log.read_bytes()
-        if proc.returncode or raw.rstrip().splitlines()[-1:] != [b"ACCEPTANCE_OK"]:
+        status = gate_logs.run(args, log, timeout=60, docker="project")
+        raw = gate_logs.read(log)
+        if status or raw.rstrip().splitlines()[-1:] != [b"ACCEPTANCE_OK"]:
             raise ValueError("Independent gate failed: " + log.name)
         return dict(log=log.name, log_sha256=digest(raw), suite_sha256=digest(suite))
 
@@ -189,6 +174,8 @@ def stage(
     git,
     *,
     retry_grant=None,
+    expected_files=None,
+    on_receipt=None,
     expected_stamp=None,
 ):
     phase = job["phase"]
@@ -198,6 +185,10 @@ def stage(
     ):
         raise ValueError("Unsupported project route")
     sources, suites, stamp = inputs(work, policy, folder, git)
+    if expected_files is not None and expected_files != {
+        k: digest(v.encode()) for k, v in sources.items()
+    }:
+        raise ValueError("Self evidence source changed")
     if expected_stamp is not None and stamp != expected_stamp:
         raise ValueError("Self-development scope changed")
     lock = folder / "project-policy.sha256"
@@ -277,6 +268,16 @@ def stage(
         if len(request.encode()) > CONTEXT_LIMIT:
             raise ValueError("Project context too large")
         prompt_file.write_text(request)
+        if on_receipt:
+            for role, suite in suites.items():
+                log = folder / f"{n}.{role}.log"
+                if log.is_symlink() or proof[role] != dict(
+                    log=log.name,
+                    log_sha256=digest(gate_logs.read(log)),
+                    suite_sha256=digest(suite),
+                ):
+                    raise ValueError("Inconsistent gate receipt")
+            on_receipt("执行机门禁摘要 " + receipt)
         result, session = go_review.review(phase, model, request, key)
         result["report"] += "\n执行机验收记录 " + receipt
         return result, session

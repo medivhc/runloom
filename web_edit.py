@@ -6,6 +6,7 @@ import re
 import tempfile
 from pathlib import Path
 
+import gate_logs
 import go_review
 import web_cases
 
@@ -52,7 +53,7 @@ def acceptance(work, setting, log):
         try:
             count = web_cases.gate(root, log)
         except ValueError:
-            text = log.read_text(errors="replace")
+            text = gate_logs.text(log)
             if (
                 re.search(
                     r"^not ok 1 - " + re.escape(fn) + r" boundary regression$",
@@ -69,7 +70,7 @@ def acceptance(work, setting, log):
     return True
 
 
-def stage(job, work, folder, setting, model, key, prompt, git):
+def stage(job, work, folder, setting, model, key, prompt, git, *, on_receipt=None):
     phase = job["phase"]
     if (
         model not in (go_review.route, go_review.alternate)
@@ -110,7 +111,7 @@ def stage(job, work, folder, setting, model, key, prompt, git):
         pending = folder / f"{n}.baseline.tap"
         web_cases.gate(work, pending)
         pending.replace(baseline)
-    before = int(re.findall(r"^# pass (\d+)$", baseline.read_text(), re.M)[-1])
+    before = int(re.findall(r"^# pass (\d+)$", gate_logs.text(baseline), re.M)[-1])
     context = f"\nSource file {rel}:\n" + prior.decode()
     write = phase in ("develop", "fix")
     if write:
@@ -170,6 +171,8 @@ def stage(job, work, folder, setting, model, key, prompt, git):
         if not passed:
             request += "\n验收断言失败，列出修复建议。"
         (folder / f"{n}.prompt").write_text(request)
+        if on_receipt:
+            on_receipt(proof)
         report, session = go_review.review(phase, model, request, key)
         if not passed:
             # A passing model verdict cannot override a failing independent check.

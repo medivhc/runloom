@@ -9,6 +9,7 @@ import re
 import sqlite3
 import subprocess
 import zipfile
+import gate_logs
 import ledger
 
 
@@ -74,7 +75,7 @@ def packet(db: Path, runs: Path, run: str, output: Path) -> dict:
         for kind in ("acceptance", "regression"):
             name = f"{len(events)}.{kind}.log"
             if (
-                hashlib.sha256((root / name).read_bytes()).hexdigest()
+                hashlib.sha256(gate_logs.read(root / name)).hexdigest()
                 != stamp[kind]["log_sha256"]
             ):
                 raise ValueError("Gate log changed")

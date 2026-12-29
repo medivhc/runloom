@@ -8,6 +8,7 @@ import subprocess
 import sys
 import evolution
 import api_policy
+import dashboard_history
 import issue_intake
 import queue_ops
 import dispatch
@@ -19,18 +20,21 @@ import leases
 import asyncio
 import logging
 import submissions
+import route_policy
+import release_admission
 from web_policy import policy
 from contextlib import asynccontextmanager
 from contextlib import contextmanager
 from pathlib import Path
 from fastapi import Request, FastAPI, HTTPException, Header
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from datetime import datetime, timezone
 
 
 def sweep_leases():
     with db() as q:
-        leases.expire(q, audit, decision)
+        if route_policy.current(q, trusted_routes):
+            leases.expire(q, audit, decision)
 
 
 async def lease_watch(stop):
@@ -109,20 +113,39 @@ def check(ok, msg="状态已变化，请刷新", code=409):
 
 
 @contextmanager
-def db(*, sweep=False):
+def db(*, sweep=False, enforce_policy=False):
     c = sqlite3.connect(root / "state.db", timeout=10)
     c.row_factory = sqlite3.Row
     try:
         with c:
             c.execute("begin immediate")
+            if enforce_policy:
+                check(route_policy.current(c.execute, trusted_routes), "服务端路由授权已变更，请重连", 409)
             if sweep and leases.expire(c.execute, audit, decision):
                 # A rejected late delivery must not roll back the expiry.
                 c.commit()
                 c.execute("begin immediate")
+                if enforce_policy:
+                    check(route_policy.current(c.execute, trusted_routes), "服务端路由授权已变更，请重连", 409)
             yield c.execute
     finally:
         c.close()
 
+
+def chain(g: str) -> list[str]:
+    return (
+        ([] if g == "S" else ["grill", "contract-review"])
+        + ["develop", "review", "fix", "re-verify"]
+        + (["product-review"] if g == "L" else [])
+        + ["evidence"]
+    )
+
+
+trusted_routes = route_policy.load(
+    root / "trusted-routes.json",
+    [name for name in team if name.split(":")[0] == "worker"],
+    chain("L"),
+)
 
 with db() as q:
     self_scope.init(q)
@@ -163,6 +186,8 @@ with db() as q:
     issue_intake.init(q)
     submissions.init(q)
     leases.init(q)
+    route_policy.init(q, trusted_routes)
+    release_admission.init(q)
     evolution.init(q)
     evolution.backfill(q)
 
@@ -173,15 +198,6 @@ def rows(q, s, *a):
 
 def audit(q, a, e, d):
     q("insert into audit values(?,?,?,?)", (now(), a, e, d))
-
-
-def chain(g: str) -> list[str]:
-    return (
-        ([] if g == "S" else ["grill", "contract-review"])
-        + ["develop", "review", "fix", "re-verify"]
-        + (["product-review"] if g == "L" else [])
-        + ["evidence"]
-    )
 
 
 def tasks(q) -> list[dict]:
@@ -256,6 +272,7 @@ def agent_view(q):
                 run=active.get(name),
                 projects=json.loads(record["projects"]) if record else [],
                 routes=json.loads(record["routes"]) if record else {},
+                route_authority=trusted_routes.mode,
             )
         )
     return result
@@ -285,6 +302,9 @@ def heartbeat(q, actor: str, b: dict):
         "心跳仅接受项目标识与阶段模型名",
         422,
     )
+    if not trusted_routes.allows(actor, routes):
+        audit(q, actor, "拒绝心跳 · 模型路由不符合服务端授权", actor)
+        return JSONResponse({"detail": "心跳模型路由不符合服务端授权"}, status_code=409)
     self_scope.register(q, actor, b, audit)
     leases.register(q, actor, b, chain("L"))
     metrics = b.get("metrics")
@@ -452,7 +472,7 @@ def api(
         "需要写请求",
         405,
     )
-    with db(sweep=True) as q:
+    with db(sweep=True, enforce_policy=True) as q:
         if op.startswith("runs/"):
             check(role in ("owner", "member", "viewer"), "无权限", 403)
             if role == "viewer":
@@ -528,11 +548,23 @@ def api(
             check(role in ("owner", "member", "viewer"), "无权限", 403)
             if op == "queue":
                 return [t for t in ts if t["status"] == "queued"]
+            pagination = dashboard_history.query(request.query_params)
             rs = rows(q, "select id,phase,worker,started,history from runs")
             quota = api_policy.summarize(rs, api_policy.setting(q, "quota"))
             agents = agent_view(q)
+            ds = rows(
+                q,
+                "select d.*,r.at resolved from decisions d left join resolution_times r using(id) order by created desc",
+            )
+            history = {}
+            visible = ts
+            if pagination:
+                visible, rs, ds, info = dashboard_history.project(ts, rs, ds, *pagination)
+                history["history_page"] = info
             return dict(
+                **history,
                 actor=a,
+                release_admission=release_admission.view(q),
                 issues=issue_intake.overview(q),
                 quota=quota,
                 viewer_reports=bool(api_policy.setting(q, "viewer-access")),
@@ -542,12 +574,9 @@ def api(
                 evolution=evolution.overview(q),
                 agents=agents,
                 projects=project_view(q, ts, agents),
-                tasks=ts,
+                tasks=visible,
                 runs=rs,
-                decisions=rows(
-                    q,
-                    "select d.*,r.at resolved from decisions d left join resolution_times r using(id) order by created desc",
-                ),
+                decisions=ds,
                 events=rows(q, "select * from audit order by rowid desc limit 100"),
                 sources=rows(
                     q,
@@ -672,7 +701,8 @@ def api(
             audit(q, a, op, "同步快照")
         elif op in ("claim", "claim/web"):
             return dispatch.claim(
-                q, a, role, op, b, ts, audit, chain, self_scope.WORKER in team
+                q, a, role, op, b, ts, audit, chain, self_scope.WORKER in team,
+                trusted_routes=trusted_routes, heartbeat_ttl=HEARTBEAT_TTL,
             )
         elif op == "recover":
             r = q(
@@ -693,6 +723,7 @@ def api(
                 decision=decision,
                 nextphase=nextphase,
                 chain=chain,
+                trusted_routes=trusted_routes,
             )
         elif op.startswith("decisions/") and op.endswith("/resolve"):
             d = q(

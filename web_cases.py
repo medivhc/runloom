@@ -3,9 +3,8 @@
 import hashlib
 import json
 import re
-import subprocess
-import uuid
 
+import gate_logs
 import go_review
 
 IMAGE = "node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f"
@@ -61,14 +60,9 @@ def targets(work, setting):
 
 
 def gate(work, log):
-    name = "runloom-check-" + uuid.uuid4().hex
     cmd = [
-        "docker",
-        "run",
         "--pull=never",
         "--rm",
-        "--name",
-        name,
         "--network=none",
         "--read-only",
         "--cap-drop=ALL",
@@ -84,23 +78,10 @@ def gate(work, log):
         "--test-reporter=tap",
         "*.test.mjs",
     ]
-    with log.open("wb") as f:
-        try:
-            result = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, timeout=90)
-        except subprocess.TimeoutExpired:
-            subprocess.run(
-                ["docker", "rm", "-f", name], capture_output=True, timeout=15
-            )
-            raise
-    counts = dict(
-        re.findall(
-            r"^# (tests|pass|fail|skipped|todo|cancelled) (\d+)$",
-            log.read_text(errors="replace"),
-            re.M,
-        )
-    )
+    status = gate_logs.run(cmd, log, timeout=90, docker="check")
+    counts = gate_logs.tap_stats(gate_logs.read(log))
     if (
-        result.returncode
+        status
         or not counts.get("tests")
         or int(counts["tests"]) < 1
         or counts.get("pass") != counts["tests"]
@@ -110,14 +91,8 @@ def gate(work, log):
 
 
 def evidence(log):
-    raw = log.read_bytes()
-    stats = "\n".join(
-        line
-        for line in raw.decode(errors="replace").splitlines()
-        if re.fullmatch(
-            r"# (tests|pass|fail|cancelled|skipped|todo|duration_ms) [0-9.]+", line
-        )
-    )
+    raw = gate_logs.read(log)
+    stats = "\n".join(f"# {key} {value}" for key, value in gate_logs.tap_stats(raw).items())
     return f"{log.name} SHA256 {hashlib.sha256(raw).hexdigest()}\n{stats}"
 
 
@@ -142,14 +117,14 @@ def prior_records(folder, history, baseline):
             continue
         if log.is_symlink() or not log.is_file():
             raise ValueError("TAP 历史记录缺失")
-        digest = hashlib.sha256(log.read_bytes()).hexdigest()
+        digest = hashlib.sha256(gate_logs.read(log)).hexdigest()
         if digest != expected[-1]:
             raise ValueError("TAP 历史记录与阶段报告不一致")
         records.append(f"第 {index} 轮 {item['phase']} · {log.name} SHA256 {digest}")
     return records[-3:]
 
 
-def stage(job, work, folder, setting, model, key, prompt, git):
+def stage(job, work, folder, setting, model, key, prompt, git, *, on_receipt=None):
     phase = job["phase"]
     if (
         model not in (go_review.route, go_review.alternate)
@@ -233,6 +208,7 @@ Review feedback: {json.dumps([h["report"] for h in job["history"] if h["phase"] 
             f"执行机 Git 核查 · 基线 {base} · HEAD {head} · 工作区干净 · 仅追加 {rel}，原始测试完整。"
             f"\nGit diff SHA256 {hashlib.sha256(diff.encode()).hexdigest()}"
         )
+        latest = evidence(folder / f"{n}.tap")
         request = (
             prompt
             + context
@@ -249,10 +225,19 @@ Review feedback: {json.dumps([h["report"] for h in job["history"] if h["phase"] 
             + "\n请按验收项核对执行机证据，区分执行机实测与模型审阅。无需模型再次执行命令，禁止声称自己执行。缺证据的验收项必须标 NOT_RUN 并返回 PARTIAL。\n"
             + baseline_info
             + "\n"
-            + evidence(folder / f"{n}.tap")
+            + latest
         )
         (folder / f"{n}.prompt").write_text(request)
+        if on_receipt:
+            on_receipt(
+                proof + "\n执行机基线 " + baseline_info.splitlines()[0] + "\n" + latest
+            )
         data, session = go_review.review(phase, model, request, key)
+        if (
+            evidence(folder / f"{n}.tap") != latest
+            or evidence(baseline) != baseline_info
+        ):
+            raise ValueError("TAP changed during review")
         report, verdict = data["report"], data["verdict"]
     return dict(
         verdict=verdict,
@@ -261,5 +246,5 @@ Review feedback: {json.dumps([h["report"] for h in job["history"] if h["phase"] 
         + "\n执行机基线 "
         + baseline_info.splitlines()[0]
         + f"\n\n执行机记录 · {base[:10]} · Web {before} → {after}/{after} PASS · {n}.tap\n"
-        + evidence(folder / f"{n}.tap"),
+        + (latest if proof else evidence(folder / f"{n}.tap")),
     ), session

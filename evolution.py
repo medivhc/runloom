@@ -529,11 +529,7 @@ def overview(q):
         counts=rows(
             q, "select feedback,count(*) as n from injections group by feedback"
         ),
-        captures=rows(
-            q,
-            """select c.run,c.n,c.phase,c.signal,c.at,t.project from captures c join tasks t on c.run=t.run
-        where c.signal!='PASS' or c.phase='evidence' order by c.at desc limit 80""",
-        ),
+        captures=signals(q, panel=True),
         telemetry=rows(
             q, "select phase,signal,count(*) as n from captures group by phase,signal"
         ),
@@ -547,19 +543,36 @@ def subject(title):
     return first if len(first) <= 90 else first[:89] + "…"
 
 
-def signals(q):
-    data = rows(
-        q,
-        """select c.run,c.n,c.phase,c.signal,c.at,t.project,t.grade,t.title,r.history from captures c join tasks t on c.run=t.run join runs r on r.id=t.run
-          where c.signal!='PASS' or c.phase='evidence' order by c.at desc limit 300""",
-    )
-    for item in data:
+def signals(q, *, panel=False):
+    data = []
+    for row in q(
+        """select c.run,c.n,c.phase,c.signal,c.at,c.digest,t.project,t.grade,t.title,r.history
+          from captures c join tasks t on c.run=t.run join runs r on r.id=t.run
+          where c.signal!='PASS' or c.phase='evidence' order by c.at desc limit ?""",
+        (80 if panel else 300,),
+    ):
+        item = dict(row)
         title = item.pop("title")
-        item["subject"] = subject(title)
-        raw = json.loads(item.pop("history"))[item["n"] - 1]["report"]
-        lesson = re.search(r"(?m)^LESSON: (.+)$", raw)
-        if lesson and clean(lesson[1], 240):
-            item["lesson"] = lesson[1]
+        history = diagnostics.history(item.pop("history"))
+        n = item["n"]
+        stage = history[n - 1] if type(n) is int and 1 <= n <= len(history) else None
+        item.update(
+            diagnostics.describe(
+                stage, item["phase"], item["signal"], item.pop("digest")
+            )
+        )
+        if panel:
+            item.pop("grade")
+        else:
+            item["subject"] = subject(title)
+            if not item.get("invalid_report") and item["signals"][0] not in (
+                "CHANGES_REQUESTED",
+                "TRIAGE",
+            ):
+                lesson = re.search(r"(?m)^LESSON: (.+)$", stage["report"])
+                if lesson and clean(lesson[1], 240):
+                    item["lesson"] = lesson[1]
+        data.append(item)
     return data
 
 
@@ -656,15 +669,12 @@ def handle(q, actor, op, b, ts):
         first = next((t["id"] for t in data["queue"] if not t["held"]), None)
         repeats = {}
         for item in data["captures"]:
-            if item["signal"] in (
-                "NOT_RUN",
-                "FAIL",
-                "PARTIAL",
-                "BLOCKED",
-                "CHANGES_REQUESTED",
-            ):
-                k = (item["project"], item["phase"], item["signal"])
-                repeats.setdefault(k, set()).add(item["run"])
+            if item.get("invalid_report"):
+                continue
+            for label in item["signals"]:
+                if label in diagnostics.ISSUES:
+                    k = (item["project"], item["phase"], label)
+                    repeats.setdefault(k, set()).add(item["run"])
         project = b.get("go_project")
         summary = dict(
             go_project=project if clean(project, 80) else None,

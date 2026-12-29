@@ -4,7 +4,7 @@ function metrics() {
     ["等待派发", "执行中", "待决策", "已归档"]
       .map(
         (x, i) =>
-          `<article role=button tabindex=0 onclick="go(${[1, 1, 3, 4][i]})" onkeydown="if(event.key==='Enter')this.click()"><span class=symbol>${icon([11, 7, 3, 8][i])}</span><small>${x}</small><b>${[Q.length, R.length, D.length, state.tasks.filter((t) => t.status == "done").length][i]}</b></article>`,
+          `<article role=button tabindex=0 onclick="go(${[1, 1, 3, 4][i]})" onkeydown="if(event.key==='Enter')this.click()"><span class=symbol>${icon([11, 7, 3, 8][i])}</span><small>${x}</small><b>${[Q.length, R.length, D.length, (state.history_page?.totals?.done ?? state.tasks.filter((t) => t.status == "done").length)][i]}</b></article>`,
       )
       .join("") +
     "</div>"
@@ -190,7 +190,8 @@ function quotaPanel() {
   return `<section><div class=row><div class=grow><b>模型额度</b>
       <span class="tag ${severity}">${label} ${Number(q.percent).toFixed(1)}%</span>
       <p>$${Number(q.used).toFixed(6)} / $${Number(q.limit)}</p>
-      <small>${fmt(q.start)} 起 · ${fmt(q.reset)} 重置 · 仅统计已上报费用${q.missing ? " · " + Number(q.missing) + " 阶段未上报" : ""}</small>
+      ${q.missing > 0 ? `<p id=quotaMissing class="notice warn" role=note><strong>${Number(q.missing)} 个阶段未上报费用</strong>，实际费用可能更高。</p>` : ""}
+      <small>${fmt(q.start)} 起 · ${fmt(q.reset)} 重置 · 仅统计已上报费用</small>
     </div>${edit}</div></section>`;
 }
 

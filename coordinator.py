@@ -28,6 +28,15 @@ def request(path, body=None):
         return json.load(f)
 
 
+TRIAL_RULES = {
+    "NOT_RUN": "trace",
+    "CHANGES_REQUESTED": "boundary",
+    "FAIL": "wiring",
+    "BLOCKED": "wiring",
+    "PARTIAL": "wiring",
+}
+
+
 def suggestions(data):
     seen = {(p["source"], p["kind"]) for p in data["proposals"]}
     active = {
@@ -36,8 +45,23 @@ def suggestions(data):
         if p["status"] in ("pending", "trial", "retained")
     }
     groups = defaultdict(dict)
+    issues = {}
+    mixed_runs = {
+        e["run"]
+        for e in data["captures"]
+        if "NOT_RUN" in e.get("signals", ())
+        and e["signals"][0] in ("CHANGES_REQUESTED", "TRIAGE")
+    }
     for event in data["captures"]:
-        if event.get("lesson") and (event["run"], "knowledge") not in seen:
+        if event.get("invalid_report"):
+            continue
+        labels = tuple(event.get("signals") or [event["signal"]])
+        if (
+            event.get("lesson")
+            and event["run"] not in mixed_runs
+            and labels[0] not in ("CHANGES_REQUESTED", "TRIAGE")
+            and (event["run"], "knowledge") not in seen
+        ):
             yield dict(
                 run=event["run"],
                 n=event["n"],
@@ -46,35 +70,56 @@ def suggestions(data):
                 scope="*",
             )
             seen.add((event["run"], "knowledge"))
-        sig = event["signal"]
-        if sig not in ("NOT_RUN", "FAIL", "BLOCKED", "CHANGES_REQUESTED", "PARTIAL"):
-            continue
-        key = (event["project"], event["phase"], sig)
-        groups[key].setdefault(event["run"], event)
-    for (project, phase, sig), signals in groups.items():
-        e = next(iter(signals.values()))
+        # Keep the original experiment trigger independent of read-only labels.
+        key = (event["project"], event["phase"])
+        if event["signal"] in TRIAL_RULES:
+            groups[(*key, event["signal"])].setdefault(event["run"], event)
+        if labels[0] in TRIAL_RULES or labels[0] == "TRIAGE":
+            issues.setdefault((*key, labels), event)
+
+    def priority(issue):
+        (_, _, labels), _ = issue
+        # Prefer one report covering both concerns, then an explicit change request.
+        return (
+            len(labels) > 1,
+            labels[0] == "CHANGES_REQUESTED",
+            labels[0] == "TRIAGE",
+        )
+
+    for (_, phase, labels), e in sorted(issues.items(), key=priority, reverse=True):
         ref = dict(run=e["run"], n=e["n"])
+        sig = labels[0]
         if sig == "NOT_RUN":
             lesson = "阶段报告中出现未验证项。核查执行机原始测试记录，明确哪些验收项已有证据，哪些仍需补测。"
             goal = "为未验证的验收项补齐可复跑检查，保存执行环境、结果与证据位置。"
-            rule = "trace"
-        elif sig == "CHANGES_REQUESTED":
+        elif sig in ("CHANGES_REQUESTED", "TRIAGE"):
+            finding = (
+                "评审要求修改。" if sig == "CHANGES_REQUESTED" else "评审仍有开放项。"
+            )
             lesson = (
-                "评审要求修改。提交前对照验收条件复核边界和失败用例，逐条记录处理结果。"
+                finding + "提交前对照验收条件复核边界和失败用例，逐条记录处理结果。"
             )
             goal = (
                 "将评审发现的问题转为可复跑的回归用例，核对错误版本失败且修复后通过。"
             )
-            rule = "boundary"
+            if sig == "TRIAGE":
+                goal = "逐项核对评审开放项，标明哪些需负责人决定，哪些需补充回归验证。"
+            elif e.get("triage_open"):
+                goal += "逐项记录开放项的处置结果。"
+            if "NOT_RUN" in labels:
+                lesson += "比对执行机原始记录，列明已有证据和仍需补测的项目。"
+                goal += "对照执行机记录核查 NOT_RUN，补测缺失项并附证据。"
         else:
             lesson = f"{phase} 阶段记录 {sig}，复跑前应核查环境、前置条件与失败路径。"
             goal = f"复现 {phase} 的 {sig}，定位原因并补充失败路径验证。"
-            rule = "wiring"
         subject = e.get("subject", "")
         ticket = re.match(r"R[0-9]+\b", subject)
         scope = ticket[0] if ticket else "*"
         if subject:
-            goal = f"{goal}（关联 {subject}，来源 {e['run']}）"
+            # The structured source remains mandatory. A numeric ID in prose
+            # otherwise resembles a phone number to the privacy filter.
+            source = "" if e["run"].isdigit() else f"，来源 {e['run']}"
+            goal = f"{goal}（关联 {subject}{source}）"
         if ticket:
             lesson = scope + " · " + lesson
         if (e["run"], "knowledge") not in seen:
@@ -83,6 +128,9 @@ def suggestions(data):
         if (e["run"], "task") not in seen:
             seen.add((e["run"], "task"))
             yield dict(**ref, kind="task", summary=goal)
+    for (project, phase, sig), signals in groups.items():
+        e = next(iter(signals.values()))
+        rule = TRIAL_RULES[sig]
         if (
             len(signals) >= 2
             and (project, rule) not in active
@@ -91,7 +139,8 @@ def suggestions(data):
             active.add((project, rule))
             seen.add((e["run"], "experiment"))
             yield dict(
-                **ref,
+                run=e["run"],
+                n=e["n"],
                 kind="experiment",
                 rule=rule,
                 summary=f"{len(signals)} 个运行在 {phase} 出现 {sig}。假设增加针对性检查能降低异常运行占比。",

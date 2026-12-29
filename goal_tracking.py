@@ -54,6 +54,19 @@ def inspect(q: Callable, goal: dict) -> dict:
         for t in steps
     ):
         state, reason = "blocked", "任务或最终验收记录缺失，请核对账本"
+    elif (
+        done != first
+        or len({s["task"] for s in steps}) != len(steps)
+        or any(
+            t["dep"] != (steps[i - 1]["task"] if i else None)
+            for i, t in enumerate(steps)
+            if t["status"] not in ("dropped", "failed")
+        )
+    ):
+        # A linear plan needs a contiguous archive prefix and matching
+        # dependencies. A terminated task may refer to a superseded predecessor;
+        # preserve that history instead of silently changing its dependency.
+        state, reason = "blocked", "步骤重复或归档顺序/依赖异常，请核对依赖关系"
     elif done == len(steps):
         state, reason = "approval", "各步骤已归档，等待负责人核对总目标"
     elif status in ("dropped", "failed"):
@@ -146,7 +159,11 @@ def review(q: Callable, actor: str, op: str, b: dict) -> str:
         return key
     check(progress["can_replan"], "仅允许替代已终止的步骤")
     plan = json.loads(goal["plan"])
-    index = progress["done"]
+    index = next(
+        (i for i, step in enumerate(plan) if step["task"] == progress["next_task"]),
+        None,
+    )
+    check(index is not None and index == progress["done"], "步骤归档顺序异常")
     step = plan[index]
     old = step["task"]
     grade = b.get("grade")

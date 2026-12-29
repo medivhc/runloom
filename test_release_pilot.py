@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import pytest
 
 import release_pilot as release
+import release_admission
 import verify_endurance as endurance
 
 OLD = "sha256:" + "a" * 64
@@ -27,6 +28,7 @@ def lab(tmp_path, monkeypatch):
         create table decisions(choice text);
         insert into decisions values(null);
         """)
+        release_admission.init(db.execute)
         db.execute("insert into agents values('worker',?)", (time.time(),))
         db.execute(
             "insert into operators values('coordinator',?)",
@@ -38,12 +40,20 @@ def lab(tmp_path, monkeypatch):
     monkeypatch.setattr(release, "config_hash", lambda data: "fixed")
     monkeypatch.setattr(release, "check_image", lambda _: None)
     monkeypatch.setattr(release, "test_candidate", lambda _: None)
+    monkeypatch.setattr(
+        release, "verify_api_admission",
+        lambda closed: assert_gate(data, closed),
+    )
     monkeypatch.setattr(release.getpass, "getpass", lambda _: "local-fixture")
     monkeypatch.setattr(
         release, "docker", lambda *a, **kw: pytest.fail("unexpected Docker call")
     )
     digest = release.stage(folder, NEW, data)
     return folder, data, digest
+
+
+def assert_gate(data, closed):
+    assert (release_admission.read(data) is not None) == closed
 
 
 def events(folder):
@@ -80,7 +90,7 @@ def test_approved_rollout_and_owner_rollback(lab, monkeypatch):
     actions = []
     monkeypatch.setattr(release, "switch", lambda f, image, d: actions.append(image))
     release.apply(*lab)
-    assert events(folder)[-2:] == ["approved", "healthy"]
+    assert events(folder)[-3:] == ["approved", "healthy", "admission_opened"]
     with sqlite3.connect(folder / "before.db") as db:
         assert (
             db.execute(
@@ -100,7 +110,7 @@ def test_approved_rollout_and_owner_rollback(lab, monkeypatch):
     db.close()
     release.apply(*lab, rollback=True)
     assert actions == [NEW, OLD]
-    assert events(folder)[-2:] == ["owner_rollback", "rolled_back"]
+    assert events(folder)[-3:] == ["owner_rollback", "rolled_back", "admission_opened"]
     assert "local-fixture" not in (folder / "events.jsonl").read_text()
 
 
@@ -118,10 +128,12 @@ def test_health_failure_reinstates_exact_image(lab, monkeypatch, fails_twice):
     with pytest.raises(TimeoutError):
         release.apply(*lab)
     assert actions == [NEW, OLD]
-    assert events(folder)[-2:] == [
-        "switch_failed",
-        "rollback_failed" if fails_twice else "rolled_back",
-    ]
+    if fails_twice:
+        assert events(folder)[-2:] == ["switch_failed", "rollback_failed"]
+        assert release_admission.read(data) == digest
+    else:
+        assert events(folder)[-3:] == ["switch_failed", "rolled_back", "admission_opened"]
+        assert release_admission.read(data) is None
 
 
 def test_persisted_health_and_outage(lab, monkeypatch):

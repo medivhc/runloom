@@ -122,3 +122,53 @@ def test_removing_config_cannot_change_adapter_mid_run(sample):
     cfg["routes"]["default"] = {"model": "local", "command": ["never-execute"]}
     result = worker.execute(*sample)
     assert result["verdict"] == "BLOCKED" and "禁止切换" in result["report"]
+
+
+@pytest.mark.parametrize("passed", [True, False])
+def test_edit_review_timeout_preserves_gate_receipt(sample, monkeypatch, passed):
+    job, cfg, root = sample
+    first = worker.execute(*sample)
+    assert first["verdict"] == "PASS"
+    job.update(phase="review", history=[dict(first, phase="develop")])
+
+    def gate(work, setting, log):
+        log.write_text(
+            "private log\n# tests 1\n# " + ("pass" if passed else "fail") + " 1\n"
+        )
+        log.with_suffix(".mjs").write_text("// independent")
+        return passed
+
+    def timeout(*args):
+        raise TimeoutError("private response")
+
+    monkeypatch.setattr(web_edit, "acceptance", gate)
+    monkeypatch.setattr(web_edit.go_review, "review", timeout)
+    r = worker.execute(*sample)
+    assert r["verdict"] == "BLOCKED"
+    assert worker.triage_open(r["report"]) == 1 and "private" not in r["report"]
+    assert "独立验收 " + ("PASS" if passed else "FAIL") in r["report"]
+    assert web_edit.web_cases.evidence(root / "r/2.tap") in r["report"]
+
+
+def test_invalid_review_body_is_not_saved_even_after_gates(sample, monkeypatch):
+    job, cfg, root = sample
+    job.update(phase="review", history=[dict(worker.execute(*sample), phase="develop")])
+
+    def accept(work, setting, log):
+        log.write_text("# pass 1\n")
+        log.with_suffix(".mjs").write_text("// approved input")
+        return True
+
+    monkeypatch.setattr(web_edit, "acceptance", accept)
+    monkeypatch.setattr(
+        web_edit.go_review,
+        "review",
+        lambda *a: (
+            {"verdict": "PASS", "report": "private answer missing count"},
+            "other",
+        ),
+    )
+    r = worker.execute(*sample)
+    assert r["verdict"] == "BLOCKED" and worker.triage_open(r["report"]) == 1
+    assert "private answer" not in r["report"] and not (root / "r/2.raw").exists()
+    assert "独立验收 PASS" in r["report"]

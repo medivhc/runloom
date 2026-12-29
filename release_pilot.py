@@ -16,6 +16,7 @@ import time
 from uuid import uuid4
 
 from verify_endurance import http_probe
+import release_admission
 
 ROOT = Path(__file__).resolve().parent
 IMAGE = re.compile(r"sha256:[a-f0-9]{64}")
@@ -110,6 +111,7 @@ token=json.load(open('/data/team.json'))['owner']
 request=urllib.request.Request(base+'/api/state',headers={'Authorization':'Bearer '+token})
 s=json.load(urllib.request.urlopen(request,timeout=3))
 if s.get('actor')!='owner' or s.get('tasks')!=[]: raise ValueError()
+if s.get('release_admission')!={'protocol':1,'closed':False}: raise ValueError('Candidate lacks admission support')
 """
         for i in range(12):
             try:
@@ -228,7 +230,29 @@ def snapshot(data: Path, folder: Path, *, check_only=False):
                 raise ValueError("Invalid SQLite backup")
 
 
-def apply(folder: Path, data: Path, digest: str, rollback: bool = False):
+def verify_api_admission(closed: bool):
+    # Verify the executing API, not merely a table left behind by newer code.
+    probe = """
+import json,sys,urllib.request
+token=json.load(open('/data/team.json'))['owner']
+request=urllib.request.Request('http://127.0.0.1:8000/api/state?limit=1',headers={'Authorization':'Bearer '+token})
+view=json.load(urllib.request.urlopen(request,timeout=3)).get('release_admission')
+if view!={'protocol':1,'closed':sys.argv[1]=='true'}: raise ValueError('Running API admission state is unsupported or unexpected')
+"""
+    docker("exec", PILOT, "python", "-c", probe, str(closed).lower(), timeout=15)
+
+
+def close_admission(folder, data, digest, *, resume=False):
+    release_admission.set_gate(data, digest, close=True, resume=resume)
+    record(folder, "admission_closed", digest=digest)
+
+
+def open_admission(folder, data, digest):
+    release_admission.set_gate(data, digest, close=False)
+    record(folder, "admission_opened", digest=digest)
+
+
+def apply(folder: Path, data: Path, digest: str, rollback: bool = False, *, recover=False):
     payload = (folder / "manifest.json").read_bytes()
     manifest = json.loads(payload)
     if (
@@ -248,10 +272,17 @@ def apply(folder: Path, data: Path, digest: str, rollback: bool = False):
         if manifest["config"] != config_hash(data):
             raise ValueError("Configuration drift while awaiting approval")
         check_image(previous)
+        if recover:
+            current = identity(data)
+            if current not in {previous, candidate}:
+                raise ValueError("A different release is active")
+            verify_api_admission(True)
+            open_admission(folder, data, digest)
+            record(folder, "owner_recovered_admission", image=current)
+            return
         if rollback:
             if not (folder / "before.db").is_file():
                 raise ValueError("No prior release snapshot")
-            snapshot(data, folder, check_only=True)
             try:
                 current = identity(data, require_healthy=False)
             except subprocess.CalledProcessError:
@@ -261,9 +292,24 @@ def apply(folder: Path, data: Path, digest: str, rollback: bool = False):
                 current = None
             if current not in {previous, candidate, None}:
                 raise ValueError("A different release is active")
+            held = release_admission.read(data)
+            if held is None:
+                if current is None:
+                    raise ValueError("Missing running gate-aware API and admission")
+                verify_api_admission(False)
+            elif current is not None:
+                verify_api_admission(True)
+            close_admission(folder, data, digest, resume=True)
+            snapshot(data, folder, check_only=True)
             record(folder, "owner_rollback", digest=digest)
-            switch(folder, previous, data)
+            try:
+                switch(folder, previous, data)
+                verify_api_admission(True)
+            except BaseException:
+                record(folder, "rollback_failed")
+                raise
             record(folder, "rolled_back", image=previous)
+            open_admission(folder, data, digest)
             return
         if (
             previous == candidate
@@ -272,26 +318,35 @@ def apply(folder: Path, data: Path, digest: str, rollback: bool = False):
         ):
             raise ValueError("Stale or unchanged release")
         check_image(candidate)
+        if (folder / "before.db").exists():
+            raise FileExistsError("Release snapshot already exists")
+        verify_api_admission(False)
+        close_admission(folder, data, digest)
+        verify_api_admission(True)
         snapshot(data, folder)
         record(folder, "approved", actor="owner", digest=digest)
         try:
             switch(folder, candidate, data)
+            verify_api_admission(True)
         except BaseException as error:
             record(folder, "switch_failed", kind=type(error).__name__)
             try:
                 switch(folder, previous, data)
+                verify_api_admission(True)
             except BaseException:
                 record(folder, "rollback_failed")
                 raise
             record(folder, "rolled_back", image=previous)
+            open_admission(folder, data, digest)
             raise
         record(folder, "healthy", image=candidate)
+        open_admission(folder, data, digest)
 
 
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["stage", "promote", "rollback"])
+    parser.add_argument("action", choices=["stage", "promote", "rollback", "recover-admission"])
     parser.add_argument("--release", type=Path, required=True)
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--image")
@@ -305,6 +360,7 @@ if __name__ == "__main__":
     if opts.action == "stage" and opts.image:
         print(stage(folder, opts.image, data))
     elif opts.action != "stage" and opts.approve:
-        apply(folder, data, opts.approve, opts.action == "rollback")
+        apply(folder, data, opts.approve, opts.action == "rollback",
+              recover=opts.action == "recover-admission")
     else:
         parser.error("Use --image to stage, --approve to promote or roll back")

@@ -102,6 +102,7 @@ def summarize(runs: list[dict], window: dict | None) -> dict | None:
                 k: event.get(k)
                 for k in ("phase", "model", "weak", "at", "started", "verdict", "usage")
             }
+            summary["route_authority"] = event.get("route_authority", "worker-reported")
             summary["report_chars"] = len(event["report"])
             history.append(summary)
             if window and window["start"] <= event["at"] < window["reset"]:

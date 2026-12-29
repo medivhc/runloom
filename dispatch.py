@@ -8,6 +8,7 @@ import submissions
 import leases
 import issue_intake
 import self_scope
+import release_admission
 from evolution import check, now, uid
 
 
@@ -21,14 +22,21 @@ def claim(
     audit: Callable,
     chain: Callable,
     dedicated=False,
+    *,
+    trusted_routes,
+    heartbeat_ttl,
 ) -> dict | None:
     if a == "worker" and os.getenv("RUNLOOM_WEB_ONLY") == "1":
         check(op == "claim/web", "此执行机仅允许领取已授权的公开测试", 403)
 
     check(role == "worker", "需要执行机身份", 403)
+    if release_admission.gate(q) is not None:
+        return
     if q("select 1 from agents where name=? and paused=1", (a,)).fetchone():
         return
     if q("select 1 from runs where worker=? and lease is not null", (a,)).fetchone():
+        return
+    if not trusted_routes.eligible(q, a, heartbeat_ttl):
         return
     profile = leases.limits(q, a)
     if not profile:
@@ -116,7 +124,7 @@ def claim(
         audit(q, a, "领取单次证据复验", t["web_retry"])
     token = uid() + uid()
     q("update runs set lease=?,started=? where id=?", (token, now(), r["id"]))
-    submissions.bind(q, a, r["id"], r["phase"])
+    model = submissions.bind(q, a, r["id"], r["phase"], trusted_routes)
     attempt = leases.issue(q, r["id"])
     audit(q, a, "领取 " + r["phase"], r["id"])
     t.update(run=r["id"], status="running")
@@ -126,6 +134,8 @@ def claim(
         phase=r["phase"],
         lease=token,
         attempt=attempt,
+        model=model,
+        route_authority=trusted_routes.mode,
         history=json.loads(r["history"]),
         learning=evolution.context(q, r["id"], t),
     )
