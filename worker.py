@@ -329,7 +329,16 @@ def execute(job, cfg, base):
         if not valid(data["verdict"]) or not data["report"].strip():
             raise ValueError("报告无效")
         if p == "review" and triage_open(data["report"]) is None:
-            raise ValueError("评审报告必须给出唯一的 TRIAGE 开放项数量")
+            # Keep the rejected structured report local, including project
+            # adapters that do not otherwise emit a raw model response.
+            delivery.atomic(
+                folder / f"{n}.triage-rejected-{uuid.uuid4().hex}.json",
+                json.dumps(
+                    {"verdict": data["verdict"], "report": data["report"]},
+                    ensure_ascii=False,
+                ).encode(),
+            )
+            raise ValueError("评审报告必须给出唯一的 TRIAGE 开放项数量并与条目一致")
         if adapter in ("go-web-cases", "go-web-edit"):
             (folder / f"{n}.raw").write_text(json.dumps(data, ensure_ascii=False))
         if writable and git(work, "status", "--porcelain"):
@@ -375,7 +384,7 @@ def execute(job, cfg, base):
         if records and not re.fullmatch(
             r"Invalid Go report(?: JSON syntax, line [0-9]+, column [0-9]+, [0-9]+ characters"
             r"| JSON, (?:duplicate key|non-finite number|invalid value or nesting), [0-9]+ characters"
-            r"| Unicode, [0-9]+ characters)?|TAP changed during review|评审报告必须给出唯一的 TRIAGE 开放项数量",
+            r"| Unicode, [0-9]+ characters)?|TAP changed during review|评审报告必须给出唯一的 TRIAGE 开放项数量并与条目一致",
             detail,
         ):
             detail = ""
@@ -387,7 +396,7 @@ def execute(job, cfg, base):
         if p == "review":
             out["report"] += "\nTRIAGE: open=1"
         if records:
-            out["report"] += "\n执行机记录，模型审阅未完成。\n" + records[-1]
+            out["report"] += "\n---\n执行机记录，模型审阅未完成。\n" + records[-1]
     if usage.get() is not None:
         out["usage"] = usage.get()
     artifact = folder / f"{n}-{files[p]}"

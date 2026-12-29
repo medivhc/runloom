@@ -3,9 +3,8 @@
 import hashlib
 import json
 import re
-import subprocess
-import uuid
 
+import gate_logs
 import go_review
 
 IMAGE = "node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f"
@@ -61,14 +60,9 @@ def targets(work, setting):
 
 
 def gate(work, log):
-    name = "runloom-check-" + uuid.uuid4().hex
     cmd = [
-        "docker",
-        "run",
         "--pull=never",
         "--rm",
-        "--name",
-        name,
         "--network=none",
         "--read-only",
         "--cap-drop=ALL",
@@ -84,23 +78,10 @@ def gate(work, log):
         "--test-reporter=tap",
         "*.test.mjs",
     ]
-    with log.open("wb") as f:
-        try:
-            result = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, timeout=90)
-        except subprocess.TimeoutExpired:
-            subprocess.run(
-                ["docker", "rm", "-f", name], capture_output=True, timeout=15
-            )
-            raise
-    counts = dict(
-        re.findall(
-            r"^# (tests|pass|fail|skipped|todo|cancelled) (\d+)$",
-            log.read_text(errors="replace"),
-            re.M,
-        )
-    )
+    status = gate_logs.run(cmd, log, timeout=90, docker="check")
+    counts = gate_logs.tap_stats(gate_logs.read(log))
     if (
-        result.returncode
+        status
         or not counts.get("tests")
         or int(counts["tests"]) < 1
         or counts.get("pass") != counts["tests"]
@@ -110,14 +91,8 @@ def gate(work, log):
 
 
 def evidence(log):
-    raw = log.read_bytes()
-    stats = "\n".join(
-        line
-        for line in raw.decode(errors="replace").splitlines()
-        if re.fullmatch(
-            r"# (tests|pass|fail|cancelled|skipped|todo|duration_ms) [0-9.]+", line
-        )
-    )
+    raw = gate_logs.read(log)
+    stats = "\n".join(f"# {key} {value}" for key, value in gate_logs.tap_stats(raw).items())
     return f"{log.name} SHA256 {hashlib.sha256(raw).hexdigest()}\n{stats}"
 
 
@@ -142,7 +117,7 @@ def prior_records(folder, history, baseline):
             continue
         if log.is_symlink() or not log.is_file():
             raise ValueError("TAP 历史记录缺失")
-        digest = hashlib.sha256(log.read_bytes()).hexdigest()
+        digest = hashlib.sha256(gate_logs.read(log)).hexdigest()
         if digest != expected[-1]:
             raise ValueError("TAP 历史记录与阶段报告不一致")
         records.append(f"第 {index} 轮 {item['phase']} · {log.name} SHA256 {digest}")

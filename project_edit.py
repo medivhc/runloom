@@ -4,10 +4,9 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
-import subprocess
 import tempfile
-import uuid
 
+import gate_logs
 import go_review
 from web_edit import apply_change
 
@@ -121,7 +120,6 @@ def candidate(sources: dict, answer: str) -> dict:
 
 def gate(sources: dict, image: str, suite: bytes, log: Path) -> dict:
     """Use a separate read-only snapshot and a fixed runner for each suite."""
-    name = "runloom-project-" + uuid.uuid4().hex
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         root.chmod(0o755)
@@ -139,12 +137,8 @@ def gate(sources: dict, image: str, suite: bytes, log: Path) -> dict:
         (root / cmd[-1]).write_bytes(suite)
         (root / cmd[-1]).chmod(0o444)
         args = [
-            "docker",
-            "run",
             "--rm",
             "--pull=never",
-            "--name",
-            name,
             "--network=none",
             "--read-only",
             "--user=1000:1000",
@@ -162,18 +156,9 @@ def gate(sources: dict, image: str, suite: bytes, log: Path) -> dict:
             image,
             *cmd,
         ]
-        try:
-            with log.open("wb") as stream:
-                proc = subprocess.run(
-                    args, stdout=stream, stderr=subprocess.STDOUT, timeout=60
-                )
-        except subprocess.TimeoutExpired:
-            subprocess.run(
-                ["docker", "rm", "-f", name], capture_output=True, timeout=10
-            )
-            raise
-        raw = log.read_bytes()
-        if proc.returncode or raw.rstrip().splitlines()[-1:] != [b"ACCEPTANCE_OK"]:
+        status = gate_logs.run(args, log, timeout=60, docker="project")
+        raw = gate_logs.read(log)
+        if status or raw.rstrip().splitlines()[-1:] != [b"ACCEPTANCE_OK"]:
             raise ValueError("Independent gate failed: " + log.name)
         return dict(log=log.name, log_sha256=digest(raw), suite_sha256=digest(suite))
 
@@ -288,7 +273,7 @@ def stage(
                 log = folder / f"{n}.{role}.log"
                 if log.is_symlink() or proof[role] != dict(
                     log=log.name,
-                    log_sha256=digest(log.read_bytes()),
+                    log_sha256=digest(gate_logs.read(log)),
                     suite_sha256=digest(suite),
                 ):
                     raise ValueError("Inconsistent gate receipt")

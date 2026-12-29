@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import tempfile
 
+import gate_logs
 import go_review
 import project_edit
 from self_scope import PROJECT, WORKER
@@ -179,7 +180,7 @@ def _check_grant(root, config, grant):
             record.get("log") != name
             or path.is_symlink()
             or not path.is_file()
-            or project_edit.digest(path.read_bytes()) != record.get("log_sha256")
+            or project_edit.digest(gate_logs.read(path)) != record.get("log_sha256")
         ):
             raise ValueError("Previous gate log mismatch")
     return project_edit.digest(previous.encode()), proof["files"]

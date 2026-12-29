@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import sys
@@ -12,6 +11,56 @@ import time
 
 import httpx
 from playwright.sync_api import sync_playwright
+
+
+def mobile_cost_warning(page, missing):
+    warning = page.locator("#quotaMissing.notice.warn")
+    if not missing:
+        assert not warning.count()
+        return
+    assert warning.locator("strong").inner_text() == f"{missing} 个阶段未上报费用"
+    assert "实际费用可能更高" in warning.inner_text()
+    assert warning.evaluate("""el => {
+        const box = el.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && box.left >= 0 && box.top >= 0
+            && box.right <= innerWidth && box.bottom <= innerHeight
+            && el.scrollWidth <= el.clientWidth;
+    }""")
+
+
+def mobile_primary_tabs(page):
+    tabs = page.locator("#tabs > button")
+    assert tabs.all_text_contents() == ["总览", "队列", "甘特", "决策", "进化", "更多"]
+    for i, title in enumerate(["工作总览", "任务队列", "甘特图", "决策中心", "自进化"]):
+        tabs.nth(i).tap()
+        assert tabs.nth(i).get_attribute("aria-current") == "page"
+        assert page.locator("#title").text_content() == title
+
+
+def mobile_missing(browser, base, token, errors, *, owner):
+    page = browser.new_page(
+        viewport={"width": 390 if owner else 320, "height": 844},
+        is_mobile=True,
+        has_touch=True,
+        reduced_motion="reduce",
+    )
+    page.set_default_timeout(7000)
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.goto(base)
+    page.fill("#auth input", token)
+    page.tap("#auth button")
+    page.wait_for_selector("#quotaMissing")
+    mobile_cost_warning(page, 1)
+    assert page.get_by_text("设置额度", exact=True).count() == int(owner)
+    mobile_primary_tabs(page)
+    page.tap("#tabs > button:nth-child(2)")
+    if not owner:
+        assert page.locator("[draggable=true]").count() == 0
+        assert page.get_by_role("button", name="上移").count() == 0
+        assert page.get_by_role("button", name="下移").count() == 0
+        assert not page.locator("#add").is_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.close()
 
 
 def mobile_order(browser, base, token, errors):
@@ -26,21 +75,19 @@ def mobile_order(browser, base, token, errors):
     page.goto(base)
     page.fill("#auth input", token)
     page.tap("#auth button")
+    page.wait_for_selector("#tabs > button")
+    mobile_cost_warning(page, 0)
+    mobile_primary_tabs(page)
     page.tap("#tabs > button:nth-child(2)")
-    assert page.locator("#tabs > button").all_text_contents() == [
-        "总览",
-        "队列",
-        "甘特",
-        "决策",
-        "进化",
-        "更多",
-    ]
     assert page.evaluate(
         'getComputedStyle(document.querySelector("#add")).transitionDuration === "0s"'
     )
     rows = page.locator("[draggable=true]")
     rows.first.get_by_text("two", exact=True).wait_for()
     rows.first.get_by_role("button", name="下移").tap()
+    rows.first.get_by_text("one", exact=True).wait_for()
+    page.reload()
+    page.tap("#tabs > button:nth-child(2)")
     rows.first.get_by_text("one", exact=True).wait_for()
     rows.nth(1).get_by_role("button", name="上移").tap()
     rows.first.get_by_text("two", exact=True).wait_for()
@@ -94,7 +141,7 @@ def check(base, team):
         routes={"default": "test-model", "review": "review-model"},
     )
     with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=shutil.which("chromium"))
+        browser = p.chromium.launch(executable_path=os.getenv("RUNLOOM_TEST_CHROMIUM"))
         page = browser.new_page()
         page.set_default_timeout(5000)
         errors = []
@@ -288,6 +335,12 @@ def check(base, team):
         page.locator("nav button").nth(2).click()
         page.wait_for_selector(".track .blocked")
         page.wait_for_selector(".track .waiting")
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.locator("#tabs > button").first.click()
+        mobile_cost_warning(page, 1)
+        mobile_missing(browser, base, team["owner"], errors, owner=True)
+        mobile_missing(browser, base, team["viewer"], errors, owner=False)
+        print("Missing-cost warning and read-only permission checked at 390/320 px touch viewports")
         summary = page.evaluate("""() => {
             const box = document.createElement("div");
             box.innerHTML = trialExclusions([
