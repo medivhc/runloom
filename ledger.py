@@ -164,6 +164,32 @@ def open_evidence(root, run, name):
             yield stream
 
 
+def _dependency_errors(tasks):
+    """Each task has at most one outgoing edge. Walk each chain without recursion."""
+    finished = set()
+    for current in tasks:
+        if current in finished:
+            continue
+        trail = set()
+        while current not in finished:
+            trail.add(current)
+            dep = tasks[current]["dep"]
+            if dep is None or dep == "":
+                break
+            if dep == current:
+                yield f"{current} self dependency"
+                break
+            if dep not in tasks:
+                yield f"{current} missing dependency"
+                break
+            if dep in trail:
+                # The repeated vertex is on the cycle, unlike a possible leading tail.
+                yield f"dependency cycle involves {dep}"
+                break
+            current = dep
+        finished.update(trail)
+
+
 def verify(path, root=None, *, worker_roots=None):
     errors = []
     results = []
@@ -177,19 +203,30 @@ def verify(path, root=None, *, worker_roots=None):
         q = db.execute
         q("begin")
         expect(q("pragma quick_check").fetchone()[0] == "ok", "database integrity")
-        queue = [x[0] for x in q("select id from queue_order")]
+        queue = set()
+        positions = {}
+        for task_id, pos in q("select id, pos from queue_order"):
+            queue.add(task_id)
+            if type(pos) is not int or pos < 1:
+                errors.append(f"queue_order invalid position for {task_id}")
+            elif pos in positions:
+                errors.append(
+                    f"queue_order duplicate position {pos} for {positions[pos]} and {task_id}"
+                )
+            else:
+                positions[pos] = task_id
         tasks = {t["id"]: t for t in q("select * from tasks")}
         expect(
-            set(queue) == {i for i, t in tasks.items() if t["status"] == "queued"},
+            queue == {i for i, t in tasks.items() if t["status"] == "queued"},
             "queue membership",
         )
+        errors.extend(_dependency_errors(tasks))
         runs = {r["id"]: r for r in q("select * from runs")}
         for i, t in tasks.items():
             expect(
                 t["grade"] in ("S", "M", "L") and t["status"] in statuses,
                 f"{i} grade/status",
             )
-            expect(not t["dep"] or t["dep"] in tasks, f"{i} missing dependency")
             if t["run"] or t["status"] not in ("queued", "blocked", "dropped"):
                 expect(
                     t["run"] in runs and runs[t["run"]]["task"] == i,
