@@ -4,7 +4,7 @@ function metrics() {
     ["等待派发", "执行中", "待决策", "已归档"]
       .map(
         (x, i) =>
-          `<article role=button tabindex=0 onclick="go(${[1, 1, 3, 4][i]})" onkeydown="if(event.key==='Enter')this.click()"><span class=symbol>${icon([11, 7, 3, 8][i])}</span><small>${x}</small><b>${[Q.length, R.length, D.length, state.tasks.filter((t) => t.status == "done").length][i]}</b></article>`,
+          `<article role=button tabindex=0 onclick="go(${[1, 1, 3, 4][i]})" onkeydown="if(event.key==='Enter')this.click()"><span class=symbol>${icon([11, 7, 3, 8][i])}</span><small>${x}</small><b>${[Q.length, R.length, D.length, (state.history_page?.totals?.done ?? state.tasks.filter((t) => t.status == "done").length)][i]}</b></article>`,
       )
       .join("") +
     "</div>"

@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import sys
@@ -94,7 +93,7 @@ def check(base, team):
         routes={"default": "test-model", "review": "review-model"},
     )
     with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=shutil.which("chromium"))
+        browser = p.chromium.launch(executable_path=os.getenv("RUNLOOM_TEST_CHROMIUM"))
         page = browser.new_page()
         page.set_default_timeout(5000)
         errors = []
