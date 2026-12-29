@@ -1,5 +1,9 @@
 """Submission integrity, independent review and mandatory disposition gates."""
 
+import hashlib
+import json
+import sqlite3
+
 import pytest
 from test_evolution import board  # noqa: F401
 from verdicts import triage_open
@@ -135,3 +139,70 @@ def test_triage_required_and_owner_resolves_open_items(board):
     approve(board, "evidence")
     submit(board, claim(board, "evidence"), "dev", "APPROVED_WITH_NOTES", "NOT_RUN")
     assert board("state")["decisions"][0]["target"] == "evidence"
+
+
+@pytest.mark.parametrize(
+    "verdict,body,expected_signal,target",
+    [
+        ("PARTIAL", "Needs more coverage", "PARTIAL", "evidence"),
+        ("BLOCKED", "Cannot verify", "BLOCKED", "evidence"),
+        ("APPROVED", "NOT_RUN", "NOT_RUN", "evidence"),
+        ("PASS", "digest", "NOT_RUN", "evidence"),
+        ("PASS", "label", "NOT_RUN", "evidence"),
+        ("PASS", "suite", "NOT_RUN", "evidence"),
+        ("PASS", "receipt", "NOT_RUN", "evidence"),
+        ("APPROVED_WITH_NOTES", "echo", "NOT_RUN", "evidence"),
+        ("PASS", "PASS", "NOT_RUN", "evidence"),
+        ("PASS", "APPROVED_WITH_NOTES", "NOT_RUN", "evidence"),
+        ("PASS", " `PASS` ", "NOT_RUN", "evidence"),
+        ("PASS", "fenced", "NOT_RUN", "evidence"),
+        ("PASS", "fenced_echo", "NOT_RUN", "evidence"),
+        ("PASS", "gate_echo", "NOT_RUN", "evidence"),
+        ("PASS", "explained", "PASS", "done"),
+        ("PASS", "review", "PASS", "done"),
+    ],
+)
+def test_gate_summary_cannot_stand_in_for_evidence(
+    board, tmp_path, verdict, body, expected_signal, target
+):
+    submit(board, prepare(board), "dev")
+    submit(board, claim(board, "review"), "peer", report="TRIAGE: open=0")
+    job = claim(board, "evidence")
+    gate = dict(log="3.acceptance.log", log_sha256="a" * 64, suite_sha256="b" * 64)
+    receipt = json.dumps(
+        dict(
+            acceptance=gate,
+            regression=gate,
+            files={},
+            revision="c" * 40,
+            policy="d" * 64,
+        )
+    )
+    suffix = "\n执行机验收记录 " + receipt
+    fenced = "```json\n" + receipt + "\n```"
+    report = {
+        "fenced": fenced,
+        "fenced_echo": fenced + suffix,
+        "gate_echo": receipt + "\n执行机门禁摘要 " + receipt,
+        "explained": fenced
+        + "\nChecked the 500 ms boundary against the expected rounding."
+        + suffix,
+        "digest": gate["suite_sha256"],
+        "receipt": receipt,
+        "echo": receipt + suffix,
+        "label": "PASS" + suffix,
+        "suite": json.dumps(gate) + suffix,
+        "review": "Reviewed the nonzero clock case against the expected boundary."
+        + suffix,
+    }.get(body, body)
+    submit(board, job, "dev", verdict, report)
+    state = board("state")
+    assert state["tasks"][0]["status"] == "awaiting_decision"
+    assert state["decisions"][0]["target"] == target
+    assert not board("claim", "worker", projects=["demo"])
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        assert db.execute(
+            "select signal,digest from captures where phase='evidence'"
+        ).fetchone() == (expected_signal, hashlib.sha256(report.encode()).hexdigest())
+        last = json.loads(db.execute("select history from runs").fetchone()[0])[-1]
+        assert last["verdict"] == verdict and last["report"] == report

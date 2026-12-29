@@ -154,10 +154,10 @@ def submit(
             "insert into receipts values(?,?,?,?,?)",
             (a, ticket, delivery.digest(b), i, len(h)),
         )
-    evolution.capture(q, i, len(h), h[-1])
+    signal = evolution.capture(q, i, len(h), h[-1])
     audit(q, a, p + " " + v, i)
     advance(
-        q, i, p, t["grade"], v, b["report"], weak, opened, decision, nextphase, chain
+        q, i, p, t["grade"], v, signal, weak, opened, decision, nextphase, chain
     )
     return True
 
@@ -168,7 +168,7 @@ def advance(
     phase: str,
     grade: str,
     verdict: str,
-    report: str,
+    signal: str,
     weak: bool,
     opened: int | None,
     decision: Callable,
@@ -198,7 +198,7 @@ def advance(
         target = "develop"
         reasons.append("确认范围并批准开发")
     elif phase == "evidence":
-        if "NOT_RUN" in report:
+        if signal == "NOT_RUN":
             target = "evidence"
             reasons.append("存在未验证项，要求重新核查")
         else:

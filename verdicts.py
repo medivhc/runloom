@@ -1,5 +1,6 @@
 """Shared report contract for workers, server, and learning signals."""
 
+import json
 import re
 
 from ledger import verdicts
@@ -19,6 +20,16 @@ _CLOSED = {
 
 def valid(value: object) -> bool:
     return isinstance(value, str) and value in verdicts
+
+
+def _count_candidate(text):
+    # "OPEN discussion continues" is prose. A bare label, a separator or
+    # a numeric attempt still has to pass the strict count grammar.
+    match = _COUNT_PREFIX.match(text)
+    if not match:
+        return False
+    rest = text[match.end():].lstrip()
+    return not rest or not rest[0].isalpha()
 
 
 def _review_lines(report):
@@ -115,7 +126,7 @@ def triage_open(report: str) -> int | None:
     for line in lines:
         title, heading = _heading_text(line)
         marker = _TRIAGE.fullmatch(title)
-        if marker and (not marker[1] or _COUNT_PREFIX.match(marker[1])):
+        if marker and (not marker[1] or _count_candidate(marker[1])):
             if table is not None and not table[2]:
                 return None
             inside = True
@@ -129,7 +140,7 @@ def triage_open(report: str) -> int | None:
             continue
         if waiting:
             waiting = False
-            if _COUNT_PREFIX.match(line):
+            if _count_candidate(line):
                 count = _COUNT.fullmatch(line)
                 if not count:
                     return None
@@ -180,3 +191,50 @@ def triage_open(report: str) -> int | None:
     if len(declared) != 1:
         return None
     return declared[0] if not items or sum(items) == declared[0] else None
+
+
+def gate_summary_only(report: str) -> bool:
+    """Only labels, digests or gate receipts. Keep any accompanying prose."""
+    parts = re.split(r"\n[ \t]*执行机(?:验收记录|门禁摘要)[ \t]+", report.strip())
+    for part in parts:
+        body = (
+            part.strip()
+            .removeprefix("执行机验收记录 ")
+            .removeprefix("执行机门禁摘要 ")
+            .strip()
+        )
+        # Unwrap only a whole block. A fenced receipt followed by review text
+        # must not hide that text from the classification.
+        fence = re.fullmatch(
+            r"(```|~~~)(?:json|text)?[ \t]*\r?\n(.*)\n[ \t]*\1",
+            body,
+            re.IGNORECASE | re.DOTALL,
+        )
+        body = _unwrap(fence[2] if fence else body)
+        if body.upper() in ACCEPTED:
+            continue
+        if re.fullmatch(r"(?:sha-?256: *)?[a-f0-9]{64}", body, re.IGNORECASE):
+            continue
+        if not body.startswith("{"):
+            return False
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            return False
+        if not isinstance(data, dict):
+            return False
+        if "suite_sha256" in data and data.keys() <= {
+            "suite_sha256",
+            "log_sha256",
+            "log",
+        }:
+            continue
+        if not (
+            data.keys() <= {"revision", "policy", "files", "regression", "acceptance"}
+            and any(
+                isinstance(data.get(role), dict) and "suite_sha256" in data[role]
+                for role in ("regression", "acceptance")
+            )
+        ):
+            return False
+    return True
