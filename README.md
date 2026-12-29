@@ -238,7 +238,7 @@ Agent 中心显示执行机上报的磁盘余量、一分钟负载、执行阶�
 - 每次交卷核对领取时与当前心跳中的阶段模型。路由不符时拒绝并审计。路由来自受信任的执行机，无法独立证明供应商实际调用。review 必须含一行 `TRIAGE: open=0` 或如实填写正整数。开放项和同模型评审进入负责人决策。APPROVED_WITH_NOTES 保留原标记，按批准处理。M/L 评审通过后直接独立复验，要求修改才进入修复。
 - 心跳可声明 phases 和 max_grade。在途心跳需携带 run 和 lease。执行机和服务端的 RUNLOOM_HEARTBEAT_INTERVAL 默认 10 秒。RUNLOOM_LEASE_TTL 默认三倍间隔，RUNLOOM_MAX_ATTEMPTS 默认 3。超时回队后旧凭证失效，连续超时达到上限转人工决策。已有成果的运行须由原工作区继续，下一阶段能力不足时更新执行机配置、重启并核对心跳后再放行。
 - 置顶和整体排序均要求 before 包含当前队列编号全序，冲突返回 409。手机端支持上下移动。预估按项目或指定执行机串联，不同分道可并行。负责人设置美元上限和未来重置时间后开始新窗口，只统计有费用上报的阶段，80% 和 95% 预警不自动停止任务。
-- 使用 `ruff check`、`python -m pytest`、`python verify_ui.py` 和 `python verify_worker.py` 检查代码、接口、Chromium 触屏模拟和执行机。浏览器模拟结果不代表实体手机验收。
+- 使用 `ruff check`、`python -m pytest`、`python verify_ui.py` 和 `python verify_worker.py` 检查代码、接口、Chromium 触屏模拟和执行机。浏览器模拟结果不代表实体手机验收。额度缺报提示在 390 像素负责人、320 像素只读触摸视口单独验证；需要 Playwright 的 Chromium（可用 RUNLOOM_TEST_CHROMIUM 指定现成浏览器路径）。
 
 ## 自主研发候选版
 
