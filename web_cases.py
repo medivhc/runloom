@@ -13,11 +13,16 @@ IMAGE = "node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938
 def render_cases(response, fn):
     if not re.fullmatch(r"[a-zA-Z_$][a-zA-Z0-9_$]*", fn):
         raise ValueError("Invalid function")
-    cases = json.loads(response)["cases"]
+    obj = go_review.parse_response(response, web=True)
+    if not isinstance(obj, dict) or set(obj) != {"cases"}:
+        raise ValueError("Invalid Web cases object")
+    cases = obj["cases"]
     if not isinstance(cases, list) or not 1 <= len(cases) <= 16:
         raise ValueError("Expected 1–16 cases")
     lines = []
     for case in cases:
+        if not isinstance(case, dict) or set(case) != {"args", "expected"}:
+            raise ValueError("Invalid Web case object")
         args = case["args"]
         expected = case["expected"]
         if (
@@ -176,7 +181,7 @@ Review feedback: {json.dumps([h["report"] for h in job["history"] if h["phase"] 
 
         request += "\n" + learning_text(job.get("learning", {}))
         (folder / f"{n}.prompt").write_text(request)
-        text, session = go_review.run(request, key)
+        text, session = go_review.run_web(request, key)
         code = render_cases(text, fn)
         prior = target.read_bytes()
         target.write_text(original + code)

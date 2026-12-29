@@ -58,15 +58,15 @@ def test_workflow(tmp_path, monkeypatch, fail):
         return count
 
     monkeypatch.setattr(wc, "gate", gate)
-    monkeypatch.setattr(go_review, "run", lambda *args: (reply([1], 1), "dev"))
-    monkeypatch.setattr(
-        go_review,
-        "review",
-        lambda *args: (
-            {"verdict": "PASS", "report": "verified\nTRIAGE: open=0"},
-            "other",
-        ),
-    )
+
+    def model_reply(prompt, key, model=None):
+        if model is None:
+            return reply([1], 1), "dev"
+        return json.dumps(
+            {"verdict": "PASS", "report": "verified\nTRIAGE: open=0"}
+        ), "other"
+
+    monkeypatch.setattr(go_review, "run", model_reply)
     cfg = dict(
         projects={"demo": repo},
         public_review_projects=["demo"],
@@ -103,14 +103,14 @@ def test_workflow(tmp_path, monkeypatch, fail):
     assert "Git diff SHA256" in out["report"]
     job.update(receipt="forged", _receipt="forged")
 
-    def reject(*args):
-        raise ValueError(
-            "Invalid Go report JSON syntax, line 1, column 4, 15 characters"
-        )
-
-    monkeypatch.setattr(go_review, "review", reject)
+    previous = (folder / "5.raw").read_bytes()
+    monkeypatch.setattr(
+        go_review, "run", lambda *args: ("{\n   private-marker}", "other")
+    )
     blocked = worker.execute(job, cfg, tmp_path)
-    assert blocked["verdict"] == "BLOCKED" and "column 4" in blocked["report"]
+    assert blocked["verdict"] == "BLOCKED" and "line 2, column 4" in blocked["report"]
+    assert "private-marker" not in blocked["report"]
+    assert (folder / "5.raw").read_bytes() == previous
     assert "forged" not in blocked["report"]
     assert wc.evidence(folder / "5.tap") in blocked["report"]
     assert "Git diff SHA256" in blocked["report"]

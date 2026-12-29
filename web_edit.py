@@ -12,7 +12,7 @@ import web_cases
 
 
 def apply_change(source, payload):
-    change = json.loads(payload)
+    change = go_review.parse_response(payload, web=True)
     if not isinstance(change, dict) or set(change) != {"before", "after"}:
         raise ValueError("Expected one exact replacement")
     old, new = change["before"], change["after"]
@@ -131,7 +131,7 @@ def stage(job, work, folder, setting, model, key, prompt, git, *, on_receipt=Non
 
         request += "\n" + learning_text(job.get("learning", {}))
         (folder / f"{n}.prompt").write_text(request)
-        reply, session = go_review.run(request, key)
+        reply, session = go_review.run_web(request, key)
         updated = apply_change(prior.decode(), reply)
         if updated.encode() == git(work, "show", base + ":" + rel).encode():
             raise ValueError("Change would leave no implementation")
