@@ -1,0 +1,32 @@
+name: Runloom release admission integration
+on:
+  pull_request:
+    branches: [dot/runloom-server-route-policy]
+permissions:
+  contents: read
+jobs:
+  actual-offline-switch:
+    if: github.repository == 'medivhc/runloom' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/runloom-release-admission'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Actual isolated two-slot API and release/claim interlock
+        run: |
+          set -euo pipefail
+          docker build --label runloom.fixture.slot=baseline -t runloom-gate-base:smoke .
+          docker build --label runloom.fixture.slot=candidate -t runloom-gate-new:smoke .
+          old="$(docker image inspect --format '{{.Id}}' runloom-gate-base:smoke)"
+          next="$(docker image inspect --format '{{.Id}}' runloom-gate-new:smoke)"
+          python verify_rollback.py --previous "$old" --candidate "$next" | tee release-admission-receipt.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-admission-receipt
+          path: release-admission-receipt.json
+          if-no-files-found: error

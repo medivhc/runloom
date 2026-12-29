@@ -8,6 +8,7 @@ import submissions
 import leases
 import issue_intake
 import self_scope
+import release_admission
 from evolution import check, now, uid
 
 
@@ -29,6 +30,8 @@ def claim(
         check(op == "claim/web", "此执行机仅允许领取已授权的公开测试", 403)
 
     check(role == "worker", "需要执行机身份", 403)
+    if release_admission.gate(q) is not None:
+        return
     if q("select 1 from agents where name=? and paused=1", (a,)).fetchone():
         return
     if q("select 1 from runs where worker=? and lease is not null", (a,)).fetchone():

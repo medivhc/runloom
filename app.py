@@ -21,6 +21,7 @@ import asyncio
 import logging
 import submissions
 import route_policy
+import release_admission
 from web_policy import policy
 from contextlib import asynccontextmanager
 from contextlib import contextmanager
@@ -186,6 +187,7 @@ with db() as q:
     submissions.init(q)
     leases.init(q)
     route_policy.init(q, trusted_routes)
+    release_admission.init(q)
     evolution.init(q)
     evolution.backfill(q)
 
@@ -562,6 +564,7 @@ def api(
             return dict(
                 **history,
                 actor=a,
+                release_admission=release_admission.view(q),
                 issues=issue_intake.overview(q),
                 quota=quota,
                 viewer_reports=bool(api_policy.setting(q, "viewer-access")),
