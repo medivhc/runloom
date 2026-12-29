@@ -172,3 +172,106 @@ def test_invalid_review_body_is_not_saved_even_after_gates(sample, monkeypatch):
     assert r["verdict"] == "BLOCKED" and worker.triage_open(r["report"]) == 1
     assert "private answer" not in r["report"] and not (root / "r/2.raw").exists()
     assert "独立验收 PASS" in r["report"]
+
+
+@pytest.mark.parametrize("adapter", ["go-web-cases", "go-web-edit"])
+@pytest.mark.parametrize("fault", ["syntax", "duplicate", "transport"])
+def test_web_write_rejects_bad_reply(sample, monkeypatch, adapter, fault):
+    job, cfg, root = sample
+    cfg["routes"]["default"]["adapter"] = adapter
+    if adapter == "go-web-cases":
+        del cfg["web_edits"]
+        cfg["web_cases"] = {"demo": {"module": "x", "function": "f"}}
+        answer = r'{"cases":"private-marker","c\u0061ses":[{"args":[1],"expected":1}]}'
+
+        def gate(work, log):
+            count = 1 if log.name.endswith("baseline.tap") else 2
+            log.write_text(f"# pass {count}\n")
+            return count
+
+        monkeypatch.setattr(web_edit.web_cases, "gate", gate)
+    else:
+        answer = r'{"before":"x=>x","after":"private-marker","aft\u0065r":"x=>x+1"}'
+    reason = f"JSON, duplicate key, {len(answer)} characters"
+    if fault == "syntax":
+        answer = '{"private-marker":\n}'
+        reason = f"JSON syntax, line 2, column 1, {len(answer)} characters"
+    elif fault == "transport":
+        reason = "Web model request failed"
+
+    def fake_run(prompt, key):
+        web_edit.go_review.usage.set({"input": 2, "output": 1})
+        if fault == "transport":
+            raise ValueError("private-marker " + key)
+        return answer, "dev"
+
+    monkeypatch.setattr(worker, "credential", lambda: "fixture-key")
+    monkeypatch.setattr(web_edit.go_review, "run", fake_run)
+    result = worker.execute(*sample)
+    assert result["verdict"] == "BLOCKED"
+    assert result["usage"] == {"input": 2, "output": 1}
+    folder = root / "r"
+    assert (folder / "1-develop-report.md").read_text() == result["report"]
+    assert result["report"].endswith(reason)
+    assert not (folder / "1.raw").exists() and not (folder / "1.tap").exists()
+    assert not worker.git(folder / "src", "status", "--porcelain")
+    assert (
+        worker.git(folder / "src", "rev-parse", "HEAD").strip()
+        == (folder / "base").read_text()
+    )
+    for token in (b"private-marker", b"fixture-key"):
+        assert token not in json.dumps(result).encode()
+        assert all(token not in f.read_bytes() for f in folder.iterdir() if f.is_file())
+
+
+@pytest.mark.parametrize(
+    "answer,reason",
+    [
+        (r'{"cases":[{"args":[1],"expected":0,"expected":1}]}', "duplicate key"),
+        (r'{"cases":[{"args":["\ud800"],"expected":1}]}', "Unicode"),
+        (r'{"cases":[{"args":[1],"expected":1}],"\udc00":0}', "Unicode"),
+        ('{"cases":[{"args":[1],"expected":1}],"extra":1e999}', "non-finite"),
+        ('{"cases":[{"args":[1],"expected":1,"extra":0}]}', "Invalid Web case"),
+        ('{"cases":[{"args":[1]}]}', "Invalid Web case"),
+        ('{"cases":[null]}', "Invalid Web case"),
+        ("[]", "Invalid Web case"),
+    ],
+)
+def test_strict_case_schema(answer, reason):
+    with pytest.raises(ValueError, match=reason):
+        web_edit.web_cases.render_cases(answer, "f")
+
+
+@pytest.mark.parametrize(
+    "answer,reason",
+    [
+        (r'{"before":"x","after":"\udc00"}', "Unicode"),
+        ('{"before":"x","after":NaN}', "non-finite"),
+        ("[" * 10000 + "]" * 10000, "invalid value or nesting"),
+    ],
+)
+def test_strict_edit_schema(answer, reason):
+    with pytest.raises(ValueError, match=reason):
+        web_edit.apply_change("x", answer)
+
+
+@pytest.mark.parametrize("cases", [True, False])
+def test_web_utf8_limit_and_escaped_pair(cases):
+    if cases:
+        payload = r'{"cases":[{"args":["中文"],"expected":"\ud83d\ude80"}]}'
+
+        def apply(text):
+            return web_edit.web_cases.render_cases(text, "f")
+
+        expected = '\ntest("f boundary regression", () => {\n  assert.equal(f("中文"), "🚀");\n});\n'
+    else:
+        payload = r'{"before":"中文","after":"\ud83d\ude80"}'
+
+        def apply(text):
+            return web_edit.apply_change("a中文b", text)
+
+        expected = "a🚀b"
+    padding = " " * (256 * 1024 - len(payload.encode()))
+    assert apply("{" + padding + payload[1:]) == expected
+    with pytest.raises(ValueError, match="exceeds 262144 bytes"):
+        apply("{ " + padding + payload[1:])

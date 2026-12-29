@@ -165,9 +165,31 @@ def _finite_number(value):
     return number
 
 
-def _review_response(text):
+# Bounds the final Web JSON before decoding, not the CLI event stream.
+WEB_RESPONSE_BYTES = 256 * 1024
+
+
+def run_web(prompt, key):
+    """Web writes have no review receipt to filter transport error details."""
+    try:
+        return run(prompt, key)
+    except ValueError:
+        raise ValueError("Web model request failed") from None
+
+
+def parse_response(text, *, web=False):
     """Parse once. Only fixed diagnostics and numeric positions go to the ledger."""
+    label = "Web response" if web else "Go report"
+    if not isinstance(text, str):
+        raise ValueError(f"Invalid {label} text")
     size = len(text)
+    try:
+        if web and (
+            size > WEB_RESPONSE_BYTES or len(text.encode()) > WEB_RESPONSE_BYTES
+        ):
+            raise ValueError(f"Web response exceeds {WEB_RESPONSE_BYTES} bytes")
+    except UnicodeError:
+        raise ValueError(f"Invalid {label} Unicode, {size} characters") from None
     try:
         obj = json.loads(
             text,
@@ -179,18 +201,16 @@ def _review_response(text):
         json.dumps(obj, ensure_ascii=False).encode("utf-8")
     except json.JSONDecodeError as exc:
         raise ValueError(
-            f"Invalid Go report JSON syntax, line {exc.lineno}, column {exc.colno}, "
+            f"Invalid {label} JSON syntax, line {exc.lineno}, column {exc.colno}, "
             f"{size} characters"
         ) from None
     except UnicodeError:
-        raise ValueError(f"Invalid Go report Unicode, {size} characters") from None
+        raise ValueError(f"Invalid {label} Unicode, {size} characters") from None
     except (ValueError, RecursionError, OverflowError) as exc:
         reason = str(exc)
         if reason not in ("duplicate key", "non-finite number"):
             reason = "invalid value or nesting"
-        raise ValueError(
-            f"Invalid Go report JSON, {reason}, {size} characters"
-        ) from None
+        raise ValueError(f"Invalid {label} JSON, {reason}, {size} characters") from None
     return obj
 
 
@@ -210,7 +230,7 @@ def review(phase, model, prompt, key):
         key,
         model,
     )
-    obj = _review_response(text)
+    obj = parse_response(text)
     if (
         not isinstance(obj, dict)
         or not isinstance(obj.get("report"), str)
