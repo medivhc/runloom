@@ -189,3 +189,29 @@ def test_api_rejects_invalid_duplicate_without_advancing(board):
     assert len(board("state")["runs"][0]["history"]) == 1
     submit(board, job, "peer", report="TRIAGE: open=0\n- **CLOSED:** fixed")
     assert claim(board, "evidence")["history"][-1]["triage_open"] == 0
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "TRIAGE: OPEN discussion continues",
+        "## TRIAGE\nOPEN discussion continues",
+        "TRIAGE: 开放项 仍在讨论",
+        "## TRIAGE\n开放项 仍在讨论",
+    ],
+)
+def test_count_label_in_prose_is_not_a_second_declaration(prose):
+    assert triage_open(prose) is None
+    assert triage_open(prose + "\nTRIAGE: open=0") == 0
+    assert triage_open("TRIAGE: open=0\n" + prose) == 0
+    assert triage_open("TRIAGE: open=0\n" + prose + "\n- [ ] pending") is None
+
+
+def test_prose_does_not_override_review_guards(board):
+    submit(board, prepare(board), "dev")
+    job = claim(board, "review")
+    report = "TRIAGE: OPEN discussion continues\nTRIAGE: open=0"
+    for invalid in ("open", "open 2", "open=-1", "open=abc", "开放项：2"):
+        submit(board, job, "peer", report=report + "\nTRIAGE: " + invalid, code=422)
+    submit(board, job, "peer", report=report)
+    assert claim(board, "evidence")["history"][-1]["triage_open"] == 0

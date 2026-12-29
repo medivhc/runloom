@@ -3,7 +3,7 @@
 import hashlib
 import diagnostics
 import goal_tracking
-from verdicts import ACCEPTED, triage_open
+from verdicts import ACCEPTED, gate_summary_only, triage_open
 import json
 import re
 import uuid
@@ -84,6 +84,8 @@ def signal(x):
         return "NOT_RUN"
     if x["verdict"] not in ACCEPTED:
         return x["verdict"]
+    if x["phase"] == "evidence" and gate_summary_only(x["report"]):
+        return "NOT_RUN"
     if x["phase"] == "review" and triage_open(x["report"]):
         return "TRIAGE"
     if re.search(r"(?m)^LESSON: .+", x["report"]):
@@ -92,12 +94,14 @@ def signal(x):
 
 
 def capture(q, run, n, x):
+    label = signal(x)
     digest = hashlib.sha256(x["report"].encode()).hexdigest()
     q(
         "insert or ignore into captures values(?,?,?,?,?,?)",
-        (run, n, x["phase"], signal(x), x["at"], digest),
+        (run, n, x["phase"], label, x["at"], digest),
     )
     q("insert or replace into runs_checked values(?,?)", (run, n))
+    return label
 
 
 def backfill(q):
