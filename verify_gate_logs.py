@@ -40,7 +40,9 @@ def main():
         for mode, suite, expected in (
             ("exact_limit", b"process.stdout.write('x'.repeat(1048576-15)+'\\nACCEPTANCE_OK\\n');", True),
             ("one_extra_byte", b"process.stdout.write('x'.repeat(1048577));", False),
-            ("infinite_stderr", b"for (;;) process.stderr.write('x'.repeat(65536));", False),
+            # Wait for every actual write: a tight async loop can OOM before
+            # delivering bytes; synchronous writes can hit a nonblocking pipe.
+            ("infinite_stderr", b"const chunk=Buffer.alloc(65536,120); for (;;) await new Promise((ok,bad)=>process.stderr.write(chunk,e=>e?bad(e):ok()));", False),
         ):
             log = root / (mode+".log")
             start = time.monotonic()
