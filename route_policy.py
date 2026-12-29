@@ -22,7 +22,7 @@ def _object(pairs):
     return result
 
 
-def _label(value):
+def valid_model_label(value):
     return (
         isinstance(value, str)
         and 0 < len(value) <= 128
@@ -97,7 +97,7 @@ def load(path: Path, actors, phases):
             isinstance(routes, dict)
             and "default" in routes
             and set(routes) <= set(phases) | {"default"}
-            and all(_label(model) for model in routes.values())
+            and all(valid_model_label(model) for model in routes.values())
             for routes in workers.values()
         ):
             raise ValueError("route policy must bind every authenticated worker")

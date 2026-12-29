@@ -23,7 +23,8 @@ def prior(tmp_path, monkeypatch):
     )
     task["self_binding"] = self_scope.binding(task, cfg["self_scope"])
     job = dict(
-        run="f71223344556", phase="develop", history=[], lease="lease", task=task
+        run="f71223344556", phase="develop", history=[], lease="lease", task=task,
+        model=go_review.route, route_authority="worker-reported",
     )
 
     def fake_gate(sources, image, suite, log):
@@ -39,7 +40,7 @@ def prior(tmp_path, monkeypatch):
     monkeypatch.setattr(go_review, "review", verify_project.review)
     monkeypatch.setattr(worker, "credential", lambda: "fixture")
     for phase in ("develop", "review", "evidence"):
-        job["phase"] = phase
+        job.update(phase=phase, model=go_review.alternate if phase == "review" else go_review.route)
         result = worker.execute(job, cfg, tmp_path / "runs")
         assert result["verdict"] == "PASS", result["report"]
         job["history"].append(dict(result, phase=phase, by=self_scope.WORKER))

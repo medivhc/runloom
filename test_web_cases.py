@@ -76,6 +76,8 @@ def test_workflow(tmp_path, monkeypatch, fail):
     job = dict(
         task=dict(project="demo", title="Example", grade="S"),
         phase="develop",
+        model=go_review.route,
+        route_authority="worker-reported",
         run="r",
         lease="l",
         history=[],

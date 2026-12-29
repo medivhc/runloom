@@ -14,6 +14,7 @@ import threading
 import urllib.error
 
 from ledger import files
+from route_policy import valid_model_label
 from verdicts import ACCEPTED, triage_open, valid
 import monitoring
 import delivery
@@ -85,18 +86,38 @@ def execute(job, cfg, base):
     t = job["task"]
     h = job["history"]
     folder = base / job["run"]
-    folder.mkdir(exist_ok=True, parents=True)
-    repo = cfg["projects"][t["project"]]
-    work = folder / "src"
     n = len(h) + 1
-    route = cfg["routes"].get(p, cfg["routes"]["default"])
+    expected = job.get("model")
+    bound = (
+        job.get("route_authority") in ("server-pinned", "worker-reported")
+        and valid_model_label(expected)
+    )
     out = dict(
         run=job["run"],
         lease=job["lease"],
         session=uuid.uuid4().hex,
-        model=route["model"],
+        model=expected if bound else None,
     )
     try:
+        # The authenticated claim selects the authorized label. Never run
+        # a different local model or guess a missing binding, even if the
+        # server would later reject a result. Check before any work or
+        # evidence grant is consumed. A blocked receipt's model is only
+        # the expected route, not proof of an invocation.
+        if not bound:
+            raise ValueError("领取模型路由授权缺失或无效；未执行模型或工作区操作")
+        routes = cfg.get("routes")
+        route = (
+            routes.get(p, routes["default"])
+            if isinstance(routes, dict) and "default" in routes
+            else None
+        )
+        if not isinstance(route, dict) or route.get("model") != expected:
+            raise ValueError("本地模型路由与领取授权不符；未执行模型或工作区操作，交卷模型仅为预期路由")
+        route = dict(route)
+        folder.mkdir(exist_ok=True, parents=True)
+        repo = cfg["projects"][t["project"]]
+        work = folder / "src"
         expected_files = None
         retry = cfg.get("evidence_retry_grants", {}).get(job["run"])
         if "self_scope" in cfg:
@@ -399,6 +420,9 @@ def execute(job, cfg, base):
             out["report"] += "\n---\n执行机记录，模型审阅未完成。\n" + records[-1]
     if usage.get() is not None:
         out["usage"] = usage.get()
+    # Even a claim rejected before workspace creation has a durable local
+    # BLOCKED report; delivery retains its original run and lease.
+    folder.mkdir(exist_ok=True, parents=True)
     artifact = folder / f"{n}-{files[p]}"
     if "self_scope" in cfg and p == "evidence" and artifact.exists():
         first = folder / f"{n}.first-report.md"

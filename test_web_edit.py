@@ -55,6 +55,8 @@ def sample(tmp_path, monkeypatch):
     job = dict(
         task=dict(project="demo", title="Example", grade="S"),
         phase="develop",
+        model=web_edit.go_review.route,
+        route_authority="worker-reported",
         run="r",
         lease="l",
         history=[],
@@ -101,6 +103,9 @@ def test_rollback(sample, monkeypatch):
 def test_no_fallback(sample):
     job, cfg, base = sample
     cfg["routes"]["default"] = {"model": "local", "command": ["never-execute"]}
+    # Simulate a claim matching the new local label: adapter policy is a
+    # separate guard, which this test must still exercise.
+    job["model"] = "local"
     result = worker.execute(*sample)
     assert result["verdict"] == "BLOCKED" and "禁止切换" in result["report"]
 
@@ -120,6 +125,9 @@ def test_removing_config_cannot_change_adapter_mid_run(sample):
     job["phase"] = "review"
     del cfg["web_edits"]
     cfg["routes"]["default"] = {"model": "local", "command": ["never-execute"]}
+    # Simulate a claim matching the new local label: adapter policy is a
+    # separate guard, which this test must still exercise.
+    job["model"] = "local"
     result = worker.execute(*sample)
     assert result["verdict"] == "BLOCKED" and "禁止切换" in result["report"]
 
