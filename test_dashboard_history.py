@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from test_access import api
 from test_evolution import board
 
 
@@ -88,12 +89,179 @@ def test_invalid_history_cursor_is_not_silently_ignored(board, query):
     board("state?" + query, "owner", 422)
 
 
-def test_missing_dependency_remains_explicit_in_projection():
-    from dashboard_history import project
-    tasks = [
-        dict(id="active",status="queued",created="x",dep="missing",run=None),
-        dict(id="old",status="done",created="a",dep=None,run=None),
+def test_empty_and_live_cursor(board, tmp_path):
+    empty = board("state?limit=1")
+    assert empty["tasks"] == empty["runs"] == empty["decisions"] == []
+    assert empty["history_page"]["model_usage"] == []
+    assert empty["history_page"]["next_before"] is None
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.executemany(
+            "insert into tasks values(?, 'task', 'p', 'S', 1, ?, ?, ?, null)",
+            [("y", "missing", "dropped", "b"), ("z", None, "done", "a"),
+             ("x", "y", "failed", "b"), ("now", "x", "queued", "c")],
+        )
+    first = board("state?limit=1")["history_page"]
+    assert first["selected_ids"] == ["y"] and first["next_before"] == "y"
+    assert first["dependency_ids"] == ["x"]
+    assert first["missing_dependency_ids"] == ["missing"]
+    last = board("state?limit=2&before=y")["history_page"]
+    assert last["selected_ids"] == ["x", "z"]
+    assert not last["has_more"] and last["next_before"] is None
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("update tasks set status='queued' where id='y'")
+    board("state?limit=1&before=y", "owner", 409)
+
+
+def test_pending_terminal_orphan_and_cost_window(board, tmp_path):
+    start, reset = "2090-01-01T00:00:00Z", "2091-01-01T00:00:00Z"
+    window = dict(limit=50, start=start, reset=reset)
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute(
+            "insert into dashboard_settings values('quota',?)", (json.dumps(window),)
+        )
+        for run, project, at, cost in [
+            ("a", "z", start, 0.1),
+            ("b", "a", start, 0.2),
+            ("c", "a", reset, 20),
+            ("d", "a", start, None),
+            ("e", "a", "2089-12-31", None),
+            ("orphan", None, start, 0.3),
+        ]:
+            if project:
+                db.execute(
+                    "insert into tasks values(?, 't', ?, 'S', 1, ?, 'done', ?, ?)",
+                    (run, project, "b" if run == "a" else None, start, run),
+                )
+            event = dict(
+                phase="develop",
+                at=at,
+                started=at,
+                model=run,
+                verdict="FAIL",
+                report="private marker",
+                usage=dict(input=5, output=1),
+            )
+            if cost is not None:
+                event["usage"]["usd"] = cost
+            db.execute(
+                "insert into runs values(?,?,'done','worker',null,null,?)",
+                (run, run, json.dumps([event])),
+            )
+        for i, (run, choice) in enumerate(
+            [
+                ("a", None),
+                ("b", "approve"),
+                ("c", "approve"),
+                ("orphan", None),
+                ("orphan", "approve"),
+            ]
+        ):
+            db.execute(
+                "insert into decisions values(?, ?, 'check', 'review', ?, ?)",
+                (str(i), run, choice, start),
+            )
+    full = board("state")
+    page = board("state?limit=1")
+    assert page["quota"] == full["quota"]
+    assert page["quota"]["used"] == 0.1 + 0.2 + 0.3
+    assert page["quota"]["missing"] == 1
+    assert page["evolution"] == full["evolution"]
+    assert [r["id"] for r in page["runs"]] == ["a", "b", "e", "orphan"]
+    assert [d["id"] for d in page["decisions"]] == ["0", "1", "3", "4"]
+    info = page["history_page"]
+    assert info["pinned_ids"] == ["a"] and info["dependency_ids"] == ["b"]
+    assert [m["model"] for m in info["model_usage"]] == [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "orphan",
     ]
-    visible, _, _, info = project(tasks, [], [], 1, None)
-    assert {t["id"] for t in visible} == {"active","old"}
-    assert info["missing_dependency_ids"] == ["missing"]
+    assert all(m["fail"] == 1 for m in info["model_usage"])
+    assert "private marker" not in json.dumps(page)
+
+
+def test_large_pinned_set_and_cyclic_dependencies(board, tmp_path):
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.executemany(
+            "insert into tasks values(?, 't','p','S',1,?,'queued','x',null)",
+            [(str(i), "a") for i in range(1100)],
+        )
+        db.executemany(
+            "insert into tasks values(?, 't','p','S',1,?,'done','x',null)",
+            [("a", "b"), ("b", "a"), ("c", None)],
+        )
+        db.executemany("insert into queue_order values(?,?)", [("2", 2), ("7", 1)])
+    page = board("state?limit=1")
+    assert [t["id"] for t in page["tasks"][:2]] == ["7", "2"]
+    assert len(page["tasks"]) == 1103
+    assert page["history_page"]["dependency_ids"] == ["a", "b"]
+
+
+def test_paged_get_keeps_owner_annotations_private(api, tmp_path):
+    from self_scope import PROJECT, WORKER
+
+    call, client, _ = api
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("insert into projects values(?,0,?,1)", (PROJECT, WORKER))
+        db.execute(
+            "insert into self_scope values(1,?)", (json.dumps({"stamp": "synthetic"}),)
+        )
+        db.execute(
+            "insert into tasks values('t','test',?,'S',1,null,'queued','x',null)",
+            (PROJECT,),
+        )
+    assert client.get("/api/state?limit=1").status_code == 401
+    call("state?limit=1", "worker", 403, method="GET")
+    for actor in ("owner", "member", "viewer"):
+        full = call("state", actor, method="GET")
+        page = call("state?limit=1", actor, method="GET")
+        assert full["tasks"] == page["tasks"]
+        assert bool(page["self_scope"]) == (actor == "owner")
+        assert ("self_confirmation" in page["tasks"][0]) == (actor == "owner")
+
+
+def test_paged_state_decodes_global_history_once(board, tmp_path, monkeypatch):
+    raw = json.dumps([dict(model="x", verdict="PASS", report="hidden")])
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        for i in range(20):
+            db.execute(
+                "insert into tasks values(?, 't','p','S',1,null,'done','x',?)",
+                (str(i), str(i)),
+            )
+            db.execute(
+                "insert into runs values(?,?,'done','worker',null,null,?)",
+                (str(i), str(i), raw),
+            )
+    original = json.loads
+    seen = 0
+
+    def counted(value, *args, **kwargs):
+        nonlocal seen
+        seen += value == raw
+        return original(value, *args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", counted)
+    page = board("state?limit=1")
+    assert len(page["runs"]) == 1
+    assert seen == 20
+
+
+def test_page_and_context_share_the_ledger_transaction(board, tmp_path, monkeypatch):
+    import dashboard_history
+
+    related = dashboard_history.related
+    calls = []
+
+    def probe(q, tasks):
+        assert q.__self__.in_transaction
+        with sqlite3.connect(tmp_path / "state.db", timeout=0) as writer:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                writer.execute("begin immediate")
+        calls.append(True)
+        return related(q, tasks)
+
+    monkeypatch.setattr(dashboard_history, "related", probe)
+    board("state?limit=10")
+    assert calls == [True]

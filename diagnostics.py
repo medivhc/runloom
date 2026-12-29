@@ -56,7 +56,7 @@ def describe(stage, phase, signal, digest):
     return result
 
 
-def report(q):
+def report(q, *, decode=None):
     result = []
     for (project,) in q("select distinct project from tasks order by project"):
         phases = defaultdict(list)
@@ -85,7 +85,8 @@ def report(q):
             (project,),
         ):
             runs += 1
-            for n, h in enumerate(history(raw), 1):
+            events = decode(i, raw) if decode else history(raw)
+            for n, h in enumerate(events, 1):
                 if not isinstance(h, dict) or not {
                     "phase",
                     "verdict",

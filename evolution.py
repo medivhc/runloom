@@ -497,7 +497,7 @@ def feedback(q, actor, b):
     return True
 
 
-def overview(q):
+def overview(q, *, decode=None):
     items = rows(
         q,
         "select p.*,k.category,k.confidence,k.reviewer,k.supersedes from proposals p left join knowledge_reviews k on p.id=k.entry order by p.created desc",
@@ -525,7 +525,7 @@ def overview(q):
             p["impact"] = goal_tracking.knowledge(q, p["id"])
     return dict(
         proposals=items,
-        diagnostics=diagnostics.report(q),
+        diagnostics=diagnostics.report(q, decode=decode),
         goals=goal_tracking.tracked(q),
         operators=rows(q, "select * from operators"),
         versions=rows(q, "select * from versions order by id desc limit 50"),
