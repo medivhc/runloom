@@ -152,6 +152,13 @@ def test_triage_required_and_owner_resolves_open_items(board):
         ("PASS", "suite", "NOT_RUN", "evidence"),
         ("PASS", "receipt", "NOT_RUN", "evidence"),
         ("APPROVED_WITH_NOTES", "echo", "NOT_RUN", "evidence"),
+        ("PASS", "PASS", "NOT_RUN", "evidence"),
+        ("PASS", "APPROVED_WITH_NOTES", "NOT_RUN", "evidence"),
+        ("PASS", " `PASS` ", "NOT_RUN", "evidence"),
+        ("PASS", "fenced", "NOT_RUN", "evidence"),
+        ("PASS", "fenced_echo", "NOT_RUN", "evidence"),
+        ("PASS", "gate_echo", "NOT_RUN", "evidence"),
+        ("PASS", "explained", "PASS", "done"),
         ("PASS", "review", "PASS", "done"),
     ],
 )
@@ -172,7 +179,14 @@ def test_gate_summary_cannot_stand_in_for_evidence(
         )
     )
     suffix = "\n执行机验收记录 " + receipt
+    fenced = "```json\n" + receipt + "\n```"
     report = {
+        "fenced": fenced,
+        "fenced_echo": fenced + suffix,
+        "gate_echo": receipt + "\n执行机门禁摘要 " + receipt,
+        "explained": fenced
+        + "\nChecked the 500 ms boundary against the expected rounding."
+        + suffix,
         "digest": gate["suite_sha256"],
         "receipt": receipt,
         "echo": receipt + suffix,

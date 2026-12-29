@@ -194,14 +194,25 @@ def triage_open(report: str) -> int | None:
 
 
 def gate_summary_only(report: str) -> bool:
-    """Recognize bare digests and project gate receipts, including an echoed receipt."""
-    parts = report.strip().split("\n执行机验收记录 ")
-    if len(parts) > 1 and parts[0].strip().upper() in ACCEPTED:
-        parts = parts[1:]
+    """Only labels, digests or gate receipts. Keep any accompanying prose."""
+    parts = re.split(r"\n[ \t]*执行机(?:验收记录|门禁摘要)[ \t]+", report.strip())
     for part in parts:
         body = (
-            part.strip().removeprefix("执行机验收记录 ").removeprefix("执行机门禁摘要 ")
+            part.strip()
+            .removeprefix("执行机验收记录 ")
+            .removeprefix("执行机门禁摘要 ")
+            .strip()
         )
+        # Unwrap only a whole block. A fenced receipt followed by review text
+        # must not hide that text from the classification.
+        fence = re.fullmatch(
+            r"(```|~~~)(?:json|text)?[ \t]*\r?\n(.*)\n[ \t]*\1",
+            body,
+            re.IGNORECASE | re.DOTALL,
+        )
+        body = _unwrap(fence[2] if fence else body)
+        if body.upper() in ACCEPTED:
+            continue
         if re.fullmatch(r"(?:sha-?256: *)?[a-f0-9]{64}", body, re.IGNORECASE):
             continue
         if not body.startswith("{"):
