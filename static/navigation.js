@@ -1,8 +1,9 @@
 function render() {
   owner = state.actor.split(":")[0] === "owner";
-  Q = state.tasks.filter((t) => t.status == "queued");
-  R = state.tasks.filter((t) => t.status == "running");
-  D = state.run_page ? [] : [
+  const panel = state.run_page ?? state.audit_page;
+  Q = (state.tasks ?? []).filter((t) => t.status == "queued");
+  R = (state.tasks ?? []).filter((t) => t.status == "running");
+  D = panel ? [] : [
     ...state.decisions.filter((d) => !d.choice),
     ...state.evolution.proposals
       .filter((p) => p.status === "pending")
@@ -17,7 +18,7 @@ function render() {
         reason: (g.progress?.can_accept ? "总体验收" : g.progress?.can_replan ? "核对替代任务" : "目标拆解") + " · " + g.goal,
       })),
   ];
-  const pending = state.run_page?.pending_count ?? D.length;
+  const pending = panel?.pending_count ?? D.length;
   updateAge();
   mobileTabs();
   $("search").hidden = ![1, 4].includes(page);
@@ -60,7 +61,12 @@ function render() {
   // A projected overview is not the full history for other panels.
   // Keep the selected tab visible, but never present truncated history as full.
   if (page === 4 && !state.run_page) return runLoading();
-  if ((state.history_page && page !== 0) || (state.run_page && page !== 4)) {
+  if (page === 5 && !state.audit_page) {
+    $("body").innerHTML = '<div class=empty role=status>正在读取审计日志…</div>';
+    return;
+  }
+  if ((state.history_page && page !== 0) || (state.run_page && page !== 4) ||
+      (state.audit_page && page !== 5)) {
     $("body").innerHTML = '<div class=empty role=status>正在读取完整视图…</div>';
     return;
   }

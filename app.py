@@ -409,6 +409,31 @@ def save_project(q, actor, b):
     return True
 
 
+def audit_view(q):
+    return dict(
+        events=rows(q, "select * from audit order by rowid desc limit 100"),
+        sources=rows(
+            q,
+            "select name,at,case when name=? then substr(json_extract(payload,'$.summary'),1,512) end as summary from sources",
+            policy["source"],
+        ),
+    )
+
+
+def pending_count(q):
+    # Same decision badge as navigation.js, without loading diagnostics.
+    return (
+        q("select count(*) from decisions where choice is null").fetchone()[0]
+        + q("select count(*) from proposals where status='pending'").fetchone()[0]
+        + sum(
+            1 for goal in goal_tracking.tracked(q)
+            if goal["status"] == "pending"
+            or goal.get("progress", {}).get("can_accept")
+            or goal.get("progress", {}).get("can_replan")
+        )
+    )
+
+
 def live_run(q, run_id: str) -> dict:
     row = q(
         """select r.id,r.phase,r.started,r.worker,r.history,t.grade,t.project,t.title,t.status
@@ -469,7 +494,7 @@ def api(
     if op == "result":
         api_policy.check_report(b)
     check(
-        request.method != "GET" or op in ("state", "queue") or op.startswith("runs/"),
+        request.method != "GET" or op in ("state", "queue", "audit") or op.startswith("runs/"),
         "需要写请求",
         405,
     )
@@ -489,10 +514,15 @@ def api(
         if op.startswith("issues/"):
             return issue_intake.handle(q, a, op, b)
         pagination = None
-        if op in ("state", "queue", "run-history"):
+        if op in ("state", "queue", "run-history", "audit"):
             check(role in ("owner", "member", "viewer"), "无权限", 403)
             if op == "state":
                 pagination = dashboard_history.query(request.query_params)
+        if op == "audit":
+            check(request.method == "GET", "需要读取请求", 405)
+            return dict(
+                actor=a, audit_page=dict(pending_count=pending_count(q)), **audit_view(q)
+            )
         if op == "run-history":
             check(request.method == "POST", "需要查询请求", 405)
             ts, rs, info = dashboard_history.run_page(q, b)
@@ -558,17 +588,7 @@ def api(
                             t["web_retry"] = retry["id"]
                             t["web_granted"] = retry["policy"] == policy["key"]
         if op == "run-history":
-            # Same decision badge as navigation.js, without loading diagnostics.
-            info["pending_count"] = (
-                q("select count(*) from decisions where choice is null").fetchone()[0]
-                + q("select count(*) from proposals where status='pending'").fetchone()[0]
-                + sum(
-                    1 for goal in goal_tracking.tracked(q)
-                    if goal["status"] == "pending"
-                    or goal.get("progress", {}).get("can_accept")
-                    or goal.get("progress", {}).get("can_replan")
-                )
-            )
+            info["pending_count"] = pending_count(q)
             return dict(
                 actor=a, tasks=ts, runs=rs, run_page=info, web_policy=policy,
                 self_scope=self_scope.current(q) if role == "owner" else None,
@@ -612,12 +632,7 @@ def api(
                 tasks=ts,
                 runs=rs,
                 decisions=ds,
-                events=rows(q, "select * from audit order by rowid desc limit 100"),
-                sources=rows(
-                    q,
-                    "select name,at,case when name=? then substr(json_extract(payload,'$.summary'),1,512) end as summary from sources",
-                    policy["source"],
-                ),
+                **audit_view(q),
             )
         check(
             role == "owner"

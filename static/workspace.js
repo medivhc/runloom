@@ -88,6 +88,7 @@ function searchTasks(event) {
 }
 // A refresh of the full state is valid across all panels sharing it.
 function dataView() {
+  if (page === 5) return "audit";
   return page === 0 ? "overview" : page === 4 ? "records" : "full";
 }
 async function load(background = false) {
@@ -101,7 +102,7 @@ async function load(background = false) {
   try {
     const next = target === "records"
       ? await api("run-history", { q: $("search").value.trim(), limit: runLimit, ...runCursor })
-      : await api(target === "overview" ? "state?limit=10" : "state");
+      : await api(target === "audit" ? "audit" : target === "overview" ? "state?limit=10" : "state");
     // Old requests must never replace the data for a newly selected view.
     if (serial !== loadSerial || target !== dataView()) return;
     if (next.run_page?.start === 0 && next.run_page.end === Math.min(runLimit, next.run_page.total)) runCursor = {};
@@ -115,6 +116,8 @@ async function load(background = false) {
   } catch (e) {
     if (serial !== loadSerial || target !== dataView()) return;
     $("bad").textContent = $("err").textContent = "同步失败 · " + e.message;
+    if (target === "audit")
+      $("body").innerHTML = '<section class="row"><button onclick="load()">重试</button></section>';
     if (target === "records")
       $("body").innerHTML = '<section class="row"><button onclick="load()">重试</button><button onclick="turnRuns()">返回首页</button></section>';
   } finally {
@@ -270,14 +273,14 @@ function go(i) {
   clearTimeout(runDelay);
   runBusy = false;
   runCursor = {};
-  if (page === 4 || i === 4) {
+  if ([4, 5].includes(page) || [4, 5].includes(i)) {
     ++loadSerial;
     $("err").textContent = "";
   }
   page = i;
   $("search").value = "";
   render();
-  if (page === 4 || state.run_page || (page === 0) !== !!state.history_page)
+  if (page === 4 || page === 5 || state.run_page || state.audit_page || (page === 0) !== !!state.history_page)
     load();
   window.scrollTo(0, 0);
 }

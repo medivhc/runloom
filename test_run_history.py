@@ -164,3 +164,47 @@ def test_records_projection_access_and_bounded_decode(api, tmp_path, monkeypatch
 )
 def test_invalid_records_query(api, body):
     api[0]("run-history", "owner", 422, **body)
+
+
+def test_audit_matches_state_without_reading_full_history(api, tmp_path, monkeypatch):
+    from web_policy import policy
+
+    call, client, _ = api
+    path = tmp_path / "state.db"
+    assert client.get("/api/audit").status_code == 401
+    for role in ("coordinator", "worker"):
+        call("audit", role, 403, method="GET")
+    call("audit", "owner", 405)
+    populate(path)
+    with sqlite3.connect(path) as db:
+        db.executemany(
+            "insert into audit values(?,?,?,?)",
+            [("same", "member", "event", str(i)) for i in range(130)],
+        )
+        db.executemany(
+            "insert into sources values(?,?,?)",
+            [
+                (policy["source"], "a", json.dumps({"summary": "文" * 513})),
+                ("other", "b", json.dumps({"summary": "internal marker"})),
+            ],
+        )
+    full = call("state", method="GET")
+    original = json.loads
+
+    def check_history(value, *args, **kwargs):
+        assert not (isinstance(value, str) and "private body" in value)
+        return original(value, *args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", check_history)
+    for actor in ("viewer", "member", "owner"):
+        panel = call("audit", actor, method="GET")
+        assert panel == dict(
+            actor=actor,
+            audit_page={"pending_count": 1},
+            events=full["events"],
+            sources=full["sources"],
+        )
+        assert [e["detail"] for e in panel["events"]] == list(
+            map(str, range(129, 29, -1))
+        )
+        assert {s["summary"] for s in panel["sources"]} == {"文" * 512, None}

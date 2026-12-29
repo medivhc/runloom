@@ -36,6 +36,20 @@ def seed(data):
             ],
         )
 
+        db.executemany(
+            "insert into audit values(?,?,?,?)",
+            [(stamp, "member", "check", f"item {i}") for i in range(125)],
+        )
+        db.executemany(
+            "insert into sources values(?,?,?)",
+            [
+                (name, stamp, json.dumps({"summary": text}))
+                for name, text in [
+                    ("ingest/nexus-next-web", "public example"),
+                    ("internal", "hidden data"),
+                ]
+            ],
+        )
         db.execute(
             "insert into captures values('r0000',3,'evidence','PASS',?,?)",
             (stamp, hashlib.sha256(b"synthetic").hexdigest()),
@@ -70,7 +84,7 @@ def mobile(browser, base, team, width):
     page.close()
 
 
-def check(base, team):
+def check(base, team, data):
     def compact(response):
         return response.url == base + "/api/state?limit=10" and response.status == 200
 
@@ -143,12 +157,36 @@ def check(base, team):
         assert len(response.value.json()["tasks"]) == 1000
         page.locator("select[name=dep] option[value=t0999]").wait_for(state="attached")
         page.keyboard.press("Escape")
-        with page.expect_response(complete) as response:
+        audit = base + "/api/audit"
+        requests = []
+        page.on("request", lambda request: requests.append(request.url))
+        with page.expect_response(audit) as response:
             tab("审计日志")
-        assert len(response.value.json()["tasks"]) == 1000
-        page.wait_for_function(
-            "() => page === 5 && !state.run_page && state.tasks.length === 1000"
+        panel = response.value.json()
+        assert (
+            panel["events"] == full_form["events"]
+            and panel["sources"] == full_form["sources"]
         )
+        assert "tasks" not in panel and "runs" not in panel
+        items = page.locator("#body section:last-child .row small:last-child")
+        items.first.wait_for()
+        assert items.all_text_contents() == [f"item {i}" for i in range(124, 24, -1)]
+        assert "public example" in page.locator("#body").inner_text()
+        assert "hidden data" not in page.locator("#body").inner_text()
+        with sqlite3.connect(Path(data) / "state.db") as db:
+            db.execute(
+                "insert into audit values(?, 'owner', 'check', 'new event')",
+                (datetime.now(timezone.utc).isoformat(),),
+            )
+        with page.expect_response(audit):
+            page.click("#refresh")
+        page.locator("#body").get_by_text("new event", exact=True).wait_for()
+        assert items.count() == 100 and base + "/api/state" not in requests
+        # Moving from audit to a full panel must still fetch all tasks.
+        with page.expect_response(complete) as response:
+            tab("项目中心")
+        assert len(response.value.json()["tasks"]) == 1000
+        page.wait_for_function("() => page === 6 && state.tasks?.length === 1000")
         # Full panels share a refresh even when the user navigates mid-request.
         pending = []
         page.route(base + "/api/state", lambda route: pending.append(route), times=1)
@@ -202,9 +240,9 @@ def check(base, team):
                 page.fill("#search", "historical")
             page.get_by_text("正在查询运行记录…", exact=True).wait_for()
             if leave:
-                with page.expect_response(complete):
+                with page.expect_response(audit):
                     tab("审计日志")
-                page.wait_for_function("() => page === 5 && !state.run_page")
+                page.wait_for_function("() => page === 5 && !!state.audit_page")
             else:
                 page.fill("#search", "r0000")
                 visible(0)
@@ -214,12 +252,25 @@ def check(base, team):
             page.wait_for_timeout(100)
             if leave:
                 assert page.evaluate(
-                    "page === 5 && !state.run_page && state.tasks.length===1000"
+                    "page === 5 && !!state.audit_page && state.events.length===100"
                 )
             else:
                 assert page.evaluate("state.run_page.total===1")
                 visible(0)
 
+        # An old audit refresh cannot replace the next records page.
+        with page.expect_response(audit):
+            page.evaluate("""() => {
+                const original = window.fetch;
+                const hold = new Promise(resolve => window.releaseAudit = resolve);
+                window.fetch = async (...args) => {
+                    window.fetch = original;
+                    const response = await original(...args);
+                    await hold;
+                    return response;
+                };
+                window.auditRefresh = load();
+            }""")
         page.route(
             records,
             lambda route: route.fulfill(status=409, json={"detail": "游标失效"}),
@@ -228,11 +279,13 @@ def check(base, team):
         tab("运行记录")
         page.get_by_text("返回首页", exact=True).click()
         visible(999)
+        page.evaluate("() => { releaseAudit(); return auditRefresh; }")
+        assert page.evaluate("page === 4 && state.run_page.total === 1000")
         for width in (320, 390):
             mobile(browser, base, team, width)
         assert not errors, errors
         print(
-            "Actual Chromium: overview 10/1000, global archived count 1000, 20/1000 records, old evidence, 320/390 viewer, full fallback, cursor and stale-response races passed"
+            "Actual Chromium: overview 10/1000, global archived count 1000, 20/1000 records, old evidence, fresh audit 100/125, 320/390 viewer, full fallback, cursor and stale-response races passed"
         )
         page.close()
         browser.close()
@@ -266,7 +319,7 @@ if __name__ == "__main__":
             else:
                 raise RuntimeError("Isolated UI server unavailable")
             seed(data)
-            check(base, json.loads((Path(data) / "team.json").read_text()))
+            check(base, json.loads((Path(data) / "team.json").read_text()), data)
         finally:
             proc.terminate()
             proc.wait(timeout=10)
