@@ -86,20 +86,24 @@ function searchTasks(event) {
   runLoading();
   runDelay = event.isComposing ? null : setTimeout(load, 200);
 }
+// A refresh of the full state is valid across all panels sharing it.
+function dataView() {
+  return page === 0 ? "overview" : page === 4 ? "records" : "full";
+}
 async function load(background = false) {
-  const serial = ++loadSerial, target = page;
-  if (target === 4) {
+  const serial = ++loadSerial, target = dataView();
+  if (target === "records") {
     clearTimeout(runDelay);
     runDelay = null;
     runBusy = true;
     if (!background) runLoading();
   }
   try {
-    const next = target === 4
+    const next = target === "records"
       ? await api("run-history", { q: $("search").value.trim(), limit: runLimit, ...runCursor })
-      : await api(target === 0 ? "state?limit=10" : "state");
+      : await api(target === "overview" ? "state?limit=10" : "state");
     // Old requests must never replace the data for a newly selected view.
-    if (serial !== loadSerial || target !== page) return;
+    if (serial !== loadSerial || target !== dataView()) return;
     if (next.run_page?.start === 0 && next.run_page.end === Math.min(runLimit, next.run_page.total)) runCursor = {};
     state = next;
     syncTime = new Date().toISOString();
@@ -109,9 +113,9 @@ async function load(background = false) {
     $("err").textContent = "";
     render();
   } catch (e) {
-    if (serial !== loadSerial || target !== page) return;
+    if (serial !== loadSerial || target !== dataView()) return;
     $("bad").textContent = $("err").textContent = "同步失败 · " + e.message;
-    if (target === 4)
+    if (target === "records")
       $("body").innerHTML = '<section class="row"><button onclick="load()">重试</button><button onclick="turnRuns()">返回首页</button></section>';
   } finally {
     if (serial === loadSerial) runBusy = false;

@@ -149,6 +149,24 @@ def check(base, team):
         page.wait_for_function(
             "() => page === 5 && !state.run_page && state.tasks.length === 1000"
         )
+        # Full panels share a refresh even when the user navigates mid-request.
+        pending = []
+        page.route(base + "/api/state", lambda route: pending.append(route), times=1)
+        with page.expect_request(base + "/api/state"):
+            page.evaluate("() => { window.fullRefresh = load() }")
+        tab("任务队列")
+        queued = dict(
+            full_form["tasks"][0],
+            id="queued",
+            run=None,
+            title="new queued task",
+            status="queued",
+        )
+        pending[0].fulfill(
+            status=200, json=dict(full_form, tasks=[queued, *full_form["tasks"]])
+        )
+        page.evaluate("window.fullRefresh")
+        assert page.evaluate("page === 1 && Q.some(t => t.id === 'queued')")
         with page.expect_response(compact):
             page.locator("nav").get_by_role(
                 "button", name="工作总览", exact=True
