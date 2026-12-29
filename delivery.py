@@ -8,6 +8,22 @@ import urllib.error
 import uuid
 
 
+REPORT_LIMIT = 256 * 1024
+
+
+def report_error(report):
+    """One wire contract for the API and the standalone worker."""
+    if not isinstance(report, str):
+        return 422, "报告须为文本"
+    try:
+        size = len(report.encode("utf-8"))
+    except UnicodeEncodeError:
+        return 422, "报告包含无效 Unicode 字符"
+    if size > REPORT_LIMIT:
+        return 413, "报告超过 256 KiB"
+    return None
+
+
 def atomic(path, data):
     temp = path.with_name("." + uuid.uuid4().hex + ".tmp")
     fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)

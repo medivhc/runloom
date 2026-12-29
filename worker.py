@@ -79,6 +79,20 @@ def learning_text(learning):
     )
 
 
+class RejectedReport(Exception):
+    """A fixed local diagnostic, safe to include alongside a verified receipt."""
+
+
+def isolate_report(folder, n, data, problem):
+    # JSON escapes preserve lone surrogates that cannot be written as UTF-8.
+    name = f"{n}.report-rejected-{uuid.uuid4().hex}.json"
+    delivery.atomic(
+        folder / name,
+        json.dumps({"verdict": data["verdict"], "report": data["report"]}).encode(),
+    )
+    return f"{problem[1]}。原件已保存在执行机 {name}，请核查后再重试。"
+
+
 def execute(job, cfg, base):
     usage.set(None)
     records = []  # Only the current adapter can supply a verified receipt.
@@ -352,7 +366,13 @@ def execute(job, cfg, base):
             if res.returncode:
                 raise ValueError("执行命令失败")
             data = json.loads(res.stdout)
-        if not valid(data["verdict"]) or not data["report"].strip():
+        if not valid(data["verdict"]) or not isinstance(data["report"], str):
+            raise ValueError("报告无效")
+        # Check the assembled report, including adapter receipts, before
+        # parsing findings, auto-committing a change or publishing lessons.
+        if problem := delivery.report_error(data["report"]):
+            raise RejectedReport(isolate_report(folder, n, data, problem))
+        if not data["report"].strip():
             raise ValueError("报告无效")
         if requires_triage(
             p, data["report"], rework=job.get("triage_required")
@@ -416,15 +436,23 @@ def execute(job, cfg, base):
             detail,
         ):
             detail = ""
+        if isinstance(e, RejectedReport):
+            detail = str(e)
         out.update(
             verdict="BLOCKED",
             report=f"{type(e).__name__}，请核查执行机 runs/{job['run']} 第 {n} 轮、路由及 Git 状态。"
             + detail,
         )
-        if p == "review" or (p == "re-verify" and job.get("triage_required")):
+        triage = p == "review" or (p == "re-verify" and job.get("triage_required"))
+        if triage:
             out["report"] += "\nTRIAGE: open=1"
         if records:
             out["report"] += "\n---\n执行机记录，模型审阅未完成。\n" + records[-1]
+        # Error details or a receipt can themselves exceed the wire contract.
+        if problem := delivery.report_error(out["report"]):
+            out["report"] = isolate_report(folder, n, out, problem)
+            if triage:
+                out["report"] += "\nTRIAGE: open=1"
     if usage.get() is not None:
         out["usage"] = usage.get()
     # Even a claim rejected before workspace creation has a durable local

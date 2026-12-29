@@ -8,7 +8,8 @@ from fastapi import HTTPException
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Scope, Receive, Send
 
-REPORT_LIMIT = 256 * 1024
+from delivery import REPORT_LIMIT, report_error
+
 INGEST_LIMIT = 1024 * 1024
 
 
@@ -49,15 +50,8 @@ class BodyLimit:
 
 
 def check_report(body: dict) -> None:
-    report = body.get("report")
-    if not isinstance(report, str):
-        raise HTTPException(422, "报告须为文本")
-    try:
-        size = len(report.encode("utf-8"))
-    except UnicodeEncodeError:
-        raise HTTPException(422, "报告包含无效 Unicode 字符")
-    if size > REPORT_LIMIT:
-        raise HTTPException(413, "报告超过 256 KiB")
+    if problem := report_error(body.get("report")):
+        raise HTTPException(*problem)
 
 
 def init(q: Callable) -> None:
