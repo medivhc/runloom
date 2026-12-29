@@ -67,7 +67,7 @@ def check(base, team):
         with page.expect_response(complete) as response:
             page.locator("nav").get_by_role("button", name="运行记录", exact=True).click()
         assert len(response.value.json()["tasks"]) == 1000
-        page.get_by_text("historical 0000", exact=True).wait_for()
+        page.locator("#body").get_by_text("historical 0000", exact=True).wait_for()
         with page.expect_response(compact):
             page.locator("nav").get_by_role("button", name="工作总览", exact=True).click()
         page.locator(".stats article").nth(3).get_by_text("1000", exact=True).wait_for()
@@ -87,12 +87,12 @@ def check(base, team):
         assert len(delayed) == 1
         with page.expect_response(complete):
             page.locator("nav").get_by_role("button", name="运行记录", exact=True).click()
-        page.get_by_text("historical 0000", exact=True).wait_for()
+        page.locator("#body").get_by_text("historical 0000", exact=True).wait_for()
         with page.expect_response(compact):
             delayed[0].fulfill(status=200, json=compact_initial)
         page.wait_for_timeout(100)
         assert page.evaluate("page === 4 && !state.history_page")
-        assert page.get_by_text("historical 0000", exact=True).is_visible()
+        assert page.locator("#body").get_by_text("historical 0000", exact=True).is_visible()
         assert not errors, errors
         print("Actual Chromium: overview 10/1000, global archived count 1000, legacy full history, old dependency and stale-response race checked")
         page.close()
