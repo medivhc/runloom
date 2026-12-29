@@ -293,3 +293,24 @@ def test_non_file_and_unknown_phase(split):
         )
     with pytest.raises(ValueError, match="invalid evidence history"):
         rehearse(db, worker_roots=roots)
+
+
+def test_queue_cycle_across_states_preserves_worker_checks(split):
+    db, a, b = split
+    roots = {"worker:runloom": b}
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("insert into tasks values('q','S','queued','b',null)")
+        conn.execute("insert into queue_order values('q',1)")
+        conn.execute("update tasks set dep='q' where id='b'")
+    before = db.read_bytes()
+    checked = ledger.verify(db, a, worker_roots=roots)
+    assert not checked["ok"]
+    assert len(checked["evidence"]) == 2
+    assert any("dependency cycle" in e for e in checked["errors"])
+    with pytest.raises(ValueError, match="dependency cycle"):
+        rehearse(db, a, worker_roots=roots)
+    (b / "b" / "1-develop-report.md").write_text("changed")
+    errors = ledger.verify(db, a, worker_roots=roots)["errors"]
+    assert any("dependency cycle" in e for e in errors)
+    assert "b/1 file mismatch" in errors
+    assert db.read_bytes() == before
