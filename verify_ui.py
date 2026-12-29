@@ -13,19 +13,61 @@ import httpx
 from playwright.sync_api import sync_playwright
 
 
-def mobile_cost_warning(page, missing):
-    warning = page.locator("#quotaMissing.notice.warn")
-    if not missing:
-        assert not warning.count()
-        return
-    assert warning.locator("strong").inner_text() == f"{missing} 个阶段未上报费用"
-    assert "实际费用可能更高" in warning.inner_text()
-    assert warning.evaluate("""el => {
+def cost_snapshot(page):
+    # A compact response replaces #body. Resolve and measure the same live node
+    # in one browser task, without keeping an element handle across that render.
+    return page.evaluate("""() => {
+        const el = document.querySelector("#quotaMissing.notice.warn");
+        if (!el) return null;
         const box = el.getBoundingClientRect();
-        return box.width > 0 && box.height > 0 && box.left >= 0 && box.top >= 0
-            && box.right <= innerWidth && box.bottom <= innerHeight
-            && el.scrollWidth <= el.clientWidth;
+        return {
+            title: document.getElementById("title").textContent,
+            tab: document.querySelector("#tabs > [aria-current=page]")?.textContent,
+            compact: !!state.history_page,
+            count: el.querySelector("strong")?.innerText, text: el.innerText,
+            rect: box.toJSON(), viewport: [innerWidth, innerHeight],
+            scroll: [scrollX, scrollY], widths: [el.scrollWidth, el.clientWidth],
+            visible: box.width > 0 && box.height > 0 && box.left >= 0 && box.top >= 0
+                && box.right <= innerWidth && box.bottom <= innerHeight
+                && el.scrollWidth <= el.clientWidth
+        };
     }""")
+
+
+def mobile_cost_warning(snapshot, missing):
+    if not missing:
+        assert snapshot is None, snapshot
+        return
+    assert snapshot and snapshot["tab"] == "总览" and snapshot["title"] == "工作总览", snapshot
+    assert snapshot["count"] == f"{missing} 个阶段未上报费用", snapshot
+    assert "实际费用可能更高" in snapshot["text"], snapshot
+    assert snapshot["visible"], snapshot
+
+
+def mobile_overview_return(page, base):
+    # Reproduce Gantt -> overview with a pending compact request. Check both
+    # the provisional view and the committed response, even on fast runners.
+    url = base + "/api/state?limit=10"
+    before = []
+
+    def capture(route):
+        try:
+            before.append(cost_snapshot(page))
+        finally:
+            route.continue_()
+
+    page.route(url, capture, times=1)
+    with page.expect_response(url) as response:
+        page.locator("#tabs > button").first.click()
+    assert response.value.ok
+    assert len(before) == 1
+    mobile_cost_warning(before[0], 1)
+    assert not before[0]["compact"], before[0]
+    page.wait_for_function("() => page === 0 && !!state.history_page")
+    after = cost_snapshot(page)
+    mobile_cost_warning(after, 1)
+    assert after["compact"], after
+    print("Gantt to overview cost warning", before[0], after)
 
 
 def mobile_primary_tabs(page):
@@ -50,7 +92,7 @@ def mobile_missing(browser, base, token, errors, *, owner):
     page.fill("#auth input", token)
     page.tap("#auth button")
     page.wait_for_selector("#quotaMissing")
-    mobile_cost_warning(page, 1)
+    mobile_cost_warning(cost_snapshot(page), 1)
     assert page.get_by_text("设置额度", exact=True).count() == int(owner)
     mobile_primary_tabs(page)
     page.tap("#tabs > button:nth-child(2)")
@@ -76,7 +118,7 @@ def mobile_order(browser, base, token, errors):
     page.fill("#auth input", token)
     page.tap("#auth button")
     page.wait_for_selector("#tabs > button")
-    mobile_cost_warning(page, 0)
+    mobile_cost_warning(cost_snapshot(page), 0)
     mobile_primary_tabs(page)
     page.tap("#tabs > button:nth-child(2)")
     assert page.evaluate(
@@ -336,8 +378,7 @@ def check(base, team):
         page.wait_for_selector(".track .blocked")
         page.wait_for_selector(".track .waiting")
         page.set_viewport_size({"width": 390, "height": 844})
-        page.locator("#tabs > button").first.click()
-        mobile_cost_warning(page, 1)
+        mobile_overview_return(page, base)
         mobile_missing(browser, base, team["owner"], errors, owner=True)
         mobile_missing(browser, base, team["viewer"], errors, owner=False)
         print("Missing-cost warning and read-only permission checked at 390/320 px touch viewports")
