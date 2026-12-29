@@ -19,8 +19,11 @@ def route(q: Callable, actor: str, phase: str) -> str | None:
     return routes.get(phase, routes.get("default"))
 
 
-def bind(q: Callable, actor: str, run: str, phase: str) -> None:
-    q("insert or replace into claim_routes values(?,?)", (run, route(q, actor, phase)))
+def bind(q: Callable, actor: str, run: str, phase: str, trusted_routes) -> str | None:
+    reported = route(q, actor, phase)
+    model = trusted_routes.expected(actor, phase) if trusted_routes.enforced else reported
+    q("insert or replace into claim_routes values(?,?)", (run, model))
+    return model
 
 
 def submit(
@@ -35,6 +38,7 @@ def submit(
     decision: Callable,
     nextphase: Callable,
     chain: Callable,
+    trusted_routes,
 ) -> bool | str | JSONResponse:
     ticket = b.get("delivery")
     if ticket is not None:
@@ -75,7 +79,12 @@ def submit(
         422,
     )
     pinned = q("select model from claim_routes where run=?", (r["id"],)).fetchone()
-    if not pinned or pinned[0] != m or route(q, a, p) != m:
+    if (
+        not pinned
+        or pinned[0] != m
+        or route(q, a, p) != m
+        or (trusted_routes.enforced and trusted_routes.expected(a, p) != m)
+    ):
         # Returning instead of raising preserves the audit record in this transaction.
         audit(q, a, "拒绝交卷 · 模型路由不符 " + p, r["id"])
         return JSONResponse(
@@ -130,6 +139,7 @@ def submit(
             at=now(),
             by=a,
             model=m,
+            route_authority=trusted_routes.mode,
             session=b["session"],
             weak=weak,
             triage_open=opened,
