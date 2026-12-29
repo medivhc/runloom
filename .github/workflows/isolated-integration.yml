@@ -1,19 +1,24 @@
-name: Runloom release admission integration
+name: Runloom isolated integration
 on:
   pull_request:
-    branches: [dot/runloom-server-route-policy]
+    branches: [main]
+  push:
+    branches: [main]
 permissions:
   contents: read
 jobs:
   actual-offline-switch:
-    if: github.repository == 'medivhc/runloom' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/runloom-release-admission'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - name: Record exact tested checkout
+        run: |
+          git rev-parse HEAD
+          git rev-parse HEAD^{tree}
+          git log -1 --format='%P'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
