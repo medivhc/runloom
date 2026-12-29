@@ -341,11 +341,11 @@ PROGRESS = {
 }
 
 
-def project_view(q, ts, agents):
+def project_view(q, projects, agents):
     policies = {r["name"]: dict(r) for r in q("select * from projects")}
     names = (
         set(policies)
-        | {t["project"] for t in ts}
+        | {t["project"] for t in projects}
         | {p for a in agents for p in a["projects"]}
     )
     return [
@@ -487,7 +487,15 @@ def api(
             return issue_intake.reconfirm(q, a, b)
         if op.startswith("issues/"):
             return issue_intake.handle(q, a, op, b)
-        ts = tasks(q)
+        pagination = None
+        if op in ("state", "queue"):
+            check(role in ("owner", "member", "viewer"), "无权限", 403)
+            if op == "state":
+                pagination = dashboard_history.query(request.query_params)
+        if pagination:
+            ts, info = dashboard_history.page(q, *pagination)
+        else:
+            ts = tasks(q)
         if op in ("state", "queue", "self/grant") and role == "owner":
             self_scope.annotate(q, ts, self_scope.current(q))
         if role == "coordinator" and op == "agent/report":
@@ -545,22 +553,25 @@ def api(
                             t["web_retry"] = retry["id"]
                             t["web_granted"] = retry["policy"] == policy["key"]
         if op == "state" or op == "queue":
-            check(role in ("owner", "member", "viewer"), "无权限", 403)
             if op == "queue":
                 return [t for t in ts if t["status"] == "queued"]
-            pagination = dashboard_history.query(request.query_params)
-            rs = rows(q, "select id,phase,worker,started,history from runs")
-            quota = api_policy.summarize(rs, api_policy.setting(q, "quota"))
             agents = agent_view(q)
-            ds = rows(
-                q,
-                "select d.*,r.at resolved from decisions d left join resolution_times r using(id) order by created desc",
-            )
+            window = api_policy.setting(q, "quota")
             history = {}
-            visible = ts
             if pagination:
-                visible, rs, ds, info = dashboard_history.project(ts, rs, ds, *pagination)
+                rs, ds = dashboard_history.related(q, ts)
+                usage = dashboard_history.PageUsage(rs)
+                overview = evolution.overview(q, decode=usage.decode)
+                info["model_usage"], quota = usage.totals(q, window)
                 history["history_page"] = info
+            else:
+                rs = rows(q, "select id,phase,worker,started,history from runs")
+                quota = api_policy.summarize(rs, window)
+                ds = rows(
+                    q,
+                    "select d.*,r.at resolved from decisions d left join resolution_times r using(id) order by created desc",
+                )
+                overview = evolution.overview(q)
             return dict(
                 **history,
                 actor=a,
@@ -571,10 +582,12 @@ def api(
                 web_policy=policy,
                 self_scope=self_scope.current(q) if role == "owner" else None,
                 watches=rows(q, "select * from watches"),
-                evolution=evolution.overview(q),
+                evolution=overview,
                 agents=agents,
-                projects=project_view(q, ts, agents),
-                tasks=visible,
+                projects=project_view(
+                    q, overview["diagnostics"] if pagination else ts, agents
+                ),
+                tasks=ts,
                 runs=rs,
                 decisions=ds,
                 events=rows(q, "select * from audit order by rowid desc limit 100"),

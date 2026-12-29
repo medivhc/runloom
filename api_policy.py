@@ -93,30 +93,49 @@ def configure(q: Callable, op: str, body: dict) -> bool | dict:
     return value
 
 
+def stage_summaries(events):
+    history = []
+    for event in events:
+        summary = {
+            k: event.get(k)
+            for k in ("phase", "model", "weak", "at", "started", "verdict", "usage")
+        }
+        summary["route_authority"] = event.get("route_authority", "worker-reported")
+        summary["report_chars"] = len(event["report"])
+        history.append(summary)
+    return history
+
+
+class Quota:
+    def __init__(self, window):
+        self.window = window
+        self.used = 0.0
+        self.missing = 0
+
+    def add(self, at, usage):
+        if self.window and self.window["start"] <= at < self.window["reset"]:
+            cost = (usage or {}).get("usd")
+            if cost is None:
+                self.missing += 1
+            else:
+                self.used += cost
+
+    def summary(self):
+        if self.window:
+            return dict(
+                **self.window,
+                used=self.used,
+                missing=self.missing,
+                percent=100 * self.used / self.window["limit"],
+                expired=datetime.now(timezone.utc).isoformat() >= self.window["reset"],
+            )
+
+
 def summarize(runs: list[dict], window: dict | None) -> dict | None:
-    used, missing = 0.0, 0
+    quota = Quota(window)
     for run in runs:
-        history = []
-        for event in json.loads(run["history"]):
-            summary = {
-                k: event.get(k)
-                for k in ("phase", "model", "weak", "at", "started", "verdict", "usage")
-            }
-            summary["route_authority"] = event.get("route_authority", "worker-reported")
-            summary["report_chars"] = len(event["report"])
-            history.append(summary)
-            if window and window["start"] <= event["at"] < window["reset"]:
-                cost = (event.get("usage") or {}).get("usd")
-                if cost is None:
-                    missing += 1
-                else:
-                    used += cost
-        run["history"] = history
-    if window:
-        return dict(
-            **window,
-            used=used,
-            missing=missing,
-            percent=100 * used / window["limit"],
-            expired=datetime.now(timezone.utc).isoformat() >= window["reset"],
-        )
+        run["history"] = stage_summaries(json.loads(run["history"]))
+        if window:
+            for event in run["history"]:
+                quota.add(event["at"], event["usage"])
+    return quota.summary()
