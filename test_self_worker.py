@@ -169,7 +169,8 @@ def test_change_after_registration(tmp_path, monkeypatch):
 
     task = dict(id="x", title="mock", project=PROJECT, grade="S", self_granted=True)
     task["self_binding"] = binding(task, cfg["self_scope"])
-    job = dict(run="test", lease="mock", phase="develop", task=task, history=[])
+    job = dict(run="test", lease="mock", phase="develop", task=task, history=[],
+               model=cfg["routes"]["default"]["model"], route_authority="worker-reported")
     (tmp_path / "acceptance.py").write_text("print('changed')")
     result = worker.execute(job, cfg, tmp_path / "runs")
     assert result["verdict"] == "BLOCKED" and "scope changed" in result["report"]

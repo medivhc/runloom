@@ -74,6 +74,8 @@ def test_worker_route(tmp_path, monkeypatch):
         lease="token",
         history=[],
         phase="review",
+        model=g.route,
+        route_authority="worker-reported",
         task=dict(title="sample", project="demo", grade="S"),
     )
     cfg = dict(
@@ -191,6 +193,8 @@ def test_malformed_answer_is_blocked_and_metered(tmp_path, monkeypatch):
         lease="token",
         history=[],
         phase="evidence",
+        model=g.route,
+        route_authority="worker-reported",
         task=dict(title="review", project="demo", grade="S"),
     )
     cfg = dict(

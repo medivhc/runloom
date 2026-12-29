@@ -16,6 +16,8 @@ def sample(tmp_path, monkeypatch):
         run="cross",
         lease="fixture",
         phase="develop",
+        model=go_review.route,
+        route_authority="worker-reported",
         history=[],
         task=dict(project="demo", grade="S", title="two modules"),
     )
@@ -46,7 +48,9 @@ def test_cross_module_blind_review_and_policy_pin(sample, monkeypatch):
     )
     assert not worker.git(cfg["projects"]["demo"], "status", "--porcelain")
     job.update(
-        phase="review", history=[dict(result, phase="develop", report="developer-only")]
+        phase="review",
+        model=go_review.alternate,
+        history=[dict(result, phase="develop", report="developer-only")],
     )
     result = worker.execute(job, cfg, base)
     assert result["verdict"] == "PASS" and result["model"] == go_review.alternate
@@ -159,7 +163,7 @@ def test_suite_disclosure_only_in_authorized_evidence(sample, monkeypatch, allow
 
     monkeypatch.setattr(project_edit, "gate", gate)
     for n, phase in enumerate(("develop", "review", "evidence"), 1):
-        job["phase"] = phase
+        job.update(phase=phase, model=go_review.alternate if phase == "review" else go_review.route)
         result = worker.execute(job, cfg, base)
         assert result["verdict"] == "PASS"
         job["history"].append(dict(result, phase=phase))
@@ -202,7 +206,7 @@ def test_unapproved_disclosure_fails_closed(sample, monkeypatch, bad):
     if bad == "late":
         result = worker.execute(job, cfg, base)
         assert result["verdict"] == "PASS"
-        job.update(phase="evidence", history=[dict(result, phase="develop")])
+        job.update(phase="evidence", model=go_review.route, history=[dict(result, phase="develop")])
     script = Path(policy["acceptance"])
     if bad == "oversize":
         script.write_bytes(b"x" * (project_edit.PUBLIC_SUITE_LIMIT + 1))
@@ -228,7 +232,7 @@ def test_evidence_only_grant_bound_to_prior_run_and_stage(sample, monkeypatch):
     cfg, job, base = sample
     monkeypatch.setattr(project_edit, "gate", fake_gate)
     for phase in ("develop", "review", "evidence"):
-        job["phase"] = phase
+        job.update(phase=phase, model=go_review.alternate if phase == "review" else go_review.route)
         result = worker.execute(job, cfg, base)
         assert result["verdict"] == "PASS"
         job["history"].append(dict(result, phase=phase))
@@ -261,11 +265,11 @@ def test_bound_receipt_survives_review_error(sample, monkeypatch):
     cfg, job, root = sample
     monkeypatch.setattr(project_edit, "gate", fake_gate)
     for phase in ("develop", "review"):
-        job["phase"] = phase
+        job.update(phase=phase, model=go_review.alternate if phase == "review" else go_review.route)
         r = worker.execute(job, cfg, root)
         assert r["verdict"] == "PASS"
         job["history"].append(dict(r, phase=phase))
-    job.update(phase="evidence", receipt="fake", machine_record="fake")
+    job.update(phase="evidence", model=go_review.route, receipt="fake", machine_record="fake")
 
     def timed_out(*a):
         raise TimeoutError("secret response")
@@ -294,7 +298,7 @@ def test_unbound_machine_gate_stops_before_model(sample, monkeypatch, field):
     monkeypatch.setattr(project_edit, "gate", fake_gate)
     first = worker.execute(job, cfg, root)
     assert first["verdict"] == "PASS"
-    job.update(phase="review", history=[dict(first, phase="develop")])
+    job.update(phase="review", model=go_review.alternate, history=[dict(first, phase="develop")])
 
     def missing(*args):
         data = fake_gate(*args)
