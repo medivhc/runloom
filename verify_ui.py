@@ -164,6 +164,41 @@ def forecast_and_age(page):
     assert all(result.values()), result
 
 
+def review_return(browser, base, team, post, errors):
+    post("tasks", "owner", title="rework fixture", project="probe", grade="S", eta=1)
+    for phase, report in (("develop", "change"), ("review", "TRIAGE: open=1\n- [ ] regression")):
+        job = post("claim", "worker", projects=["probe"])
+        assert job["phase"] == phase
+        post("result", "worker", run=job["run"], lease=job["lease"], session=phase,
+             model=job["model"], verdict="PASS", report=report)
+    for role, width in (("viewer", 320), ("owner", 390)):
+        page = browser.new_page(viewport={"width": width, "height": 844}, is_mobile=True, has_touch=True)
+        page.set_default_timeout(7000)
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(base)
+        page.fill("#auth input", team[role])
+        page.tap("#auth button")
+        page.tap("#tabs > button:nth-child(4)")
+        row = page.locator("#body .row").filter(has_text="rework fixture")
+        row.get_by_text("查看证据", exact=True).wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        action = row.get_by_role("button", name="退回修复")
+        if role == "viewer":
+            assert action.count() == 0
+        else:
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            action.tap()
+            assert post("runs/" + job["run"], "owner")["status"] == "awaiting_decision"
+            page.once("dialog", lambda dialog: dialog.accept())
+            action.tap()
+            row.wait_for(state="detached")
+            run = post("runs/" + job["run"], "owner")
+            assert run["phase"] == "fix" and not run["pending"]
+            assert any(e["event"] == "决策 · 退回修复" for e in run["events"])
+        page.close()
+    print("Review return passed at 320/390px: viewer excluded, owner cancel and confirm, same run and audit")
+
+
 def check(base, team):
     def post(op, actor, **data):
         response = httpx.post(
@@ -418,6 +453,7 @@ def check(base, team):
         subtitle = page.inner_text("#subtitle")
         assert "180 秒" in subtitle and "45 秒" not in subtitle, subtitle
         print("Agent center shows the server heartbeat timeout", subtitle)
+        review_return(browser, base, team, post, errors)
         assert not errors, errors
         print(
             "Touch reorder, quota thresholds, freshness, weak review, decision age, reduced motion and Gantt lanes passed in Chromium emulation"

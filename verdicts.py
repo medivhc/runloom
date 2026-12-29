@@ -115,6 +115,19 @@ def _list_status(line):
     return None
 
 
+def _triage_marker(title):
+    marker = _TRIAGE.fullmatch(title)
+    return marker if marker and (not marker[1] or _count_candidate(marker[1])) else None
+
+
+def requires_triage(phase, report, *, rework=False):
+    """Plain legacy rechecks are compatible until the owner requests a fix."""
+    return phase == "review" or (
+        phase == "re-verify"
+        and (rework or any(_triage_marker(_heading_text(line)[0]) for line in _review_lines(report)))
+    )
+
+
 def triage_open(report: str) -> int | None:
     """One count and consistent explicit dispositions; never infer free-text intent."""
     lines = list(_review_lines(report))
@@ -125,8 +138,8 @@ def triage_open(report: str) -> int | None:
     table = None  # (status column, width, separator seen)
     for line in lines:
         title, heading = _heading_text(line)
-        marker = _TRIAGE.fullmatch(title)
-        if marker and (not marker[1] or _count_candidate(marker[1])):
+        marker = _triage_marker(title)
+        if marker:
             if table is not None and not table[2]:
                 return None
             inside = True

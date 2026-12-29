@@ -15,7 +15,7 @@ import urllib.error
 
 from ledger import files
 from route_policy import valid_model_label
-from verdicts import ACCEPTED, triage_open, valid
+from verdicts import ACCEPTED, requires_triage, triage_open, valid
 import monitoring
 import delivery
 
@@ -170,11 +170,16 @@ def execute(job, cfg, base):
             "contract-review": "独立审查规格完整性与可判定性。",
             "develop": "实现需求，自测并列出变更与边界。",
             "review": "独立盲评差异，按严重性编号，报告必须含独立一行 TRIAGE: open=N，N 为开放项数量（十进制非负整数），逐项列明处置建议。有待修问题返回 CHANGES_REQUESTED。",
-            "fix": "按编号修复并自测。无问题则核查回归。",
+            "fix": "按编号修复评审和复验中的开放项并自测。无问题则核查回归。",
             "re-verify": "逐项复验修复与回归。",
             "product-review": "从用户角度验证实际行为。",
             "evidence": "按验收标准逐项 PASS/FAIL/NOT_RUN，给证据、接线核查、教训与改进建议。未验证返回 PARTIAL。如有可复用且有证据的项目经验，在报告中单独一行写 LESSON: 后跟不超过 240 字的摘要，禁止敏感信息。",
         }
+        if p == "re-verify" and job.get("triage_required"):
+            instructions[p] += (
+                "负责人已退回修复。按评审编号逐项核对，必须独立一行填写 TRIAGE: open=N，"
+                "如实列出未关闭项及处理结果。有待修问题返回 CHANGES_REQUESTED。"
+            )
         reports = {
             x["phase"]: x["report"]
             for x in h
@@ -349,7 +354,9 @@ def execute(job, cfg, base):
             data = json.loads(res.stdout)
         if not valid(data["verdict"]) or not data["report"].strip():
             raise ValueError("报告无效")
-        if p == "review" and triage_open(data["report"]) is None:
+        if requires_triage(
+            p, data["report"], rework=job.get("triage_required")
+        ) and triage_open(data["report"]) is None:
             # Keep the rejected structured report local, including project
             # adapters that do not otherwise emit a raw model response.
             delivery.atomic(
@@ -414,7 +421,7 @@ def execute(job, cfg, base):
             report=f"{type(e).__name__}，请核查执行机 runs/{job['run']} 第 {n} 轮、路由及 Git 状态。"
             + detail,
         )
-        if p == "review":
+        if p == "review" or (p == "re-verify" and job.get("triage_required")):
             out["report"] += "\nTRIAGE: open=1"
         if records:
             out["report"] += "\n---\n执行机记录，模型审阅未完成。\n" + records[-1]

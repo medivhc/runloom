@@ -1,3 +1,18 @@
+function decisionRow(d) {
+  const task = state.tasks.find((t) => t.run === d.run);
+  const history = state.runs.find((r) => r.id === d.run)?.history;
+  const path = "decisions/" + d.id + "/resolve";
+  const fix = owner && d.can_request_fix
+    ? `<button onclick="if(confirm('将开放项退回原执行机修复，完成后再次复验？'))act('${path}',{choice:'request_fix'})">退回修复</button>`
+    : "";
+  return `<div class=row><div class=grow><strong>${esc(task.title)}</strong><br>
+    ${esc(d.reason)} · ${fmt(d.created)} ${decisionWait(d.created)} ${weakTag(history)}</div>
+    <button onclick="details('${d.run}')">查看证据</button>
+    ${fix}
+    ${owner ? `<button onclick="if(confirm('确认放弃本次运行？'))act('${path}',{choice:'drop'})">放弃</button>
+      <button class=main onclick="act('${path}',{choice:'approve'})">批准 → ${d.target === "done" ? "归档" : phaseName(d.target)}</button>` : ""}</div>`;
+}
+
 function render() {
   owner = state.actor.split(":")[0] === "owner";
   const panel = state.run_page ?? state.audit_page;
@@ -97,7 +112,7 @@ function render() {
             ? ideaRow(d.proposal)
             : d.goal
               ? goalRow(d.goal)
-              : `<div class=row><div class=grow><strong>${esc(state.tasks.find((t) => t.run == d.run).title)}</strong><br>${esc(d.reason)} · ${fmt(d.created)} ${decisionWait(d.created)} ${weakTag(state.runs.find((r) => r.id === d.run)?.history)}</div><button onclick="details('${d.run}')">查看证据</button>${owner ? `<button onclick="if(confirm('确认放弃本次运行？'))act('decisions/${d.id}/resolve',{choice:'drop'})">放弃</button><button class=main onclick="act('decisions/${d.id}/resolve',{choice:'approve'})">批准 → ${d.target === "done" ? "归档" : phaseName(d.target)}</button>` : ""}</div>`,
+              : decisionRow(d),
         ),
       ),
     runRecords,

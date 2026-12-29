@@ -135,6 +135,7 @@ def claim(
         lease=token,
         attempt=attempt,
         model=model,
+        triage_required=r["phase"] == "review" or submissions.owner_recheck(q, r["id"], r["phase"]),
         route_authority=trusted_routes.mode,
         history=json.loads(r["history"]),
         learning=evolution.context(q, r["id"], t),

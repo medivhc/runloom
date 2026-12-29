@@ -86,7 +86,7 @@ def signal(x):
         return x["verdict"]
     if x["phase"] == "evidence" and gate_summary_only(x["report"]):
         return "NOT_RUN"
-    if x["phase"] == "review" and triage_open(x["report"]):
+    if x["phase"] in ("review", "re-verify") and triage_open(x["report"]):
         return "TRIAGE"
     if re.search(r"(?m)^LESSON: .+", x["report"]):
         return "LESSON"
