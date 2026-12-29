@@ -28,6 +28,10 @@ const $ = (id) => document.getElementById(id),
 let syncTime,
   state,
   loadSerial = 0,
+  runLimit = 20,
+  runCursor = {},
+  runDelay,
+  runBusy = false,
   page = 0,
   token = sessionStorage.token,
   drag,
@@ -36,7 +40,8 @@ let syncTime,
   R,
   D,
   run = (t) => state.runs.find((r) => r.id === t.run),
-  task = (id) => state.tasks.find((t) => t.id === id),
+  task = (id) => state.tasks.find((t) => t.id === id) ??
+    state.run_page?.dependencies.find((t) => t.id === id),
   wait = (t) => t.dep && task(t.dep)?.status !== "done";
 async function api(path, b) {
   let r = await fetch("/api/" + path, {
@@ -60,12 +65,42 @@ $("auth").onsubmit = (e) => {
   token = e.target[0].value;
   load();
 };
-async function load() {
-  const serial = ++loadSerial, compact = page === 0;
+function runLoading() {
+  $("err").textContent = "";
+  $("body").innerHTML = '<div class=empty role=status>正在查询运行记录…</div>';
+}
+function turnRuns(direction) {
+  const { next, previous } = state.run_page ?? {};
+  runCursor = direction === "after" ? { after: next }
+    : direction === "before" ? { before: previous } : {};
+  load();
+  window.scrollTo(0, 0);
+}
+function searchTasks(event) {
+  if (page !== 4) return render();
+  // Invalidate immediately, including the interval before the debounce fires.
+  ++loadSerial;
+  clearTimeout(runDelay);
+  runCursor = {};
+  runBusy = true;
+  runLoading();
+  runDelay = event.isComposing ? null : setTimeout(load, 200);
+}
+async function load(background = false) {
+  const serial = ++loadSerial, target = page;
+  if (target === 4) {
+    clearTimeout(runDelay);
+    runDelay = null;
+    runBusy = true;
+    if (!background) runLoading();
+  }
   try {
-    const next = await api(compact ? "state?limit=10" : "state");
+    const next = target === 4
+      ? await api("run-history", { q: $("search").value.trim(), limit: runLimit, ...runCursor })
+      : await api(target === 0 ? "state?limit=10" : "state");
     // Old requests must never replace the data for a newly selected view.
-    if (serial !== loadSerial || compact !== (page === 0)) return;
+    if (serial !== loadSerial || target !== page) return;
+    if (next.run_page?.start === 0 && next.run_page.end === Math.min(runLimit, next.run_page.total)) runCursor = {};
     state = next;
     syncTime = new Date().toISOString();
     sessionStorage.token = token;
@@ -74,8 +109,12 @@ async function load() {
     $("err").textContent = "";
     render();
   } catch (e) {
-    if (serial === loadSerial && compact === (page === 0))
-      $("bad").textContent = $("err").textContent = "同步失败 · " + e.message;
+    if (serial !== loadSerial || target !== page) return;
+    $("bad").textContent = $("err").textContent = "同步失败 · " + e.message;
+    if (target === 4)
+      $("body").innerHTML = '<section class="row"><button onclick="load()">重试</button><button onclick="turnRuns()">返回首页</button></section>';
+  } finally {
+    if (serial === loadSerial) runBusy = false;
   }
 }
 async function act(p, b = {}) {
@@ -224,10 +263,17 @@ function toggleTheme() {
 }
 function go(i) {
   if ($("extraTabs")) $("extraTabs").hidden = true;
+  clearTimeout(runDelay);
+  runBusy = false;
+  runCursor = {};
+  if (page === 4 || i === 4) {
+    ++loadSerial;
+    $("err").textContent = "";
+  }
   page = i;
   $("search").value = "";
   render();
-  if ((page === 0 && !state.history_page) || (page !== 0 && state.history_page))
+  if (page === 4 || state.run_page || (page === 0) !== !!state.history_page)
     load();
   window.scrollTo(0, 0);
 }

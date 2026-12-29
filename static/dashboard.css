@@ -769,3 +769,16 @@ button:disabled {
     scroll-behavior: auto !important;
   }
 }
+
+.runPager {
+  flex-wrap: wrap;
+}
+.runPager div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.runPager button {
+  padding: 8px 10px;
+  min-height: 44px;
+}

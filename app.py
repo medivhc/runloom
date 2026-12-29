@@ -7,6 +7,7 @@ import uuid
 import subprocess
 import sys
 import evolution
+import goal_tracking
 import api_policy
 import dashboard_history
 import issue_intake
@@ -488,15 +489,18 @@ def api(
         if op.startswith("issues/"):
             return issue_intake.handle(q, a, op, b)
         pagination = None
-        if op in ("state", "queue"):
+        if op in ("state", "queue", "run-history"):
             check(role in ("owner", "member", "viewer"), "无权限", 403)
             if op == "state":
                 pagination = dashboard_history.query(request.query_params)
-        if pagination:
+        if op == "run-history":
+            check(request.method == "POST", "需要查询请求", 405)
+            ts, rs, info = dashboard_history.run_page(q, b)
+        elif pagination:
             ts, info = dashboard_history.page(q, *pagination)
         else:
             ts = tasks(q)
-        if op in ("state", "queue", "self/grant") and role == "owner":
+        if op in ("state", "queue", "run-history", "self/grant") and role == "owner":
             self_scope.annotate(q, ts, self_scope.current(q))
         if role == "coordinator" and op == "agent/report":
             monitoring.watch(q, HEARTBEAT_TTL, audit)
@@ -505,6 +509,7 @@ def api(
         if op in (
             "state",
             "queue",
+            "run-history",
             "web/grant",
             "claim/web",
             "batch/preview",
@@ -552,6 +557,23 @@ def api(
                         ):
                             t["web_retry"] = retry["id"]
                             t["web_granted"] = retry["policy"] == policy["key"]
+        if op == "run-history":
+            # Same decision badge as navigation.js, without loading diagnostics.
+            info["pending_count"] = (
+                q("select count(*) from decisions where choice is null").fetchone()[0]
+                + q("select count(*) from proposals where status='pending'").fetchone()[0]
+                + sum(
+                    1 for goal in goal_tracking.tracked(q)
+                    if goal["status"] == "pending"
+                    or goal.get("progress", {}).get("can_accept")
+                    or goal.get("progress", {}).get("can_replan")
+                )
+            )
+            return dict(
+                actor=a, tasks=ts, runs=rs, run_page=info, web_policy=policy,
+                self_scope=self_scope.current(q) if role == "owner" else None,
+                viewer_reports=bool(api_policy.setting(q, "viewer-access")),
+            )
         if op == "state" or op == "queue":
             if op == "queue":
                 return [t for t in ts if t["status"] == "queued"]

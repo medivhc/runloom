@@ -2,7 +2,7 @@ function render() {
   owner = state.actor.split(":")[0] === "owner";
   Q = state.tasks.filter((t) => t.status == "queued");
   R = state.tasks.filter((t) => t.status == "running");
-  D = [
+  D = state.run_page ? [] : [
     ...state.decisions.filter((d) => !d.choice),
     ...state.evolution.proposals
       .filter((p) => p.status === "pending")
@@ -17,6 +17,7 @@ function render() {
         reason: (g.progress?.can_accept ? "总体验收" : g.progress?.can_replan ? "核对替代任务" : "目标拆解") + " · " + g.goal,
       })),
   ];
+  const pending = state.run_page?.pending_count ?? D.length;
   updateAge();
   mobileTabs();
   $("search").hidden = ![1, 4].includes(page);
@@ -39,7 +40,7 @@ function render() {
           : i === 6
             ? "<small>项目与记录</small>"
             : "") +
-        `<button class="${page === i ? "on" : ""}" onclick="go(${i})">${icon(i)}${pages[i]}${i === 3 && D.length ? " (" + D.length + ")" : ""}</button>`,
+        `<button class="${page === i ? "on" : ""}" onclick="go(${i})">${icon(i)}${pages[i]}${i === 3 && pending ? " (" + pending + ")" : ""}</button>`,
     )
     .join("");
   $("title").textContent = pages[page];
@@ -58,7 +59,8 @@ function render() {
   ][page];
   // A projected overview is not the full history for other panels.
   // Keep the selected tab visible, but never present truncated history as full.
-  if (state.history_page && page !== 0) {
+  if (page === 4 && !state.run_page) return runLoading();
+  if ((state.history_page && page !== 0) || (state.run_page && page !== 4)) {
     $("body").innerHTML = '<div class=empty role=status>正在读取完整视图…</div>';
     return;
   }
@@ -90,11 +92,7 @@ function render() {
               : `<div class=row><div class=grow><strong>${esc(state.tasks.find((t) => t.run == d.run).title)}</strong><br>${esc(d.reason)} · ${fmt(d.created)} ${decisionWait(d.created)} ${weakTag(state.runs.find((r) => r.id === d.run)?.history)}</div><button onclick="details('${d.run}')">查看证据</button>${owner ? `<button onclick="if(confirm('确认放弃本次运行？'))act('decisions/${d.id}/resolve',{choice:'drop'})">放弃</button><button class=main onclick="act('decisions/${d.id}/resolve',{choice:'approve'})">批准 → ${d.target === "done" ? "归档" : phaseName(d.target)}</button>` : ""}</div>`,
         ),
       ),
-    () =>
-      group(
-        "全部运行",
-        state.tasks.filter((t) => t.run && matches(t)).map((t) => row(t)),
-      ),
+    runRecords,
     () =>
       group(
         "采集时间",
@@ -176,3 +174,21 @@ function sourceAge(timestamp) {
   return `<span data-source-at="${esc(timestamp)}">${ageLabel(timestamp)}</span>`;
 }
 setInterval(updateAge, 1000);
+
+
+function runRecords() {
+  const { total, start, end, previous, next } = state.run_page;
+  const range = end > start ? `第 ${start + 1}–${end} 条 · ` : "";
+  const heading = $("search").value.trim() ? "搜索结果" : "全部运行";
+  return `<section>
+    <div class="panelTitle runPager">
+      <span role=status>${heading} · ${range}共 ${total} 条</span>
+      <div>
+        <button onclick="turnRuns()" ${start ? "" : "disabled"}>首页</button>
+        <button onclick="turnRuns('before')" ${previous ? "" : "disabled"}>上一页</button>
+        <button onclick="turnRuns('after')" ${next ? "" : "disabled"}>下一页</button>
+      </div>
+    </div>
+    ${state.tasks.map((t) => row(t)).join("") || '<div class=empty>暂无匹配记录</div>'}
+  </section>`;
+}
