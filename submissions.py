@@ -82,7 +82,11 @@ def submit(
             {"detail": "交卷模型与领取时或当前心跳路由不符"}, status_code=409
         )
     opened = triage_open(b["report"]) if p == "review" else None
-    check(p != "review" or opened is not None, "须填写唯一一行 TRIAGE: open=N", 422)
+    check(
+        p != "review" or opened is not None,
+        "须填写唯一一行 TRIAGE: open=N，计数须与段内开放条目一致",
+        422,
+    )
     check(all(x["session"] != b["session"] for x in h), "必须换会话")
     if p == "contract-review" and v != "BLOCKED":
         check(
