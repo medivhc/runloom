@@ -8,6 +8,7 @@ import subprocess
 import sys
 import evolution
 import api_policy
+import dashboard_history
 import issue_intake
 import queue_ops
 import dispatch
@@ -528,10 +529,21 @@ def api(
             check(role in ("owner", "member", "viewer"), "无权限", 403)
             if op == "queue":
                 return [t for t in ts if t["status"] == "queued"]
+            pagination = dashboard_history.query(request.query_params)
             rs = rows(q, "select id,phase,worker,started,history from runs")
             quota = api_policy.summarize(rs, api_policy.setting(q, "quota"))
             agents = agent_view(q)
+            ds = rows(
+                q,
+                "select d.*,r.at resolved from decisions d left join resolution_times r using(id) order by created desc",
+            )
+            history = {}
+            visible = ts
+            if pagination:
+                visible, rs, ds, info = dashboard_history.project(ts, rs, ds, *pagination)
+                history["history_page"] = info
             return dict(
+                **history,
                 actor=a,
                 issues=issue_intake.overview(q),
                 quota=quota,
@@ -542,12 +554,9 @@ def api(
                 evolution=evolution.overview(q),
                 agents=agents,
                 projects=project_view(q, ts, agents),
-                tasks=ts,
+                tasks=visible,
                 runs=rs,
-                decisions=rows(
-                    q,
-                    "select d.*,r.at resolved from decisions d left join resolution_times r using(id) order by created desc",
-                ),
+                decisions=ds,
                 events=rows(q, "select * from audit order by rowid desc limit 100"),
                 sources=rows(
                     q,
