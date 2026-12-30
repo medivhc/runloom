@@ -231,3 +231,97 @@ def test_quiet_project_precedes_second_page_of_known_lessons(q):
     assert not {e["run"] for e in views[0]} & {e["run"] for e in views[1]}
     assert [p["run"] for p in sent] == ["useful"]
     assert not tick(q)[1]
+
+
+def test_mixed_report_suppresses_older_lesson_on_backfill(q):
+    add(
+        q,
+        "mixed",
+        review("PASS", "LESSON: raw older lesson")
+        | {"at": "2026-01-01T00:00:01Z"},
+        review() | {"at": "2026-01-03T00:00:00Z"},
+        project="busy",
+    )
+    add(
+        q,
+        "seed",
+        review("PASS", "ok")
+        | {"phase": "evidence", "at": "2025-12-31T00:00:00Z"},
+        project="busy",
+    )
+    generated = list(coordinator.suggestions(inbox(q)))
+    knowledge = next(x for x in generated if x["kind"] == "knowledge")
+    task = next(x for x in generated if x["kind"] == "task")
+    assert knowledge["run"] == "mixed" and knowledge["n"] == 2
+    original = evolution.propose(q, "member", dict(knowledge, run="seed", n=1))
+    evolution.propose(q, "member", task)
+    event(q, "quiet", "useful", 1)
+    routine(q, 299)
+    first = window(q)
+    assert len(first["captures"]) == 300 and first["can_backfill"]
+    assert not list(coordinator.proposal_batch(first))
+
+    views, written = tick(q)
+    assert len(views) == 2
+    (mixed,) = [e for e in views[1] if e["run"] == "mixed" and e["n"] == 1]
+    assert "lesson" not in mixed
+    assert [(i["run"], i["n"], i["kind"]) for i in written] == [
+        ("useful", 1, "knowledge")
+    ]
+    assert q("select proof from proposals where id=?", (original,)).fetchone()[0] == (
+        "1:evidence:" + q("select digest from captures where run='seed'").fetchone()[0]
+    )
+    assert not tick(q)[1]
+
+
+@pytest.mark.parametrize(
+    "damage", [None, "missing", "wrong-digest", "wrong-phase", "wrong-number", "foreign-run"]
+)
+def test_automatic_lesson_checks_mixed_evidence_outside_both_pages(q, damage):
+    add(
+        q,
+        "mixed",
+        review() | {"at": "2025-12-31T00:00:00Z"},
+        review("PASS", "LESSON: candidate lesson")
+        | {"at": "2026-01-03T00:00:00Z"},
+        project="busy",
+    )
+    routine(q, 299)
+    for i in range(301):
+        event(q, "other", f"older-{i}", 1)
+    if damage == "missing":
+        q("delete from captures where run='mixed' and n=1")
+    elif damage == "wrong-digest":
+        q("update captures set digest='wrong' where run='mixed' and n=1")
+    elif damage == "wrong-phase":
+        q("update captures set phase='develop' where run='mixed' and n=1")
+    elif damage == "wrong-number":
+        q("update captures set n=999 where run='mixed' and n=1")
+    elif damage == "foreign-run":
+        q("delete from captures where run='mixed' and n=1")
+        add(
+            q, "foreign", review() | {"at": "2025-12-31T00:00:00Z"},
+            project="busy",
+        )
+    q("pragma query_only=on")
+    ordinary = inbox(q)
+    automatic = window(q)
+    backfill = evolution.handle(
+        q, "coordinator", "agent/inbox",
+        {"proposal_window": True, "backfill": True}, [],
+    )
+    assert len(automatic["captures"]) == len(backfill["captures"]) == 300
+    assert not any(e["run"] == "mixed" and e["n"] == 1 for e in backfill["captures"])
+    raw = ordinary["captures"][0]
+    assert raw["run"] == "mixed" and "lesson" in raw  # old wire contract
+    first = automatic["captures"][0]
+    assert first["run"] == "mixed" and first["n"] == 2
+    assert ("lesson" in first) == (damage is not None)
+    assert not {"history", "digest", "report"} & first.keys()
+    assert inbox(q) == ordinary
+    ideas = list(coordinator.proposal_batch(automatic))
+    assert bool(ideas) == (damage is not None)
+    if ideas:
+        assert [(i["run"], i["n"], i["kind"]) for i in ideas] == [
+            ("mixed", 2, "knowledge")
+        ]

@@ -628,9 +628,36 @@ def signal_rows(q, limit, automatic, backfill):
     return q(fields + eligible + order, (LIMIT, limit)), recent
 
 
+def mixed_lesson_runs(q, histories):
+    """Verify same-run captures outside the bounded automatic proposal page."""
+    if not histories:
+        return set()
+    # Only returned lesson runs, at most CAPTURE_LIMIT. The (run,n) primary
+    # key serves the lookup; raw reports are already in these histories.
+    placeholders = ",".join("?" for _ in histories)
+    mixed = set()
+    for run, n, phase, signal, digest in q(
+        "select run,n,phase,signal,digest from captures where run in ("
+        + placeholders + ")", tuple(histories),
+    ):
+        history = histories[run]
+        if run in mixed or type(n) is not int or not 1 <= n <= len(history):
+            continue
+        info = diagnostics.describe(history[n - 1], phase, signal, digest)
+        labels = info["signals"]
+        if (
+            not info.get("invalid_report")
+            and labels[0] in ("CHANGES_REQUESTED", "TRIAGE")
+            and "NOT_RUN" in labels
+        ):
+            mixed.add(run)
+    return mixed
+
+
 def signals(q, *, panel=False, automatic=False, backfill=False):
     records, recent = signal_rows(q, 80 if panel else CAPTURE_LIMIT, automatic, backfill)
     data = []
+    histories = {}
     for row in records:
         item = dict(row)
         capture = item.pop("capture_id")
@@ -656,7 +683,14 @@ def signals(q, *, panel=False, automatic=False, backfill=False):
                 lesson = re.search(r"(?m)^LESSON: (.+)$", stage["report"])
                 if lesson and clean(lesson[1], 240):
                     item["lesson"] = lesson[1]
+                    if automatic:
+                        histories[item["run"]] = history
         data.append(item)
+    if automatic:
+        mixed = mixed_lesson_runs(q, histories)
+        for item in data:
+            if item["run"] in mixed:
+                item.pop("lesson", None)
     return data
 
 
