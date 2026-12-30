@@ -1,0 +1,100 @@
+"""Trace injected knowledge to the exact approved report in an isolated ledger."""
+
+import hashlib
+import sqlite3
+
+import pytest
+
+from test_access import api
+from test_evolution import approve, complete, start
+
+
+@pytest.fixture
+def trace(api):
+    post, client, team = api
+    # Two evidence attempts. The approved entry refers to the first, not the last.
+    original = complete(post, bad=True)["run"]
+    entry = post(
+        "evolution/propose",
+        "member",
+        kind="knowledge",
+        run=original,
+        n=3,
+        summary="核对未执行项",
+    )
+    approve(post, entry)
+    current = start(post)["run"]
+    assert post("runs/" + current)["learning"]["knowledge"][0]["id"] == entry
+    return post, client, team, original, current, entry
+
+
+def test_source_is_exact_read_only_and_permission_checked(trace, tmp_path):
+    post, client, team, source, run, entry = trace
+    path = f"runs/{run}/knowledge/{entry}"
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("update lease_clock set renewed=0 where run=?", (run,))
+        before = db.execute("select count(*) from audit").fetchone()
+    result = client.get(
+        "/api/" + path, headers={"Authorization": "Bearer " + team["owner"]}
+    )
+    assert result.status_code == 200
+    assert "no-store" in result.headers["cache-control"]
+    proof = result.json()
+    assert proof == dict(
+        run=run,
+        entry=entry,
+        source=source,
+        title="boundary test",
+        n=3,
+        phase="evidence",
+        report="NOT_RUN",
+        digest=hashlib.sha256(b"NOT_RUN").hexdigest(),
+    )
+    assert post(path, "member", method="GET") == proof
+    for actor in ("worker", "coordinator", "viewer"):
+        post(path, actor, 403, method="GET")
+    post(path, status=405)
+    post(path.replace(run, source), status=404, method="GET")
+    post(path.replace(entry, "missing"), status=404, method="GET")
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        assert db.execute("select count(*) from audit").fetchone() == before
+        assert db.execute("select lease from runs where id=?", (run,)).fetchone()[0]
+        assert db.execute(
+            "select feedback from injections where run=?", (run,)
+        ).fetchone() == (None,)
+    post("viewer-access", allow=True)
+    assert post(path, "viewer", method="GET") == proof
+    post("viewer-access", allow=False)
+    post(path, "viewer", 403, method="GET")
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "update proposals set proof='0:evidence:bad'",
+        "update proposals set proof=null",
+        "update proposals set proof='bad'",
+        "update proposals set project='foreign'",
+        "update runs set history=json_set(history,'$[2].report','unrelated text') where id=?",
+        "update runs set history=json_set(history,'$[2].phase','review') where id=?",
+        "update runs set history='[]' where id=?",
+        "update runs set history='invalid' where id=?",
+        "delete from captures where n=3 and run=?",
+        "update captures set digest='bad' where n=3 and run=?",
+        "delete from runs where id=?",
+    ],
+)
+def test_missing_or_mismatched_proof_does_not_return_another_report(
+    trace, tmp_path, damage
+):
+    post, client, team, source, run, entry = trace
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute(damage, (source,) if "?" in damage else ())
+    response = client.get(
+        f"/api/runs/{run}/knowledge/{entry}",
+        headers={"Authorization": "Bearer " + team["member"]},
+    )
+    assert response.status_code in (404, 409)
+    assert set(response.json()) == {"detail"}
+    assert "unrelated text" not in response.text and "NOT_RUN" not in response.text
+    assert post("runs/" + run)["id"] == run

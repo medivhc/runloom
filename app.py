@@ -498,7 +498,9 @@ def api(
         "需要写请求",
         405,
     )
-    with db(sweep=True, enforce_policy=True) as q:
+    path = op.split("/")
+    knowledge_read = len(path) == 4 and path[0] == "runs" and path[2] == "knowledge"
+    with db(sweep=not knowledge_read, enforce_policy=True) as q:
         if op.startswith("runs/"):
             check(role in ("owner", "member", "viewer"), "无权限", 403)
             if role == "viewer":
@@ -506,6 +508,12 @@ def api(
                     api_policy.setting(q, "viewer-access"),
                     "报告正文未向只读用户开放",
                     403,
+                )
+            if knowledge_read:
+                check(request.method == "GET", "需要读取请求", 405)
+                return JSONResponse(
+                    evolution.knowledge_source(q, path[1], path[3]),
+                    headers={"Cache-Control": "no-store"},
                 )
             return live_run(q, op[5:])
         issue_intake.guard(q, op, b)

@@ -208,32 +208,59 @@ function goalRow(g) {
 }
 function learning(r) {
   const l = r.learning;
-  return `<div class=learning><small>工作流 v${l.version} · 项目知识 ${l.knowledge.length} 条 · 附加检查 ${l.rules.length} 项</small>${l.rules.map((x) => `<p>${esc(x.text)}</p>`).join("")}${l.knowledge
-    .map(
-      (k) =>
-        `<p>${statusTag(k.status)} ${esc(k.summary)} ${
-          k.feedback
-            ? "<small>" +
-              { used: "已使用", wrong: "已纠错", unused: "未用到" }[
-                k.feedback
-              ] +
-              "</small>"
-            : state.actor.startsWith("viewer")
-              ? ""
-              : [
-                  ["used", "用到了"],
-                  ["unused", "未使用"],
-                  ["wrong", "已过时"],
-                ]
-                  .map(
-                    ([v, t]) =>
-                      `<button class=link onclick="giveFeedback('${r.id}','${k.id}','${v}')">${t}</button>`,
-                  )
-                  .join("")
-        }</p>`,
-    )
-    .join("")}</div>`;
+  return `<div class=learning><small>工作流 v${l.version} · 项目知识 ${l.knowledge.length} 条 · 附加检查 ${l.rules.length} 项</small>${l.rules.map((x) => `<p>${esc(x.text)}</p>`).join("")}${l.knowledge.map((k) => knowledgeEntry(r.id, k)).join("")}</div>`;
 }
+
+function knowledgeEntry(run, k) {
+  const reviewed = k.category && Object.hasOwn(knowledgeLabels, k.category)
+    && Object.hasOwn(knowledgeLabels, k.confidence);
+  const classification = reviewed
+    ? knowledgeLabels[k.category] + " · " + knowledgeLabels[k.confidence]
+    : "分类或置信度未记录";
+  const feedback = k.feedback
+    ? `<small>${{ used: "已使用", wrong: "已纠错", unused: "未用到" }[k.feedback] || "已反馈"}</small>`
+    : state.actor.startsWith("viewer") ? ""
+      : [["used", "用到了"], ["unused", "未使用"], ["wrong", "已过时"]]
+        .map(([v, label]) => `<button class=link data-run="${esc(run)}" data-entry="${esc(k.id)}"
+          onclick="giveFeedback(this.dataset.run,this.dataset.entry,'${v}')">${label}</button>`).join("");
+  return `<div class=knowledgeEntry>
+    <div>${statusTag(k.status)} <small>${classification}</small></div>
+    <p><b>${esc(k.summary)}</b></p>
+    ${k.source ? `<div class=knowledgeActions><small>来源运行 <code>${esc(k.source)}</code></small>
+      <button class=link aria-expanded="false" data-run="${esc(run)}" data-entry="${esc(k.id)}"
+        data-source="${esc(k.source)}" onclick="toggleKnowledgeProof(this)">查看来源证据</button>
+    </div><div class=knowledgeProof role=status hidden></div>` : "<small>来源运行未记录</small>"}
+    ${feedback ? `<div class=knowledgeActions>${feedback}</div>` : ""}
+  </div>`;
+}
+
+async function toggleKnowledgeProof(button) {
+  const { run, entry, source } = button.dataset;
+  const box = button.parentElement.nextElementSibling;
+  const open = box.hidden;
+  box.hidden = !open;
+  box.replaceChildren();
+  button.setAttribute("aria-expanded", String(open));
+  button.textContent = open ? "收起来源证据" : "查看来源证据";
+  if (!open) return;
+
+  // A close, reopen or refresh detaches this specific request's placeholder.
+  const pending = document.createTextNode("正在核对来源报告…");
+  box.append(pending);
+  const current = () => pending.isConnected && liveId === run && $("modal").open;
+  try {
+    const proof = await api(`runs/${encodeURIComponent(run)}/knowledge/${encodeURIComponent(entry)}`);
+    if (!current()) return;
+    if (proof.run !== run || proof.entry !== entry || proof.source !== source)
+      throw Error("来源已变化，请重新打开运行详情");
+    box.innerHTML = `<b>${esc(proof.title)}</b>
+      <p>第 ${esc(proof.n)} 份报告 · ${phaseName(proof.phase)}</p>
+      <pre>${esc(proof.report)}</pre><small>SHA-256 · ${esc(proof.digest)}</small>`;
+  } catch (e) {
+    if (current()) box.textContent = "无法读取来源证据 · " + e.message;
+  }
+}
+
 async function giveFeedback(run, entry, feedback) {
   if (feedback === "wrong" && !confirm("此操作会暂停该知识的后续注入，继续？"))
     return;
