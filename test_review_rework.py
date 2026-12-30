@@ -34,6 +34,7 @@ def open_review(board, grade="S"):
 def test_return_and_recheck(board, grade):
     first = open_review(board, grade)
     assert first["can_request_fix"]
+    assert board("runs/" + first["run"])["pending"][0]["id"] == first["id"]
     assert first["target"] == ("evidence" if grade == "S" else "re-verify")
     assert any(d.get("can_request_fix") for d in board("state?limit=1")["decisions"])
     for actor in ("member", "viewer", "worker", "coordinator"):
@@ -75,6 +76,7 @@ def test_return_and_recheck(board, grade):
         if not index:
             current = pending(board)
             assert current["can_request_fix"] and current["id"] != first["id"]
+            assert board("runs/" + first["run"])["pending"][0]["id"] == current["id"]
             assert not board("claim", "worker", projects=["demo"])
             event = board("runs/" + first["run"])["history"][-1]
             assert event["signal"] == "TRIAGE" and event["triage_open"] == 1

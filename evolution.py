@@ -483,6 +483,48 @@ def binding(q, run, grade):
     )
 
 
+def knowledge_source(q, run, entry):
+    row = q(
+        """select p.source from injections i join learning l on l.run=i.run
+           join proposals p on p.id=i.entry and p.project=l.project
+           join tasks current on current.run=i.run and current.project=l.project
+           join runs current_run on current_run.id=i.run and current_run.task=current.id
+           where i.run=? and i.entry=? and p.kind='knowledge'""",
+        (run, entry),
+    ).fetchone()
+    check(row, "未找到本次注入对应的来源证据", 404)
+    return dict(proposal_source(q, row["source"], entry), run=run)
+
+
+def proposal_source(q, source, entry):
+    """Return only the cited attempt, including when the same phase ran again."""
+    row = q(
+        """select t.title,r.history,c.n,c.phase,c.digest
+           from proposals p join tasks t on t.run=p.source and t.project=p.project
+           join runs r on r.id=p.source and r.task=t.id
+           join captures c on c.run=r.id
+             and p.proof=(c.n || ':' || c.phase || ':' || c.digest)
+           where p.source=? and p.id=?""",
+        (source, entry),
+    ).fetchone()
+    check(row, "未找到提案引用的来源证据", 404)
+    n = row["n"]
+    invalid = "来源报告与引用不一致，无法展示"
+    try:
+        history = json.loads(row["history"])
+        check(isinstance(history, list) and type(n) is int and 1 <= n <= len(history), invalid)
+        item = history[n - 1]
+        check(isinstance(item, dict) and item.get("phase") == row["phase"], invalid)
+        text = item.get("report")
+        check(isinstance(text, str) and hashlib.sha256(text.encode()).hexdigest() == row["digest"], invalid)
+    except (ValueError, TypeError, RecursionError):
+        raise HTTPException(409, invalid) from None
+    return dict(
+        entry=entry, source=source, title=row["title"],
+        n=n, phase=row["phase"], digest=row["digest"], report=text,
+    )
+
+
 def feedback(q, actor, b):
     status = b.get("feedback")
     check(status in ("used", "wrong", "unused"), "反馈类型无效", 422)
