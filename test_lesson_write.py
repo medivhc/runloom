@@ -84,3 +84,68 @@ def test_automatic_lesson_rechecked_in_write_transaction(
         key = post("evolution/propose", "coordinator", **manual)
         assert post("evolution/propose", "member", **manual) == key
     assert not post("queue")
+
+
+@pytest.mark.parametrize("damage", ["foreign-task", "duplicate-forward", "missing-run"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_automatic_provenance_requires_matching_current_task(api, tmp_path, damage, existing):
+    post, _, _ = api
+
+    def submit(path, actor="owner", **body):
+        if path == "result" and body["model"] == "develop":
+            body["report"] = "LESSON: original lesson"
+        return post(path, actor, **body)
+
+    run = complete(submit)["run"]
+    other = complete(post)["run"]
+    idea = dict(
+        kind="knowledge", run=run, n=1, summary="original lesson", automatic_lesson=True
+    )
+    if existing:
+        key = post("evolution/propose", "coordinator", **idea)
+        assert post("evolution/propose", "coordinator", **idea) == key
+    before = post("state")["evolution"]["proposals"]
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        if damage in ("foreign-task", "duplicate-forward"):
+            other_task = db.execute("select id from tasks where run=?", (other,)).fetchone()[0]
+            db.execute("update tasks set project='foreign' where id=?", (other_task,))
+            db.execute("update runs set task=? where id=?", (other_task, run))
+            if damage == "duplicate-forward":
+                db.execute("update tasks set run=? where id=?", (run, other_task))
+                # The initial lookup still selects the original project's row.
+                assert db.execute(
+                    "select project from tasks where run=?", (run,)
+                ).fetchone()[0] == "core"
+        else:
+            db.execute("delete from runs where id=?", (run,))
+    post("evolution/propose", "coordinator", 409, **idea)
+    assert post("state")["evolution"]["proposals"] == before
+    if existing:
+        # Manual/MCP retries intentionally keep the existing contract.
+        manual = {k: v for k, v in idea.items() if k != "automatic_lesson"}
+        assert post("evolution/propose", "coordinator", **manual) == key
+        post(f"runs/{run}/proposals/{key}", status=404, method="GET")
+
+
+def test_automatic_retry_rejects_existing_proposal_from_stale_project(api, tmp_path):
+    post, _, _ = api
+
+    def submit(path, actor="owner", **body):
+        if path == "result" and body["model"] == "develop":
+            body["report"] = "LESSON: original lesson"
+        return post(path, actor, **body)
+
+    run = complete(submit)["run"]
+    idea = dict(
+        kind="knowledge", run=run, n=1, summary="original lesson", automatic_lesson=True
+    )
+    key = post("evolution/propose", "coordinator", **idea)
+    assert post("evolution/propose", "coordinator", **idea) == key
+    before = post("state")["evolution"]["proposals"]
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("update tasks set project='foreign' where run=?", (run,))
+    post("evolution/propose", "coordinator", 409, **idea)
+    assert post("state")["evolution"]["proposals"] == before
+    manual = {k: v for k, v in idea.items() if k != "automatic_lesson"}
+    assert post("evolution/propose", "coordinator", **manual) == key
+    post(f"runs/{run}/proposals/{key}", status=404, method="GET")
