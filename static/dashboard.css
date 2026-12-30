@@ -681,6 +681,51 @@ dialog.wide {
   background: var(--bg);
   border-radius: 8px;
 }
+.knowledgeImpact {
+  background: var(--bg);
+  margin: 12px 0;
+  border-radius: 10px;
+  padding: 12px;
+}
+.knowledgeImpact p, .knowledgeImpact details {
+  margin: 6px 0;
+}
+.knowledgeImpact summary {
+  cursor: pointer;
+  color: var(--brand);
+  padding: 6px 0;
+}
+.knowledgeVariants {
+  overflow-wrap: anywhere;
+}
+.knowledgeVariants summary {
+  color: inherit;
+  font-weight: 600;
+}
+.knowledgeVariants > div {
+  margin-top: 10px;
+}
+.knowledgeImpact ol {
+  padding-left: 22px;
+  margin: 0 0 8px;
+}
+.queuePreview summary span {
+  display: inline-block;
+  margin-left: 0.6em;
+}
+.queuePreview li {
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--line);
+}
+.queuePreview li > div {
+  margin-top: 4px;
+}
+.selectionChange {
+  margin-top: 4px;
+  color: var(--gold);
+  font-size: 0.9em;
+}
 .knowledgeEntry {
   border-top: 1px solid var(--line);
   margin-top: 10px;
