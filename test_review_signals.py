@@ -19,8 +19,8 @@ def q():
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     db.executescript("""
-        create table tasks(run, project, grade, title, status, created);
-        create table runs(id, history, phase, started);
+        create table tasks(id primary key, run, project, grade, title, status, created);
+        create table runs(id primary key, task, history, phase, started);
         create table projects(name, paused);
         create table decisions(id, run, created, choice, target);
         create table resolution_times(id, at);
@@ -46,8 +46,12 @@ def review(verdict="CHANGES_REQUESTED", text="NOT_RUN\nTRIAGE: open=1", **fields
 
 
 def add(q, run, *stages, project="p"):
-    q("insert into tasks values(?, ?, 'S', 'R123 test', 'done', '')", (run, project))
-    q("insert into runs values(?, ?, 'done', '')", (run, json.dumps(stages)))
+    task = "task-" + run
+    q(
+        "insert into tasks values(?, ?, ?, 'S', 'R123 test', 'done', '')",
+        (task, run, project),
+    )
+    q("insert into runs values(?, ?, ?, 'done', '')", (run, task, json.dumps(stages)))
     for n, stage in enumerate(stages, 1):
         evolution.capture(q, run, n, stage)
 

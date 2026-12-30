@@ -170,17 +170,34 @@ def propose(q, actor, b):
         422,
     )
     text, scope = text.strip(), scope.strip()
+    if automatic:
+        # The API holds BEGIN IMMEDIATE here. Verify the same run/task/project
+        # pair as the proof read, even on a retry. Never veto a manual proposal.
+        row = q(
+            """select r.history from runs r join tasks t on t.id=r.task and t.run=r.id
+               where r.id=? and t.project=?""",
+            (run, project),
+        ).fetchone()
+        history = diagnostics.history(row[0]) if row else []
+        stage = history[n - 1] if 1 <= n <= len(history) else None
+        info = diagnostics.describe(stage, proof["phase"], proof["signal"], proof["digest"])
+        check(
+            (raw_lesson(stage, info) or "").strip() == text and not mixed_lesson_runs(q, {run: history}),
+            "自动经验的来源或评审已变化，请重新巡检",
+        )
     old = q(
-        "select id,scope from proposals where kind=? and source=? and summary=?",
+        "select id,scope,project from proposals where kind=? and source=? and summary=?",
         (kind, run, text),
     ).fetchone()
     if not old and kind == "knowledge":
         old = q(
-            """select id,scope from proposals where project=? and kind='knowledge'
+            """select id,scope,project from proposals where project=? and kind='knowledge'
                and summary=? and status in ('active','pending')""",
             (project, text),
         ).fetchone()
     if old:
+        if automatic:
+            check(old["project"] == project, "自动经验的来源或评审已变化，请重新巡检")
         # Case variants can coexist. A retry must match the stored scope exactly.
         if kind == "knowledge" and old["scope"] != scope:
             raise HTTPException(
@@ -198,17 +215,6 @@ def propose(q, actor, b):
         "待审提案达到上限",
     )
     i = uid()
-    if automatic:
-        # The API holds BEGIN IMMEDIATE here. A verified mixed review may
-        # have arrived after either inbox read. Never veto a manual proposal.
-        row = q("select history from runs where id=?", (run,)).fetchone()
-        history = diagnostics.history(row[0]) if row else []
-        stage = history[n - 1] if 1 <= n <= len(history) else None
-        info = diagnostics.describe(stage, proof["phase"], proof["signal"], proof["digest"])
-        check(
-            (raw_lesson(stage, info) or "").strip() == text and not mixed_lesson_runs(q, {run: history}),
-            "自动经验的来源或评审已变化，请重新巡检",
-        )
     proof_id = f"{n}:{proof['phase']}:{proof['digest']}"
     q(
         "insert into proposals values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
