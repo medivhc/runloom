@@ -243,3 +243,329 @@ def proposal_source_view(browser, base, team, data):
     print(
         "Proposal sources passed: cited second report, back, denied viewer, late response, changed and missing citation, GET only"
     )
+    pending_review_view(browser, base, team, data)
+
+
+def pending_review_view(browser, base, team, data):
+    """Test review races with real proposals against this temporary server."""
+
+    def propose(run, summary):
+        response = httpx.post(
+            base + "/api/evolution/propose",
+            json=dict(kind="task", run=run, n=2, summary=summary),
+            headers={"Authorization": "Bearer " + team["member"]},
+            trust_env=False,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    first = propose("r0001", "补充第一份登录记录")
+    second = propose("r0002", "补充第二份登录记录")
+    url = base + f"/api/runs/r0001/proposals/{first}?review=1"
+    ledger = Path(data) / "state.db"
+    for width in (320, 1366):
+        page = browser.new_page(
+            viewport={"width": width, "height": 844}, has_touch=True
+        )
+        page.set_default_timeout(6500)
+        errors, writes = [], []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on(
+            "request",
+            lambda req: writes.append(req.url) if req.method != "GET" else None,
+        )
+        page.goto(base)
+        page.fill("#auth input", team["owner"])
+        page.tap("#auth button")
+        page.wait_for_function("() => !!state?.history_page")
+        page.evaluate("go(8)")
+        one = page.locator(f'button[data-id="{first}"]')
+        two = page.locator(f'button[data-id="{second}"]')
+        box = page.locator("#proposalReview")
+        modal = page.locator("#modal")
+        one.wait_for()
+        # A lost connection is not a negative evidence check.
+        page.route(url, lambda route: route.abort("internetdisconnected"), times=1)
+        one.tap()
+        box.get_by_role("alert").wait_for()
+        assert "检查网络" in box.inner_text()
+        assert not box.locator("pre, #verified, #approveIdea, #rejectIdea, #rejectUnavailable").count()
+        assert not errors and not writes
+        modal.get_by_text("关闭", exact=True).tap()
+        with sqlite3.connect(ledger) as db:
+            original = db.execute(
+                "select history from runs where id='r0001'"
+            ).fetchone()[0]
+            db.execute(
+                "update runs set history=json_set(history,'$[1].report','wrong-text') where id='r0001'"
+            )
+        one.tap()
+        box.get_by_role("alert").wait_for()
+        assert not modal.locator("#verified, pre, #approveIdea, #rejectIdea").count()
+        assert "wrong-text" not in modal.inner_text()
+        reject = modal.get_by_role("button", name="拒绝此提案")
+        reject.wait_for()
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        reject.tap()
+        assert not writes and modal.is_visible()
+        modal.get_by_text("关闭", exact=True).tap()
+        with sqlite3.connect(ledger) as db:
+            db.execute("update runs set history=? where id='r0001'", (original,))
+
+        held = []
+        page.route(url, lambda route: held.append(route), times=1)
+        with page.expect_request(url):
+            one.tap()
+        assert not modal.locator("#verified").count()
+        modal.get_by_text("关闭", exact=True).tap()
+        two.tap()
+        box.locator("#verified").wait_for()
+        with page.expect_response(url):
+            held[0].continue_()
+        page.wait_for_timeout(100)
+        assert (
+            "核对第 2 份记录" in box.inner_text()
+            and "核对第 1 份" not in box.inner_text()
+        )
+        assert page.evaluate("$('modal').scrollWidth <= $('modal').clientWidth")
+        assert not errors and not writes
+        if width == 1366:
+            page.check("#verified")
+            with sqlite3.connect(ledger) as db:
+                db.execute(
+                    "update proposals set summary='替换后的任务范围' where id=?",
+                    (second,),
+                )
+            with page.expect_response(base + "/api/evolution/resolve") as sent:
+                page.tap("#approveIdea")
+            assert sent.value.status == 409
+            assert sent.value.request.post_data_json["review"]["id"] == second
+            box.get_by_role("alert").wait_for()
+            assert not modal.locator("#verified, #approveIdea, pre").count()
+            with sqlite3.connect(ledger) as db:
+                assert db.execute(
+                    "select status,task from proposals where id=?", (second,)
+                ).fetchone() == ("pending", None)
+            box.get_by_text("返回并同步").tap()
+            page.get_by_text("替换后的任务范围", exact=True).first.wait_for()
+            assert not errors and writes == [base + "/api/evolution/resolve"]
+            with sqlite3.connect(ledger) as db:
+                db.execute("update runs set history='[]' where id='r0001'")
+            one.tap()
+            reject.wait_for()
+            page.once("dialog", lambda dialog: dialog.accept())
+            with page.expect_response(base + "/api/evolution/resolve") as rejected:
+                reject.tap()
+            assert rejected.value.status == 200
+            assert rejected.value.request.post_data_json["reject_unavailable"]
+            modal.wait_for(state="hidden")
+            with sqlite3.connect(ledger) as db:
+                assert db.execute(
+                    "select status,task from proposals where id=?", (first,)
+                ).fetchone() == ("rejected", None)
+                db.execute("update runs set history=? where id='r0001'", (original,))
+            assert not errors and writes == [base + "/api/evolution/resolve"] * 2
+        page.close()
+    # Resolve the remaining synthetic proposal using a fresh review so later inbox
+    # exercises on this temporary ledger see their original pending count.
+    with httpx.Client(
+        base_url=base + "/api/",
+        trust_env=False,
+        headers={"Authorization": "Bearer " + team["owner"]},
+    ) as client:
+        doc = client.get(f"runs/r0002/proposals/{second}?review=1")
+        doc.raise_for_status()
+        client.post(
+            "evolution/resolve",
+            json={"id": second, "action": "reject", "review": doc.json()["review"]},
+        ).raise_for_status()
+    print(
+        "Owner review passed at 320/1366px: offline actions blocked, altered text hidden, cancel/confirm unavailable rejection, late response isolated, stale approval 409, no enqueue"
+    )
+    knowledge_impact_view(browser, base, team)
+
+
+def knowledge_impact_view(browser, base, team):
+    """Inspect queued examples and a concurrent withdrawal on the test ledger."""
+    with httpx.Client(
+        base_url=base + "/api/",
+        trust_env=False,
+        headers={"Authorization": "Bearer " + team["owner"]},
+    ) as client:
+
+        def propose(scope, summary):
+            return (
+                client.post(
+                    "evolution/propose",
+                    headers={"Authorization": "Bearer " + team["member"]},
+                    json=dict(
+                        kind="knowledge", run="r0001", n=2, scope=scope, summary=summary
+                    ),
+                )
+                .raise_for_status()
+                .json()
+            )
+
+        def resolve(entry, action):
+            client.post(
+                "evolution/resolve", json=dict(id=entry, action=action, verified=True)
+            ).raise_for_status()
+
+        old = propose("secondsLeft", "只检查倒计时归零时的结果")
+        resolve(old, "approve")
+        variant = propose("SECONDSLEFT", "先核对计时器起点，示例 <img> 应按文本展示")
+        resolve(variant, "approve")
+        new = propose("secondsLeft", "同时检查起始时间非零时的倒计时")
+        broad = propose("*", "逐项核查测试原件")
+        titles = [
+            "SECONDSLEFT 边界复测 <img>",
+            "secondsLeft 起始值",
+            "secondsLeft 超时",
+            "secondsLeft 闰日",
+            "登录回归",
+        ]
+        for title in titles + ["secondsLeft 外部项目"]:
+            client.post(
+                "tasks",
+                json=dict(
+                    title=title,
+                    project="core" if title in titles else "other",
+                    grade="S",
+                    eta=5,
+                ),
+            ).raise_for_status()
+
+        for width in (320, 390, 1366):
+            page = browser.new_page(
+                viewport={"width": width, "height": 844}, has_touch=True
+            )
+            page.set_default_timeout(6500)
+            errors, writes = [], []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on(
+                "request",
+                lambda req: writes.append(req.url) if req.method != "GET" else None,
+            )
+            page.goto(base)
+            page.fill("#auth input", team["owner"])
+            page.tap("#auth button")
+            page.wait_for_function("() => !!state?.history_page")
+            page.evaluate("go(8)")
+            modal = page.locator("#modal")
+            panel = modal.locator(".knowledgeImpact")
+            page.locator(f'button[data-id="{broad}"]').tap()
+            panel.wait_for()
+            assert not panel.locator(".knowledgeVariants").count()
+            assert "整个项目" in panel.inner_text() and "并存" in panel.inner_text()
+            assert "匹配 5 项" in panel.inner_text() and old not in panel.inner_text()
+            modal.get_by_text("关闭", exact=True).tap()
+            page.locator(f'button[data-id="{new}"]').tap()
+            panel.wait_for()
+            assert all(
+                s in panel.inner_text()
+                for s in (
+                    "core",
+                    "标题包含「secondsLeft」",
+                    "只检查倒计时归零时的结果",
+                    old,
+                    "r0001",
+                    "匹配 4 项",
+                    "最多 5 条",
+                )
+            )
+            warning = panel.locator(".knowledgeVariants")
+            assert (
+                warning.locator("summary").inner_text() == "还有 1 条知识匹配相同标题"
+            )
+            assert all(
+                part in warning.inner_text()
+                for part in (
+                    "SECONDSLEFT",
+                    "先核对计时器起点",
+                    "<img>",
+                    variant,
+                    "r0001",
+                )
+            )
+            assert old not in warning.inner_text()
+            assert page.evaluate("$('modal').scrollWidth <= $('modal').clientWidth")
+            panel.locator("summary").filter(has_text="当前队列").tap()
+            assert panel.locator("li").count() == 3
+            assert all(
+                title in panel.locator("li").nth(i).inner_text()
+                for i, title in enumerate(titles[:3])
+            )
+            assert not panel.locator("img").count()
+            assert page.evaluate("$('modal').scrollWidth <= $('modal').clientWidth")
+            assert not errors and not writes
+            url = base + "/api/evolution/resolve"
+            if width == 390:
+                page.check("#verified")
+                parallel = [
+                    propose("SecondsLeft", "检查超时后计时器是否复位"),
+                    propose("Secondsleft", "检查起始值"),
+                    propose("secondsleft", "检查刷新时计时状态"),
+                ]
+                for entry in parallel:
+                    resolve(entry, "approve")
+                with page.expect_response(url) as conflict:
+                    page.tap("#approveIdea")
+                assert conflict.value.status == 409
+                sent_variants = conflict.value.request.post_data_json[
+                    "reviewed_variants"
+                ]
+                assert [v["id"] for v in sent_variants] == [variant]
+                assert "大小写" in modal.get_by_role("alert").inner_text()
+                assert not modal.locator("#approveIdea").count()
+                modal.get_by_text("返回并同步").tap()
+                page.locator(f'button[data-id="{new}"]').tap()
+                warning.wait_for()
+                assert "还有 4 条" in warning.inner_text()
+                assert not warning.evaluate("(el) => el.open")
+                warning.locator("summary").tap()
+                assert all(
+                    entry in warning.inner_text() for entry in [variant, *parallel]
+                )
+                assert old in panel.inner_text() and not page.is_checked("#verified")
+                assert writes == [url] and not errors
+                for entry in parallel:
+                    resolve(entry, "revert")
+            if width == 1366:
+                page.check("#verified")
+                resolve(old, "revert")
+                with page.expect_response(url) as sent:
+                    page.tap("#approveIdea")
+                assert sent.value.status == 409
+                payload = sent.value.request.post_data_json
+                assert (
+                    payload["reviewed_replacement"]["id"] == payload["replace"] == old
+                )
+                modal.get_by_role("alert").wait_for()
+                assert not modal.locator("#approveIdea").count()
+                assert writes == [url] and not errors
+                modal.get_by_text("返回并同步").tap()
+                page.locator(f'button[data-id="{new}"]').tap()
+                panel.wait_for()
+                assert (
+                    "没有需要替代" in panel.inner_text()
+                    and old not in panel.inner_text()
+                )
+                assert not page.is_checked("#verified")
+                page.check("#verified")
+                with page.expect_response(url) as fresh:
+                    page.tap("#approveIdea")
+                assert fresh.value.status == 200
+                assert (
+                    fresh.value.request.post_data_json["reviewed_replacement"] is None
+                )
+                assert (
+                    fresh.value.request.post_data_json["reviewed_variants"][0]["id"]
+                    == variant
+                )
+                modal.wait_for(state="hidden")
+                assert writes == [url, url] and not errors
+            page.close()
+        resolve(broad, "reject")
+    print(
+        "Knowledge review passed at 320/390/1366px: scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, fresh approval 200"
+    )

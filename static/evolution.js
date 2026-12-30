@@ -80,9 +80,9 @@ function ideaRow(p, compact = false) {
   const proof = String(p.proof || "").split(":");
   const control =
     owner && p.status === "pending"
-      ? `<button onclick="inspectIdea('${p.id}')">核查提案</button>`
+      ? `<button data-id="${esc(p.id)}" onclick="inspectIdea(this.dataset.id)">核查提案</button>`
       : owner && ["retained", "trial", "active"].includes(p.status)
-        ? `<button onclick="handleIdea('${p.id}','revert')">${p.kind === "knowledge" ? "撤回" : "回滚"}</button>`
+        ? `<button data-id="${esc(p.id)}" onclick="revertIdea(this.dataset.id)">${p.kind === "knowledge" ? "撤回" : "回滚"}</button>`
         : "";
   return `<div class=row><div class=grow><span class=tag>${kinds[p.kind]}</span> ${p.task ? followup(p.task) : statusTag(p.status)} <small>${esc(p.project)}</small><p><b>${esc(p.summary)}</b></p>${impactSummary(p)}${p.kind === "experiment" ? `<p>${esc(p.change)}</p><small>异常运行占比　基线 ${rate(p.baseline)}（${p.baseline.length}） → 观察 ${rate(p.observed)}（${p.observed.length}/3）</small><br>${trialExclusions(p.excluded)}` : ""}<small>${esc(p.author)} · ${proof[1] ? phaseName(proof[1]) : "来源待核查"} · ${fmt(p.created)} ${p.status === "pending" ? decisionWait(p.created) : ""}<br>${esc(p.reason)}${p.category ? " · " + knowledgeLabels[p.category] + " · " + knowledgeLabels[p.confidence] + " · " + esc(p.reviewer) : ""}${p.kind === "knowledge" ? " · 匹配 " + (p.scope === "*" ? "整个项目" : esc(p.scope)) : ""}</small></div><div class=actions><button class=link data-proposal="${esc(p.id)}" onclick="showProposalSource(this)">来源 ↗</button>${control}</div></div>`;
 }
@@ -106,15 +106,25 @@ async function showProposalSource(button) {
     return;
   }
   try {
-    const result = await api(`runs/${encodeURIComponent(p.source)}/proposals/${encodeURIComponent(p.id)}`);
+    const result = await readProposal(p);
     if (!current()) return;
-    if (result.source !== p.source || result.entry !== p.id ||
-        `${result.n}:${result.phase}:${result.digest}` !== p.proof)
-      throw Error("引用已变化，请返回提案并同步");
     box.innerHTML = citedReport(result);
   } catch (error) {
     if (current()) box.textContent = "无法读取来源证据 · " + error.message;
   }
+}
+
+async function readProposal(p, reviewing = false) {
+  const path = `runs/${encodeURIComponent(p.source)}/proposals/${encodeURIComponent(p.id)}`;
+  const result = await api(path + (reviewing ? "?review=1" : ""));
+  if (reviewing && (!result.review || result.review.id !== p.id ||
+      Object.entries(result.review).some(([field, value]) => p[field] !== value)))
+    throw Error("待审提案已变化，请同步后重新核查");
+  if (reviewing && result.unavailable) return result;
+  if (result.source !== p.source || result.entry !== p.id ||
+      `${result.n}:${result.phase}:${result.digest}` !== p.proof)
+    throw Error("引用已变化，请返回提案并同步");
+  return result;
 }
 
 const knowledgeLabels = {
@@ -136,53 +146,115 @@ function classify(p) {
       .join("");
   return `<div class=flex><label>类别<select id=knowledgeType>${options(["pattern", "fact", "decision", "anti-pattern", "procedure", "question"])}</select></label><label>置信度<select id=confidence>${options(["observed", "verified", "hypothesized"])}</select></label></div><small>开放问题须选未验证假设。核对适用范围后再批准。</small>`;
 }
+function reviewFailure(box, error) {
+  if (!box.isConnected || !$("modal").open) return;
+  const message = error instanceof TypeError
+    ? "无法连接服务，请检查网络并同步提案状态。"
+    : error.message;
+  box.innerHTML = `<p role=alert>${esc(message)}</p>
+    <button onclick="modal.close();load()">返回并同步</button>`;
+}
+
+function knowledgeVariants(variants) {
+  if (!variants.length) return "";
+  return `<details class="knowledgeVariants notice warn" ${variants.length <= 3 ? "open" : ""}>
+    <summary>还有 ${variants.length} 条知识匹配相同标题</summary>
+    <p>以下关键词仅大小写不同。批准后这些知识仍会生效，可能一起写入任务书。请核对内容是否冲突。</p>
+    ${variants.map((v) => `<div><b>「${esc(v.scope)}」</b> ${esc(v.summary)}
+      <br><small>条目 ${esc(v.id)} · 来源运行 ${esc(v.source)}</small></div>`).join("")}
+  </details>`;
+}
+
+function knowledgeImpact(review, impact) {
+  const globalScope = review.scope === "*";
+  const scope = globalScope ? "整个项目" : `标题包含「${esc(review.scope)}」`;
+  const prior = impact.prior;
+  const change = prior
+    ? `<div class="notice warn"><b>将替代原知识</b><p>${esc(prior.summary)}</p>
+        <small>条目 ${esc(prior.id)} · 来源运行 ${esc(prior.source)}</small></div>`
+    : globalScope ? "与其他全项目知识并存。" : "没有需要替代的同名关键词知识。";
+  const preview = impact.matched
+    ? `<details><summary>当前队列匹配 ${impact.matched} 项${impact.matched > impact.sample.length ? " · 查看前 3 项" : ""}</summary>
+        <ol>${impact.sample.map((t) => `<li>${esc(t.title)} <small>${esc(t.id)}</small></li>`).join("")}</ol>
+      </details>`
+    : "<p>当前队列暂无匹配任务。</p>";
+  return `<div class=knowledgeImpact>
+    <small>适用范围 · ${esc(review.project)}</small>
+    <p><b>${scope}</b></p>${change}${knowledgeVariants(impact.variants)}${preview}
+    <small>只统计尚未绑定知识的排队任务。首次领取时按当时的标题和生效知识选择，关键词优先，每次最多 5 条。已有运行沿用原记录。90 天后复核。</small>
+  </div>`;
+}
+
 async function inspectIdea(id) {
   const p = state.evolution.proposals.find((x) => x.id === id);
-  const n = Number(p.proof.split(":")[0]);
+  if (!owner || p?.status !== "pending") return;
+  show(`<h3>核查${kinds[p.kind]}</h3><b>${esc(p.summary)}</b>
+    <div id=proposalReview><p role=status>正在核对提案与来源报告…</p></div>`);
+  const box = $("proposalReview");
   let report;
   try {
-    report = (await api("runs/" + p.source)).history[n - 1];
-    if (!report || !report.report) throw Error("报告正文不可用");
+    if (!p.source) throw Error("来源引用不完整，无法核查");
+    report = await readProposal(p, true);
   } catch (error) {
-    return alert("无法核查证据 · " + error.message);
+    return reviewFailure(box, error);
   }
-  const prior = state.evolution.proposals.find(
-    (x) =>
-      x.status === "active" &&
-      p.kind === "knowledge" &&
-      x.project === p.project &&
-      p.scope !== "*" &&
-      x.scope === p.scope,
-  );
+  if (!box.isConnected || !$("modal").open) return;
+  if (report.unavailable) {
+    box.innerHTML = `<p><small>${esc(p.project)} · 来源运行 ${esc(p.source)}</small></p>
+      <div class="notice warn" role=alert><b>无法核实来源证据</b>
+        <p>${esc(report.unavailable)}。暂不能批准。可先同步数据，或拒绝这份提案以释放待审名额。</p></div>
+      <div class=flex><button onclick="modal.close();load()">返回并同步</button>
+      <button id=rejectUnavailable>拒绝此提案</button></div>`;
+    $("rejectUnavailable").onclick = () => submitReview(box, report.review, "reject", null, true);
+    return;
+  }
+  if (p.kind === "knowledge" && !Array.isArray(report.impact?.variants))
+    return reviewFailure(box, Error("未取得知识适用范围，请同步后重新核查"));
   const effect =
     p.kind === "task"
-      ? "批准后在当前项目队尾添加 M 级改进任务，预计 60 分钟。"
+      ? "<p>批准后在当前项目队尾添加 M 级改进任务，预计 60 分钟。</p>"
       : p.kind === "experiment"
-        ? esc(p.change) +
-          " 限本项目 S 级，至少 2 个基线样本，观察 3 个新运行。异常比例未降低或出现放弃时回滚。风险是增加上下文成本。"
-        : prior
-          ? "将替代 " + esc(prior.summary)
-          : "将在下次匹配的任务书中注入摘要，90 天后重新核查。";
-  show(
-    `<h3>核查${kinds[p.kind]}</h3><b>${esc(p.summary)}</b><p>${effect}</p>${classify(p)}<small>${esc(p.project)} / ${p.source} · 第 ${n} 份报告 · ${phaseName(report.phase)}</small><pre>${esc(report.report)}</pre><small>SHA-256 · ${esc(p.proof.split(":")[2])}</small><p><label><input type=checkbox id=verified style="width:auto"> 已独立核对原始证据、隐私及变更范围</label></p><div class=flex><button onclick="handleIdea('${id}','reject')">拒绝</button><button class=main onclick="handleIdea('${id}','approve','${prior?.id || ""}')">批准${kinds[p.kind]}</button></div>`,
-  );
+        ? "<p>" + esc(p.change) +
+          " 限本项目 S 级，至少 2 个基线样本，观察 3 个新运行。异常比例未降低或出现放弃时回滚。风险是增加上下文成本。</p>"
+        : knowledgeImpact(report.review, report.impact);
+  box.innerHTML = `${effect}${classify(p)}
+    <p><small>${esc(p.project)} · 来源运行 ${esc(p.source)}</small></p>
+    ${citedReport(report)}
+    <p><label><input type=checkbox id=verified style="width:auto"> 已独立核对原始证据、隐私及变更范围</label></p>
+    <div class=flex><button id=rejectIdea>拒绝</button>
+    <button id=approveIdea class=main>批准${kinds[p.kind]}</button></div>`;
+  $("approveIdea").onclick = () => submitReview(box, report.review, "approve", report.impact);
+  $("rejectIdea").onclick = () => submitReview(box, report.review, "reject");
 }
-function handleIdea(id, action, replace) {
+
+async function submitReview(box, review, action, impact, unavailable = false) {
   if (action === "approve" && !$("verified").checked)
     return alert("请先完成证据核查");
-  if (
-    action !== "approve" &&
-    !confirm(action === "reject" ? "确认拒绝提案？" : "确认停止应用此项改进？")
-  )
-    return;
-  act("evolution/resolve", {
-    id,
-    action,
-    replace,
-    category: $("knowledgeType")?.value,
-    confidence: $("confidence")?.value,
-    verified: action === "approve",
-  });
+  if (action === "reject" && !confirm(unavailable
+    ? "当前无法核实来源证据。确认拒绝这份提案？此操作会记录拒绝原因。"
+    : "确认拒绝提案？")) return;
+  for (const button of box.querySelectorAll("button")) button.disabled = true;
+  try {
+    await api("evolution/resolve", {
+      id: review.id, action, review, reject_unavailable: unavailable,
+      replace: impact?.prior?.id, reviewed_replacement: impact?.prior,
+      reviewed_variants: impact?.variants,
+      category: $("knowledgeType")?.value,
+      confidence: $("confidence")?.value,
+      verified: action === "approve",
+    });
+    if (box.isConnected && $("modal").open) {
+      $("modal").close();
+      await load();
+    }
+  } catch (error) {
+    reviewFailure(box, error);
+  }
+}
+
+function revertIdea(id) {
+  if (confirm("确认停止应用此项改进？"))
+    act("evolution/resolve", { id, action: "revert" });
 }
 function goalForm(g) {
   show(

@@ -522,15 +522,14 @@ def api(
                 )
             if source_read:
                 check(request.method == "GET", "需要读取请求", 405)
-                read = (
-                    evolution.knowledge_source
-                    if path[2] == "knowledge"
-                    else evolution.proposal_source
-                )
-                return JSONResponse(
-                    read(q, path[1], path[3]),
-                    headers={"Cache-Control": "no-store"},
-                )
+                if path[2] == "knowledge":
+                    result = evolution.knowledge_source(q, path[1], path[3])
+                elif request.query_params.get("review") == "1":
+                    check(role == "owner", "仅负责人可核查待审提案", 403)
+                    result = evolution.pending_review(q, path[1], path[3])
+                else:
+                    result = evolution.proposal_source(q, path[1], path[3])
+                return JSONResponse(result, headers={"Cache-Control": "no-store"})
             return live_run(q, op[5:])
         issue_intake.guard(q, op, b)
         if op == "issues/reconfirm":

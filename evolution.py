@@ -330,6 +330,86 @@ def assess(q, project):
             )
 
 
+def review_snapshot(p):
+    """Bind a dashboard decision to the proposal and citation the owner saw."""
+    fields = ("id", "kind", "project", "summary", "scope", "rule", "source", "proof",
+              "author", "updated")
+    return {field: p[field] for field in fields}
+
+
+def replacement(q, p):
+    """Only exact, non-global scopes replace an active entry."""
+    if p["scope"] == "*":
+        return None
+    prior = rows(
+        q,
+        """select id,summary,source from proposals
+           where kind='knowledge' and status='active' and project=? and scope=?
+           limit 2""",
+        p["project"], p["scope"],
+    )
+    check(len(prior) <= 1, "同一范围存在多条生效知识，请先核对")
+    return prior[0] if prior else None
+
+
+def knowledge_variants(q, p):
+    """Case variants match the same titles as this keyword but stay active."""
+    if p["scope"] == "*":
+        return []
+    return rows(
+        q,
+        """select id,scope,summary,source from proposals
+           where kind='knowledge' and project=? and status='active'
+             and scope!=? and lower(scope)=lower(?)
+           order by scope,id""",
+        p["project"], p["scope"], p["scope"],
+    )
+
+
+def knowledge_impact(q, p):
+    """Preview matching queue titles, not a promise of a future injection."""
+    check(isinstance(p["scope"], str) and p["scope"].strip(), "知识适用范围缺失")
+    sample = rows(
+        q,
+        """select t.id,t.title,count(*) over () as total
+           from tasks t left join queue_order o on o.id=t.id
+           where t.project=? and t.status='queued'
+             and not exists (select 1 from learning l where l.run=t.run)
+             and (?='*' or instr(lower(t.title),lower(?))>0)
+           order by o.pos is null,o.pos,t.created desc,t.id limit 3""",
+        p["project"], p["scope"], p["scope"],
+    )
+    return dict(
+        prior=replacement(q, p),
+        variants=knowledge_variants(q, p),
+        matched=sample[0]["total"] if sample else 0,
+        sample=[dict(id=t["id"], title=t["title"]) for t in sample],
+    )
+
+
+def pending_review(q, source, entry):
+    p = q("select * from proposals where id=?", (entry,)).fetchone()
+    check(p and p["status"] == "pending" and p["source"] == source,
+          "待审提案已变化，请同步后重新核查")
+    try:
+        result = verified_proposal(q, p)
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        # A missing report must not trap this item in the pending quota.
+        # Only the owner receives this metadata, never the unverified text.
+        return dict(review=review_snapshot(p), unavailable=exc.detail)
+    if p["kind"] == "knowledge":
+        result["impact"] = knowledge_impact(q, p)
+    return dict(result, review=review_snapshot(p))
+
+
+def verified_proposal(q, p):
+    result = proposal_source(q, p["source"], p["id"], missing=409)
+    check(result["report"].strip(), "报告正文不可用")
+    return result
+
+
 def resolve(q, actor, b):
     p = q("select * from proposals where id=?", (b.get("id"),)).fetchone()
     check(p and p["author"] != actor, "不可自批或提案不存在")
@@ -349,21 +429,23 @@ def resolve(q, actor, b):
         )
         return True
     check(p["status"] == "pending")
+    if "review" in b:
+        check(b["review"] == review_snapshot(p), "待审提案已变化，请同步后重新核查")
     if action == "reject":
-        finish(q, p, "rejected", "负责人拒绝", actor)
+        reason = "负责人拒绝"
+        if b.get("reject_unavailable") is True:
+            check("review" in b, "请先核查当前提案", 422)
+            check("unavailable" in pending_review(q, p["source"], p["id"]),
+                  "来源证据已恢复，请重新核查")
+            reason = "负责人拒绝 · 来源证据无法核实"
+        finish(q, p, "rejected", reason, actor)
         return True
     check(
         action == "approve" and b.get("verified") is True, "须先独立核查阶段证据", 422
     )
     project = p["project"]
-    n, phase, digest = p["proof"].split(":")
-    r = q("select history from runs where id=?", (p["source"],)).fetchone()
-    item = json.loads(r["history"])[int(n) - 1]
-    check(
-        item["phase"] == phase
-        and hashlib.sha256(item["report"].encode()).hexdigest() == digest,
-        "原始证据已变化",
-    )
+    # Recheck in this write transaction, even if the read succeeded earlier.
+    verified_proposal(q, p)
     if p["kind"] == "task":
         tid = uid()
         q(
@@ -378,15 +460,20 @@ def resolve(q, actor, b):
         audit(q, actor, "项目改进任务已入队", tid)
         finish(q, p, "queued", "已加入队尾 · " + tid, actor)
     elif p["kind"] == "knowledge":
-        prev = q(
-            "select id from proposals where kind='knowledge' and status='active' and project=? and scope=? and scope!='*'",
-            (project, p["scope"]),
-        ).fetchone()
-        if prev:
+        prev = replacement(q, p)
+        if "reviewed_variants" in b:
             check(
-                b.get("replace") == prev["id"],
-                "范围冲突，请明确选择替代条目 " + prev["id"],
+                b["reviewed_variants"] == knowledge_variants(q, p),
+                "大小写不同的同名知识已变化，请同步后重新核查",
             )
+        if "reviewed_replacement" in b:
+            check(b["reviewed_replacement"] == prev, "待替代知识已变化，请同步后重新核查")
+        check(
+            b.get("replace") == prev["id"] if prev else b.get("replace") in (None, ""),
+            "范围冲突，请明确选择替代条目 " + prev["id"] if prev
+            else "待替代知识已撤回，请同步后重新核查",
+        )
+        if prev:
             q(
                 "update proposals set status='superseded',reason=?,updated=? where id=?",
                 ("由 " + p["id"] + " 替代", now(), prev["id"]),
@@ -518,7 +605,7 @@ def knowledge_source(q, run, entry):
     return dict(proposal_source(q, row["source"], entry), run=run)
 
 
-def proposal_source(q, source, entry):
+def proposal_source(q, source, entry, *, missing=404):
     """Return only the cited attempt, including when the same phase ran again."""
     row = q(
         """select t.title,r.history,c.n,c.phase,c.digest
@@ -529,7 +616,7 @@ def proposal_source(q, source, entry):
            where p.source=? and p.id=?""",
         (source, entry),
     ).fetchone()
-    check(row, "未找到提案引用的来源证据", 404)
+    check(row, "未找到提案引用的来源证据", missing)
     n = row["n"]
     invalid = "来源报告与引用不一致，无法展示"
     try:
