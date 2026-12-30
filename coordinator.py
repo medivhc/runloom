@@ -38,6 +38,13 @@ TRIAL_RULES = {
 }
 
 
+ATTEMPT_LIMIT = 8
+
+
+def summary_digest(text):
+    return hashlib.sha256(text.strip().encode()).hexdigest()
+
+
 def suggestions(data):
     seen = {(p["source"], p["kind"]) for p in data["proposals"]}
     # Match proposal deduplication before spending one of the eight attempts.
@@ -50,7 +57,7 @@ def suggestions(data):
 
     def new_knowledge(event, summary):
         source = (event["run"], "knowledge")
-        key = (event["project"], hashlib.sha256(summary.strip().encode()).hexdigest())
+        key = (event["project"], summary_digest(summary))
         if source in seen or key in known:
             return False
         known.add(key)
@@ -294,12 +301,18 @@ def plan(call, g):
     return send(draft(g["goal"]), "规则")
 
 
-def proposal_batch(data):
+def proposal_batch(data, *, reserved=()):
     """Spend at most eight attempts, reserving slots from this inbox snapshot."""
+    # Keep the server snapshot immutable. Treat earlier selections as pending
+    # for deduplication and capacity even if a later write hits a conflict.
+    if reserved:
+        data = dict(data, proposals=[*data["proposals"], *reserved])
     limit = data.get("pending_proposal_limit")
     projects = {event["run"]: event["project"] for event in data["captures"]}
     pending = Counter(p["project"] for p in data["proposals"] if p["status"] == "pending")
-    attempts = 0
+    attempts = len(reserved)
+    if attempts >= ATTEMPT_LIMIT:
+        return
     for idea in suggestions(data):
         project = projects[idea["run"]]
         if limit is not None and pending[project] >= limit:
@@ -308,7 +321,7 @@ def proposal_batch(data):
         pending[project] += 1
         attempts += 1
         yield idea
-        if attempts == 8:
+        if attempts == ATTEMPT_LIMIT:
             break
 
 
@@ -321,9 +334,21 @@ def cycle(call=request):
             if e.code not in (409, 422):
                 raise
     ideas = list(proposal_batch(data))
-    if not ideas and data.get("can_backfill"):
-        data = call("agent/inbox", {"proposal_window": True, "backfill": True})
-        ideas = list(proposal_batch(data))
+    if len(ideas) < ATTEMPT_LIMIT and data.get("can_backfill"):
+        projects = {e["run"]: e["project"] for e in data["captures"]}
+        reserved = [
+            dict(
+                project=projects[i["run"]],
+                source=i["run"],
+                kind=i["kind"],
+                status="pending",
+                rule=i.get("rule"),
+                summary_sha256=summary_digest(i["summary"]) if i["kind"] == "knowledge" else None,
+            )
+            for i in ideas
+        ]
+        more = call("agent/inbox", {"proposal_window": True, "backfill": True})
+        ideas.extend(proposal_batch(more, reserved=reserved))
     for idea in ideas:
         try:
             call("evolution/propose", idea)

@@ -759,7 +759,17 @@ def inbox(q, ts, *, automatic=False, backfill=False):
     )
     if automatic:
         data["pending_proposal_limit"] = LIMIT
-        data["can_backfill"] = not backfill and len(data["captures"]) == CAPTURE_LIMIT
+        # Avoid an extra HTTP request if the page already contains all non-PASS
+        # signals. This is an upper bound; backfill rechecks project eligibility.
+        page = data["captures"]
+        data["can_backfill"] = (
+            not backfill
+            and len(page) == CAPTURE_LIMIT
+            and q(
+                "select 1 from captures where signal!='PASS' limit 1 offset ?",
+                (sum(e["signal"] != "PASS" for e in page),),
+            ).fetchone() is not None
+        )
     return data
 
 
