@@ -26,6 +26,7 @@ def knowledge_source_view(browser, base, team, data):
                 f"核对第 {index} 份记录，确认超时后登录页恢复，<img> 标签按文本展示。"
             )
             if index == 2:
+                text += "".join(f"\n用例 {i:03d} 通过" for i in range(1, 101))
                 db.execute(
                     "update tasks set title='登录超时回归' where run=?", (source,)
                 )
@@ -527,18 +528,22 @@ def knowledge_impact_view(browser, base, team, data):
             assert "范围不同" in history.inner_text() and "r0002" in history.inner_text()
             assert "核对第 2 份记录" not in modal.inner_text()
             page.select_option("#knowledgeType", "procedure")
+            page.select_option("#confidence", "verified")
             page.check("#verified")
             compare_url = base + f"/api/runs/r0001/proposals/{new}?review=1&compare={earlier}"
-            button = history.locator("button")
+            button = history.locator("button[aria-expanded]")
+            back = history.get_by_role("button", name="返回本次核查")
             if width == 390:
                 held = []
                 page.route(compare_url, lambda route: held.append(route), times=1)
                 with page.expect_request(compare_url):
                     button.tap()
-                button.tap()
+                back.tap()
                 with page.expect_response(compare_url):
                     held[0].continue_()
                 assert history.locator(".previousReport").is_hidden()
+                assert page.locator("#verified:focus").count()
+                assert page.locator("#approveIdea").is_disabled()
             with page.expect_response(compare_url) as fetched:
                 button.tap()
             assert fetched.value.request.method == "GET" and fetched.value.status == 200
@@ -547,9 +552,28 @@ def knowledge_impact_view(browser, base, team, data):
             assert "核对第 1 份记录" in modal.inner_text()
             assert page.locator("#approveIdea").is_disabled() and not page.is_checked("#verified")
             assert page.evaluate("$('modal').scrollWidth <= $('modal').clientWidth")
-            button.tap()
-            assert not history.locator("pre").count() and page.locator("#approveIdea").is_enabled()
-            assert page.input_value("#knowledgeType") == "procedure" and not page.is_checked("#verified")
+            modal.evaluate("el => el.scrollTop = el.scrollHeight")
+            visible = """el => {
+                const rect = el.getBoundingClientRect();
+                const dialog = el.closest('dialog').getBoundingClientRect();
+                return rect.top >= dialog.top && rect.bottom <= dialog.bottom;
+            }"""
+            assert not button.evaluate(visible)
+            assert back.count() == 1 and back.evaluate(visible)
+            if width == 1366:
+                back.press("Enter")
+            else:
+                back.tap()
+            assert button.get_attribute("aria-expanded") == "false"
+            assert not history.locator("pre").count() and not back.count()
+            assert page.locator("#verified:focus").evaluate(visible)
+            assert not page.is_checked("#verified") and page.locator("#approveIdea").is_disabled()
+            assert page.input_value("#knowledgeType") == "procedure"
+            assert page.input_value("#confidence") == "verified"
+            page.check("#verified")
+            assert page.locator("#approveIdea").is_enabled()
+            page.uncheck("#verified")
+            assert page.locator("#approveIdea").is_disabled()
             assert not writes and not errors
             warning = panel.locator(".knowledgeVariants")
             assert (
@@ -652,5 +676,5 @@ def knowledge_impact_view(browser, base, team, data):
             page.close()
         resolve(broad, "reject")
     print(
-        "Knowledge review passed at 320/390/1366px: read-only comparison, late response, confirmation reset, expiry notice, stale only on approval, selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, fresh approval 200"
+        "Knowledge review passed at 320/390/1366px: read-only comparison, 100-line report return via touch and Enter, visible focus, late response, confirmation reset, expiry notice, stale only on approval, selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, fresh approval 200"
     )

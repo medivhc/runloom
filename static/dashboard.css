@@ -716,6 +716,14 @@ dialog.wide {
   border-left: 3px solid var(--brand);
   padding-left: 10px;
 }
+.previousReport > button {
+  margin-top: 12px;
+  min-height: 44px;
+}
+#proposalReview #verified:focus {
+  outline: 2px solid var(--brand);
+  outline-offset: 3px;
+}
 .knowledgeImpact {
   background: var(--bg);
   margin: 12px 0;

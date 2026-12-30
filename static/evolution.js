@@ -256,37 +256,57 @@ function previousApprovals(review, previous) {
         <div>${knowledgeStatus(item)} ${changed ? '<span class="tag warn">范围不同</span>' : ""} ${scope}</div>
         <small>${fmt(item.reviewed)} 批准 · 来源运行 <code>${esc(item.source)}</code></small>
         <button type=button aria-expanded="false">查看旧报告</button>
-        <div class=previousReport role=status hidden></div>
+        <div class=previousReport hidden>
+          <div role=status></div>
+          <button type=button>返回本次核查</button>
+        </div>
       </div>`;
     }).join("")}
   </div>`;
 }
 
 function bindComparisons(box, report) {
-  const buttons = box.querySelectorAll(".previousApproval button");
+  const buttons = box.querySelectorAll(".previousApproval > button");
+  if (!buttons.length) return;
   const verified = box.querySelector("#verified");
-  function collapse(button) {
-    const panel = button.nextElementSibling;
-    panel.hidden = true;
-    panel.replaceChildren();
-    button.setAttribute("aria-expanded", "false");
-    button.textContent = "查看旧报告";
+  const approve = box.querySelector("#approveIdea");
+  function updateApproval() {
+    approve.disabled = !verified.checked || report.impact.budget_full === true;
+  }
+  verified.onchange = updateApproval;
+  updateApproval();
+
+  function closeReports() {
+    for (const button of buttons) {
+      const panel = button.nextElementSibling;
+      panel.hidden = true;
+      panel.querySelector("[role=status]").replaceChildren();
+      button.setAttribute("aria-expanded", "false");
+      button.textContent = "查看旧报告";
+    }
+    verified.checked = false;
+    verified.disabled = false;
+    updateApproval();
   }
   buttons.forEach((button, index) => {
+    const panel = button.nextElementSibling;
+    const content = panel.querySelector("[role=status]");
+    panel.querySelector("button").onclick = () => {
+      closeReports();
+      verified.focus({preventScroll: true});
+      verified.scrollIntoView({block: "center"});
+    };
     button.onclick = async () => {
       const open = button.getAttribute("aria-expanded") !== "true";
-      buttons.forEach(collapse);
-      verified.checked = false;
-      verified.disabled = open;
-      box.querySelector("#approveIdea").disabled = open || report.impact?.budget_full === true;
+      closeReports();
       if (!open) return;
+      verified.disabled = true;
       const ref = report.previous[index];
-      const panel = button.nextElementSibling;
       button.setAttribute("aria-expanded", "true");
       button.textContent = "收起旧报告";
       panel.hidden = false;
       const loading = document.createTextNode("正在核对旧报告…");
-      panel.append(loading);
+      content.append(loading);
       const current = () => loading.isConnected && $("modal").open;
       try {
         const path = proposalPath(report.review) + "?review=1&compare=" + encodeURIComponent(ref.id);
@@ -298,9 +318,9 @@ function bindComparisons(box, report) {
             proof?.entry !== ref.id || proof.source !== ref.source ||
             `${proof.n}:${proof.phase}:${proof.digest}` !== ref.proof)
           throw Error("提案或历史引用已变化，请同步后重新核查");
-        panel.innerHTML = citedReport(proof);
+        content.innerHTML = citedReport(proof);
       } catch (error) {
-        if (current()) panel.textContent = "无法核对旧报告 · " + error.message;
+        if (current()) content.textContent = "无法核对旧报告 · " + error.message;
       }
     };
   });
@@ -345,8 +365,8 @@ async function inspectIdea(id) {
     <p><label><input type=checkbox id=verified style="width:auto"> 已独立核对原始证据、隐私及变更范围</label></p>
     <div class=flex><button id=rejectIdea>拒绝</button>
     <button id=approveIdea class=main>批准${kinds[p.kind]}</button></div>`;
-  bindComparisons(box, report);
   $("approveIdea").disabled = report.impact?.budget_full === true;
+  bindComparisons(box, report);
   $("approveIdea").onclick = () => submitReview(box, report.review, "approve", report.impact);
   $("rejectIdea").onclick = () => submitReview(box, report.review, "reject");
 }
@@ -357,7 +377,7 @@ async function submitReview(box, review, action, impact, unavailable = false) {
   if (action === "reject" && !confirm(unavailable
     ? "当前无法核实来源证据。确认拒绝这份提案？此操作会记录拒绝原因。"
     : "确认拒绝提案？")) return;
-  for (const button of box.querySelectorAll("button")) button.disabled = true;
+  for (const control of box.querySelectorAll("button, #verified")) control.disabled = true;
   try {
     await api("evolution/resolve", {
       id: review.id, action, review, reject_unavailable: unavailable,
