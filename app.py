@@ -499,8 +499,10 @@ def api(
         405,
     )
     path = op.split("/")
-    knowledge_read = len(path) == 4 and path[0] == "runs" and path[2] == "knowledge"
-    with db(sweep=not knowledge_read, enforce_policy=True) as q:
+    source_read = (
+        len(path) == 4 and path[0] == "runs" and path[2] in ("knowledge", "proposals")
+    )
+    with db(sweep=not source_read, enforce_policy=True) as q:
         if op.startswith("runs/"):
             check(role in ("owner", "member", "viewer"), "无权限", 403)
             if role == "viewer":
@@ -509,10 +511,15 @@ def api(
                     "报告正文未向只读用户开放",
                     403,
                 )
-            if knowledge_read:
+            if source_read:
                 check(request.method == "GET", "需要读取请求", 405)
+                read = (
+                    evolution.knowledge_source
+                    if path[2] == "knowledge"
+                    else evolution.proposal_source
+                )
                 return JSONResponse(
-                    evolution.knowledge_source(q, path[1], path[3]),
+                    read(q, path[1], path[3]),
                     headers={"Cache-Control": "no-store"},
                 )
             return live_run(q, op[5:])

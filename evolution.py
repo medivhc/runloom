@@ -477,20 +477,29 @@ def binding(q, run, grade):
 
 
 def knowledge_source(q, run, entry):
-    """Return only the cited attempt, including when the same phase ran again."""
     row = q(
-        """select p.source,t.title,r.history,c.n,c.phase,c.digest
-           from injections i join learning l on l.run=i.run
+        """select p.source from injections i join learning l on l.run=i.run
            join proposals p on p.id=i.entry and p.project=l.project
            join tasks current on current.run=i.run and current.project=l.project
-           join tasks t on t.run=p.source and t.project=p.project
-           join runs r on r.id=p.source and r.task=t.id
-           join captures c on c.run=r.id
-             and p.proof=(c.n || ':' || c.phase || ':' || c.digest)
            where i.run=? and i.entry=? and p.kind='knowledge'""",
         (run, entry),
     ).fetchone()
     check(row, "未找到本次注入对应的来源证据", 404)
+    return dict(proposal_source(q, row["source"], entry), run=run)
+
+
+def proposal_source(q, source, entry):
+    """Return only the cited attempt, including when the same phase ran again."""
+    row = q(
+        """select t.title,r.history,c.n,c.phase,c.digest
+           from proposals p join tasks t on t.run=p.source and t.project=p.project
+           join runs r on r.id=p.source and r.task=t.id
+           join captures c on c.run=r.id
+             and p.proof=(c.n || ':' || c.phase || ':' || c.digest)
+           where p.source=? and p.id=?""",
+        (source, entry),
+    ).fetchone()
+    check(row, "未找到提案引用的来源证据", 404)
     n = row["n"]
     invalid = "来源报告与引用不一致，无法展示"
     try:
@@ -503,7 +512,7 @@ def knowledge_source(q, run, entry):
     except (ValueError, TypeError, RecursionError):
         raise HTTPException(409, invalid) from None
     return dict(
-        run=run, entry=entry, source=row["source"], title=row["title"],
+        entry=entry, source=source, title=row["title"],
         n=n, phase=row["phase"], digest=row["digest"], report=text,
     )
 

@@ -97,4 +97,43 @@ def test_missing_or_mismatched_proof_does_not_return_another_report(
     assert response.status_code in (404, 409)
     assert set(response.json()) == {"detail"}
     assert "unrelated text" not in response.text and "NOT_RUN" not in response.text
+    proposal = post(
+        f"runs/{source}/proposals/{entry}", status=response.status_code, method="GET"
+    )
+    assert set(proposal) == {"detail"}
     assert post("runs/" + run)["id"] == run
+
+
+@pytest.mark.parametrize("kind", ["knowledge", "task", "experiment"])
+def test_proposal_source_before_approval_is_the_cited_attempt(api, kind):
+    post, client, team = api
+    run = complete(post, bad=True)["run"]
+    entry = post(
+        "evolution/propose",
+        "member",
+        kind=kind,
+        run=run,
+        n=3,
+        summary="核对原始记录",
+        **({"rule": "trace"} if kind == "experiment" else {}),
+    )
+    path = f"runs/{run}/proposals/{entry}"
+    owner = client.get(
+        "/api/" + path, headers={"Authorization": "Bearer " + team["owner"]}
+    )
+    assert owner.status_code == 200 and "no-store" in owner.headers["cache-control"]
+    report = owner.json()
+    assert report["entry"] == entry and report["source"] == run
+    assert report["n"] == 3 and report["phase"] == "evidence"
+    assert report["report"] == "NOT_RUN" and "history" not in report
+    assert post(path, "member", method="GET") == report
+    for role in ("viewer", "worker", "coordinator"):
+        post(path, role, 403, method="GET")
+    post("viewer-access", allow=True)
+    assert post(path, "viewer", method="GET") == report
+    post("viewer-access", allow=False)
+    post(path, "viewer", 403, method="GET")
+    post(path, status=405)
+    post(f"runs/unrelated/proposals/{entry}", status=404, method="GET")
+    post(f"runs/{run}/knowledge/{entry}", status=404, method="GET")
+    assert post("state")["evolution"]["proposals"][0]["status"] == "pending"
