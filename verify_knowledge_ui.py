@@ -69,6 +69,8 @@ def knowledge_source_view(browser, base, team, data):
                 ),
             )
             db.execute("insert into injections values('r0000',?,null)", (entry,))
+        # Two entries with identical summaries, only one past the 90-day cutoff.
+        db.execute("update proposals set updated='2000-01-01' where id='entry2'")
 
     def grant(allow):
         httpx.post(
@@ -102,6 +104,8 @@ def knowledge_source_view(browser, base, team, data):
         card = cards.filter(has_text="r0002")
         assert "操作步骤" in card.inner_text() and "已验证" in card.inner_text()
         assert "已观察" in cards.filter(has_text="r0001").inner_text()
+        assert "已生效" in cards.filter(has_text="r0001").inner_text()
+        assert "已到期 · 待复核" in card.inner_text() and "已生效" not in card.inner_text()
         assert modal.get_by_text("用到了", exact=True).count() == (
             0 if role == "viewer" else 2
         )
@@ -116,6 +120,7 @@ def knowledge_source_view(browser, base, team, data):
         assert (
             "核对第 1 份" not in modal.inner_text() and not proof.locator("img").count()
         )
+        assert "新任务不再使用" in proof.inner_text()
         assert "独立评审" in proof.inner_text() and "登录超时回归" in proof.inner_text()
         assert page.evaluate(
             "liveId==='r0000' && $('modal').scrollWidth <= $('modal').clientWidth"
@@ -182,6 +187,15 @@ def proposal_source_view(browser, base, team, data):
         page.evaluate("go(8)")
         first = page.locator('button[data-proposal="entry1"]')
         second = page.locator('button[data-proposal="entry2"]')
+        count = page.locator(".stats section").filter(has_text="有效知识")
+        assert count.locator("b").inner_text() == "1"
+        current = first.locator("xpath=../..")
+        overdue = second.locator("xpath=../..")
+        assert "已生效" in current.inner_text() and "r0001" in current.inner_text()
+        assert "已到期 · 待复核" in overdue.inner_text() and "r0002" in overdue.inner_text()
+        assert "已生效" not in overdue.inner_text() and "撤回" not in overdue.inner_text()
+        assert current.get_by_text("撤回", exact=True).count() == int(role == "owner")
+        assert page.evaluate("document.body.scrollWidth <= innerWidth")
         box = page.locator("#proposalSource")
         back = page.get_by_text("返回提案", exact=True)
         url = base + "/api/runs/r0002/proposals/entry2"
@@ -198,6 +212,7 @@ def proposal_source_view(browser, base, team, data):
                 "synthetic" not in box.inner_text() and not box.locator("img").count()
             )
             assert not page.locator("#modal #verified").count()
+        assert "已到期 · 待复核" in box.inner_text()
         assert page.evaluate("$('modal').scrollWidth <= $('modal').clientWidth")
         back.tap()
         assert page.evaluate("page===8 && !$('modal').open")
@@ -241,7 +256,7 @@ def proposal_source_view(browser, base, team, data):
         assert not errors and all(method == "GET" for method, _ in requests), errors
         page.close()
     print(
-        "Proposal sources passed: cited second report, back, denied viewer, late response, changed and missing citation, GET only"
+        "Proposal sources passed: overdue display, distinct sources and active count, cited second report, back, denied viewer, late response, changed and missing citation, GET only"
     )
     pending_review_view(browser, base, team, data)
 

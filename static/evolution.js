@@ -76,15 +76,44 @@ function impactSummary(p) {
   }
   return `<details><summary>比较修复次数、耗时和费用</summary>${line("基线", data.baseline)}${line("观察", data.observed)}<small>两组按各自样本汇总，耗时不含排队和人工等待。</small></details>`;
 }
+function knowledgeStatus(item) {
+  return item.review_due
+    ? '<span class="tag warn">已到期 · 待复核</span>'
+    : statusTag(item.status);
+}
+
 function ideaRow(p, compact = false) {
   const proof = String(p.proof || "").split(":");
+  const knowledge = p.kind === "knowledge";
+  const source = knowledge && p.source
+    ? `来源运行 <code>${esc(p.source)}</code>` : "来源";
+  const reason = p.review_due
+    ? "已超过 90 天，新任务不再使用。已有运行保留原记录。"
+    : p.reason;
   const control =
     owner && p.status === "pending"
       ? `<button data-id="${esc(p.id)}" onclick="inspectIdea(this.dataset.id)">核查提案</button>`
-      : owner && ["retained", "trial", "active"].includes(p.status)
+      : owner && !p.review_due && ["retained", "trial", "active"].includes(p.status)
         ? `<button data-id="${esc(p.id)}" onclick="revertIdea(this.dataset.id)">${p.kind === "knowledge" ? "撤回" : "回滚"}</button>`
         : "";
-  return `<div class=row><div class=grow><span class=tag>${kinds[p.kind]}</span> ${p.task ? followup(p.task) : statusTag(p.status)} <small>${esc(p.project)}</small><p><b>${esc(p.summary)}</b></p>${impactSummary(p)}${p.kind === "experiment" ? `<p>${esc(p.change)}</p><small>异常运行占比　基线 ${rate(p.baseline)}（${p.baseline.length}） → 观察 ${rate(p.observed)}（${p.observed.length}/3）</small><br>${trialExclusions(p.excluded)}` : ""}<small>${esc(p.author)} · ${proof[1] ? phaseName(proof[1]) : "来源待核查"} · ${fmt(p.created)} ${p.status === "pending" ? decisionWait(p.created) : ""}<br>${esc(p.reason)}${p.category ? " · " + knowledgeLabels[p.category] + " · " + knowledgeLabels[p.confidence] + " · " + esc(p.reviewer) : ""}${p.kind === "knowledge" ? " · 匹配 " + (p.scope === "*" ? "整个项目" : esc(p.scope)) : ""}</small></div><div class=actions><button class=link data-proposal="${esc(p.id)}" onclick="showProposalSource(this)">来源 ↗</button>${control}</div></div>`;
+  const experiment = p.kind === "experiment"
+    ? `<p>${esc(p.change)}</p><small>异常运行占比　基线 ${rate(p.baseline)}（${p.baseline.length}） → 观察 ${rate(p.observed)}（${p.observed.length}/3）</small><br>${trialExclusions(p.excluded)}`
+    : "";
+  const classification = p.category
+    ? ` · ${knowledgeLabels[p.category]} · ${knowledgeLabels[p.confidence]} · ${esc(p.reviewer)}`
+    : "";
+  const scope = knowledge ? " · 匹配 " + (p.scope === "*" ? "整个项目" : esc(p.scope)) : "";
+  return `<div class="row${knowledge ? " knowledgeProposal" : ""}">
+    <div class=grow>
+      <span class=tag>${kinds[p.kind]}</span> ${p.task ? followup(p.task) : knowledgeStatus(p)} <small>${esc(p.project)}</small>
+      <p><b>${esc(p.summary)}</b></p>${impactSummary(p)}${experiment}
+      <small>${esc(p.author)} · ${proof[1] ? phaseName(proof[1]) : "来源待核查"} · ${fmt(p.created)}
+        ${p.status === "pending" ? decisionWait(p.created) : ""}<br>${esc(reason)}${classification}${scope}</small>
+    </div>
+    <div class=actions>
+      <button class=link data-proposal="${esc(p.id)}" onclick="showProposalSource(this)">${source} ↗</button>${control}
+    </div>
+  </div>`;
 }
 async function showProposalSource(button) {
   const p = state.evolution.proposals.find((item) => item.id === button.dataset.proposal);
@@ -102,7 +131,7 @@ async function showProposalSource(button) {
     return;
   }
   if (state.actor.startsWith("viewer") && !state.viewer_reports) {
-    box.textContent = `提案引用第 ${citation[1]} 份报告 · ${phaseName(citation[2])}。报告正文未授权。`;
+    box.textContent = `${p.review_due ? "已到期 · 待复核。" : ""}提案引用第 ${citation[1]} 份报告 · ${phaseName(citation[2])}。报告正文未授权。`;
     return;
   }
   try {
@@ -355,7 +384,7 @@ function knowledgeEntry(run, k) {
         .map(([v, label]) => `<button class=link data-run="${esc(run)}" data-entry="${esc(k.id)}"
           onclick="giveFeedback(this.dataset.run,this.dataset.entry,'${v}')">${label}</button>`).join("");
   return `<div class=knowledgeEntry>
-    <div>${statusTag(k.status)} <small>${classification}</small></div>
+    <div>${knowledgeStatus(k)} <small>${classification}</small></div>
     <p><b>${esc(k.summary)}</b></p>
     ${k.source ? `<div class=knowledgeActions><small>来源运行 <code>${esc(k.source)}</code></small>
       <button class=link aria-expanded="false" data-run="${esc(run)}" data-entry="${esc(k.id)}"
@@ -366,7 +395,10 @@ function knowledgeEntry(run, k) {
 }
 
 function citedReport(proof) {
-  return `<b>${esc(proof.title)}</b>
+  const expiry = proof.review_due
+    ? '<p class="notice warn">已到期 · 待复核。新任务不再使用这条知识，以下为原始证据。</p>'
+    : "";
+  return `${expiry}<b>${esc(proof.title)}</b>
     <p>第 ${esc(proof.n)} 份报告 · ${phaseName(proof.phase)}</p>
     <pre>${esc(proof.report)}</pre><small>SHA-256 · ${esc(proof.digest)}</small>`;
 }
@@ -424,7 +456,7 @@ function evolutionView() {
     operatorCard() +
     `<div class=stats>${[
       ["待审核提案", p.filter((x) => x.status === "pending").length],
-      ["有效知识", p.filter((x) => x.status === "active").length],
+      ["有效知识", p.filter((x) => x.kind === "knowledge" && x.status === "active" && !x.review_due).length],
       ["已用 / 已注入", used + " / " + total],
       ["实验观察中", flow.filter((x) => x.status === "trial").length],
     ]

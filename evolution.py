@@ -373,6 +373,11 @@ def knowledge_cutoff(at):
     return (at - timedelta(days=90)).isoformat()
 
 
+def review_due(status, updated, cutoff):
+    """Read-only hint for the interval before the next persisted expiry sweep."""
+    return status == "active" and isinstance(updated, str) and updated < cutoff
+
+
 def knowledge_picks(q, project, title, *, at=None, candidate=None, replaced=None):
     """Use the same SQLite title matching and ranking for first claim and preview."""
     pool = """select id,summary,scope,updated from proposals
@@ -616,10 +621,14 @@ def binding(q, run, grade):
         return dict(version=0, knowledge=[], rules=[], experiment=None)
     knowledge = rows(
         q,
-        """select p.id,p.summary,p.source,p.status,i.feedback,k.category,coalesce(k.confidence,'observed') as confidence from injections i
+        """select p.id,p.summary,p.source,p.status,p.updated,i.feedback,k.category,coalesce(k.confidence,'observed') as confidence from injections i
         join proposals p on p.id=i.entry left join knowledge_reviews k on k.entry=p.id where i.run=?""",
         run,
     )
+    cutoff = knowledge_cutoff(datetime.now(timezone.utc))
+    for item in knowledge:
+        if review_due(item["status"], item.pop("updated"), cutoff):
+            item["review_due"] = True
     rules = []
     if grade == "S":
         for p in rows(
@@ -656,7 +665,7 @@ def knowledge_source(q, run, entry):
 def proposal_source(q, source, entry, *, missing=404):
     """Return only the cited attempt, including when the same phase ran again."""
     row = q(
-        """select t.title,r.history,c.n,c.phase,c.digest
+        """select t.title,r.history,c.n,c.phase,c.digest,p.kind,p.status,p.updated
            from proposals p join tasks t on t.run=p.source and t.project=p.project
            join runs r on r.id=p.source and r.task=t.id
            join captures c on c.run=r.id
@@ -676,10 +685,15 @@ def proposal_source(q, source, entry, *, missing=404):
         check(isinstance(text, str) and hashlib.sha256(text.encode()).hexdigest() == row["digest"], invalid)
     except (ValueError, TypeError, RecursionError):
         raise HTTPException(409, invalid) from None
-    return dict(
+    result = dict(
         entry=entry, source=source, title=row["title"],
         n=n, phase=row["phase"], digest=row["digest"], report=text,
     )
+    if row["kind"] == "knowledge" and review_due(
+        row["status"], row["updated"], knowledge_cutoff(datetime.now(timezone.utc))
+    ):
+        result["review_due"] = True
+    return result
 
 
 def feedback(q, actor, b):
@@ -708,6 +722,7 @@ def overview(q, *, decode=None):
         q,
         "select p.*,k.category,k.confidence,k.reviewer,k.supersedes from proposals p left join knowledge_reviews k on p.id=k.entry order by p.created desc",
     )
+    cutoff = knowledge_cutoff(datetime.now(timezone.utc))
     for p in items:
         if p["kind"] == "experiment":
             p["change"] = RULES[p["rule"]]
@@ -728,6 +743,8 @@ def overview(q, *, decode=None):
                 for name in ("baseline", "observed")
             }
         elif p["kind"] == "knowledge":
+            if review_due(p["status"], p["updated"], cutoff):
+                p["review_due"] = True
             p["impact"] = goal_tracking.knowledge(q, p["id"])
     return dict(
         proposals=items,

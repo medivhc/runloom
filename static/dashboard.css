@@ -675,6 +675,20 @@ dialog.wide {
   gap: 8px;
   max-width: 230px;
 }
+.row.knowledgeProposal {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.knowledgeProposal .actions {
+  flex-basis: 100%;
+  max-width: 100%;
+  align-items: center;
+  justify-content: space-between;
+}
+.knowledgeProposal .link {
+  overflow-wrap: anywhere;
+  min-height: 36px;
+}
 .learning {
   margin: 12px 0;
   padding: 10px;
