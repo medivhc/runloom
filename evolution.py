@@ -164,11 +164,25 @@ def propose(q, actor, b):
         "未知提案字段",
         422,
     )
+    text, scope = text.strip(), scope.strip()
     old = q(
-        "select id from proposals where kind=? and source=? and summary=?",
-        (kind, run, text.strip()),
+        "select id,scope from proposals where kind=? and source=? and summary=?",
+        (kind, run, text),
     ).fetchone()
+    if not old and kind == "knowledge":
+        old = q(
+            """select id,scope from proposals where project=? and kind='knowledge'
+               and summary=? and status in ('active','pending')""",
+            (project, text),
+        ).fetchone()
     if old:
+        # Case variants can coexist. A retry must match the stored scope exactly.
+        if kind == "knowledge" and old["scope"] != scope:
+            raise HTTPException(
+                409,
+                "同一摘要的知识提案已有不同的适用范围，原提案未修改。请核对后再提交。",
+                headers={"X-Runloom-Conflict": "knowledge-scope"},
+            )
         return old["id"]
     check(
         q(
@@ -178,13 +192,6 @@ def propose(q, actor, b):
         < LIMIT,
         "待审提案达到上限",
     )
-    if kind == "knowledge":
-        existing = q(
-            "select id from proposals where project=? and kind='knowledge' and summary=? and status in ('active','pending')",
-            (project, text.strip()),
-        ).fetchone()
-        if existing:
-            return existing["id"]
     i = uid()
     proof_id = f"{n}:{proof['phase']}:{proof['digest']}"
     q(
@@ -193,8 +200,8 @@ def propose(q, actor, b):
             i,
             kind,
             project,
-            text.strip(),
-            scope.strip(),
+            text,
+            scope,
             run,
             proof_id,
             actor,

@@ -352,6 +352,18 @@ TOOLS = {
 }
 
 
+def tool_error(path, exc):
+    # Report only a known conflict, never echo arbitrary server response text.
+    if (
+        path == "evolution/propose"
+        and isinstance(exc, urllib.error.HTTPError)
+        and exc.code == 409
+        and (exc.headers or {}).get("X-Runloom-Conflict") == "knowledge-scope"
+    ):
+        return "409 knowledge-scope: 同一摘要的知识提案适用范围不同，原提案未修改。请核对后再提交。"
+    return f"Runloom request failed: {getattr(exc, 'code', 'invalid')}"
+
+
 def rpc(msg, call=request):
     method = msg.get("method")
     if "id" not in msg:
@@ -428,12 +440,7 @@ def rpc(msg, call=request):
         except Exception as exc:
             result = {
                 "isError": True,
-                "content": [
-                    {
-                        "type": "text",
-                        "text": f"Runloom request failed: {getattr(exc, 'code', 'invalid')}",
-                    }
-                ],
+                "content": [{"type": "text", "text": tool_error(path, exc)}],
             }
     else:
         return dict(out, error={"code": -32601, "message": "Method or tool not found"})
