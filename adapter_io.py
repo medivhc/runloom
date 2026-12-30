@@ -46,6 +46,22 @@ def _termination():
             check()
 
 
+def _exited(pid):
+    # WNOWAIT keeps the leader's PID (and thus our private PGID) reserved.
+    return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+
+def _stop_group(proc):
+    if proc.returncode is not None:
+        return
+    # Verify ownership even on a pipe error before the first exit check.
+    # A lost child raises ECHILD, so no signal can follow that observation.
+    _exited(proc.pid)
+    with suppress(ProcessLookupError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
+
+
 def _exchange(proc, prompt, deadline, check):
     def interval():
         check()
@@ -88,13 +104,10 @@ def _exchange(proc, prompt, deadline, check):
                     raise AdapterError(f"适配器 {name} 超过 {limit} 字节")
                 else:
                     output.extend(chunk)
-    # A child may close all pipes and keep running.
-    while True:
-        try:
-            proc.wait(timeout=interval())
-            break
-        except subprocess.TimeoutExpired:
-            pass
+    # EOF can precede exit. Observe exit without reaping, even on success.
+    while not _exited(proc.pid):
+        time.sleep(min(interval(), 0.01))
+    interval()
     try:
         return [
             data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
@@ -108,6 +121,10 @@ def run(args, *, input, timeout, cwd=None, env=None):
     """Return complete text streams or stop the group without parsing a prefix."""
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
         raise AdapterError("适配器超时设置无效")
+    # The worker is the sole waiter for its adapters. Reject auto-reaping
+    # and external SIGCHLD handlers before starting a private process group.
+    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        raise AdapterError("适配器要求默认 SIGCHLD 处理方式")
     deadline = time.monotonic() + timeout
     prompt = memoryview(input.encode("utf-8"))
     with (
@@ -123,14 +140,17 @@ def run(args, *, input, timeout, cwd=None, env=None):
             bufsize=0,
         ) as proc,
     ):
+        owned = True
         try:
             stdout, stderr = _exchange(proc, prompt, deadline, check)
-        except BaseException:
-            # No poll or wait before draining pipes. An exited leader remains
-            # unreaped while its children hold descriptors, pinning the PGID.
-            if proc.returncode is None:
-                with suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
-            raise
+        except ChildProcessError:
+            owned = False
+            raise AdapterError("无法确认适配器子进程状态") from None
+        finally:
+            # A surviving sidecar might have redirected all its pipes.
+            if owned:
+                try:
+                    _stop_group(proc)
+                except ChildProcessError:
+                    raise AdapterError("无法确认适配器子进程状态") from None
     return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)

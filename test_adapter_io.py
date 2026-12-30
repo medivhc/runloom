@@ -216,3 +216,84 @@ if '{mode}' in ('stdout','stderr'):
             err.value
         )
     assert len(calls) == int(mode != "version")
+
+
+@pytest.mark.parametrize("mode", ["success", "unicode", "nonzero", "timeout"])
+def test_devnull_descendant_cannot_write_after_return(tmp_path, mode):
+    """The sidecar does not hold any adapter pipe open after its leader exits."""
+    ready = tmp_path / "ready"
+    marker = tmp_path / "late"
+    sidecar = hold_lock(ready) + f"""
+time.sleep({1.8 if mode == "timeout" else 0.65})
+open({str(marker)!r}, "w").close()
+"""
+    script = f"""
+import os, subprocess, sys, time
+from pathlib import Path
+null = subprocess.DEVNULL
+proc = subprocess.Popen([sys.executable, "-c", {sidecar!r}],
+    stdin=null, stdout=null, stderr=null)
+assert os.getpgid(proc.pid) == os.getpid()
+ready = Path({str(ready)!r})
+while not ready.exists() or ready.read_text() != "ready":
+    time.sleep(.005)
+"""
+    script += {
+        "success": "print('complete')",
+        "unicode": "os.write(1, bytes([255]))",
+        "nonzero": "print('diagnostic', file=sys.stderr); sys.exit(7)",
+        "timeout": "os.close(0); os.close(1); os.close(2); time.sleep(8)",
+    }[mode]
+    if mode in ("unicode", "timeout"):
+        with pytest.raises(
+            adapter_io.AdapterError, match="UTF-8" if mode == "unicode" else "超时"
+        ):
+            child(script, timeout=1 if mode == "timeout" else 4)
+    else:
+        result = child(script)
+        if mode == "success":
+            assert (result.returncode, result.stdout) == (0, "complete\n")
+        else:
+            assert (result.returncode, result.stderr) == (7, "diagnostic\n")
+    assert ready.read_text() == "ready"
+    time.sleep(.9)
+    assert not marker.exists()
+    assert unlocked(ready)
+
+
+def test_group_cleanup_before_reaping(monkeypatch):
+    killpg = os.killpg
+    observed = []
+
+    def checked_killpg(pid, sig):
+        info = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        assert info.si_pid == pid and info.si_status == 7
+        assert os.getpgid(pid) == pid and sig == signal.SIGKILL
+        observed.append(pid)
+        killpg(pid, sig)
+
+    monkeypatch.setattr(os, "killpg", checked_killpg)
+    assert child("raise SystemExit(7)").returncode == 7
+    (pid,) = observed
+    with pytest.raises(ChildProcessError):
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG)
+
+
+def test_lost_child_is_never_signalled(monkeypatch):
+    # Simulate another waiter taking the child before cleanup.
+    def reap(pid):
+        os.waitpid(pid, 0)
+        raise ChildProcessError
+
+    monkeypatch.setattr(adapter_io, "_exited", reap)
+    monkeypatch.setattr(os, "killpg", lambda *_: pytest.fail("unowned PGID"))
+    with pytest.raises(adapter_io.AdapterError, match="子进程"):
+        child("pass")
+
+
+def test_reject_auto_reap_before_spawn(tmp_path, monkeypatch):
+    marker = tmp_path / "unexpected"
+    monkeypatch.setattr(signal, "getsignal", lambda _: signal.SIG_IGN)
+    with pytest.raises(adapter_io.AdapterError, match="SIGCHLD"):
+        child(f"open({str(marker)!r},'w').close()")
+    assert not marker.exists()
