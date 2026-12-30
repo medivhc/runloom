@@ -18,6 +18,7 @@ RULES = {
 }
 TRIAL_SIZE = 3
 LIMIT = 40
+CAPTURE_LIMIT = 300
 SENSITIVE = re.compile(
     r"(?i)(?:gh[pousr]_|github_pat_|oc_sk_|sk-[\w-]{8}|bearer\s|api[_ -]?key|password|token\s*[:=]|私钥|密码|-----begin|[\w.+-]+@[\w.-]+\.[\w-]+|\b\d{11,}\b|https?://\S*@)"
 )
@@ -596,15 +597,45 @@ def subject(title):
     return first if len(first) <= 90 else first[:89] + "…"
 
 
-def signals(q, *, panel=False):
+def signal_rows(q, limit, automatic, backfill):
+    source = """
+        from captures c join tasks t on c.run=t.run join runs r on r.id=t.run
+        where (c.signal!='PASS' or c.phase='evidence')"""
+    order = " order by c.at desc,c.rowid limit ?"
+    fields = """select c.rowid as capture_id,c.run,c.n,c.phase,c.signal,c.at,c.digest,
+                       t.project,t.grade,t.title,r.history"""
+    if not automatic:
+        return q(fields + source + order, (limit,)), None
+
+    # Exclude projects with no room before applying the page limit.
+    eligible = source + """ and t.project not in (
+        select project from proposals where status='pending' and project is not null
+        group by project having count(*)>=?)"""
+    if backfill:
+        # Prefer projects without actionable signals on page one. Never discard
+        # an entire project just because it already had one duplicate lesson.
+        first = "select c.rowid as id,t.project,c.signal" + eligible + order
+        sql = (
+            "with recent as (" + first + ") " + fields + eligible
+            + """ and c.signal!='PASS' and c.rowid not in (select id from recent)
+                order by t.project in (select project from recent where signal!='PASS'),
+                         c.at desc,c.rowid limit ?"""
+        )
+        return q(sql, (LIMIT, limit, LIMIT, limit)), set()
+
+    # Only the original unfiltered sample may trigger workflow experiments.
+    recent = {r[0] for r in q("select c.rowid" + source + order, (limit,))}
+    return q(fields + eligible + order, (LIMIT, limit)), recent
+
+
+def signals(q, *, panel=False, automatic=False, backfill=False):
+    records, recent = signal_rows(q, 80 if panel else CAPTURE_LIMIT, automatic, backfill)
     data = []
-    for row in q(
-        """select c.run,c.n,c.phase,c.signal,c.at,c.digest,t.project,t.grade,t.title,r.history
-          from captures c join tasks t on c.run=t.run join runs r on r.id=t.run
-          where c.signal!='PASS' or c.phase='evidence' order by c.at desc limit ?""",
-        (80 if panel else 300,),
-    ):
+    for row in records:
         item = dict(row)
+        capture = item.pop("capture_id")
+        if recent is not None and capture not in recent:
+            item["backfilled"] = True
         title = item.pop("title")
         history = diagnostics.history(item.pop("history"))
         n = item["n"]
@@ -629,7 +660,24 @@ def signals(q, *, panel=False):
     return data
 
 
-def inbox(q, ts):
+def proposal_refs(q, automatic):
+    """Let the coordinator skip project duplicates without sending proposal text."""
+    refs = rows(
+        q,
+        """select id,project,kind,status,source,rule,
+                  case when ? and kind='knowledge' and status in ('pending','active')
+                       then summary end as summary
+           from proposals order by created desc""",
+        automatic,
+    )
+    for ref in refs:
+        text = ref.pop("summary")
+        if text:
+            ref["summary_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+    return refs
+
+
+def inbox(q, ts, *, automatic=False, backfill=False):
     # No raw reports, secrets, or command lines are needed by the unattended operator.
     queue = [
         {k: t[k] for k in ("id", "project", "grade", "dep", "title")}
@@ -648,7 +696,7 @@ def inbox(q, ts):
         )
         if not clean(t["title"], 2000):
             t["title"] = "[filtered]"
-    return dict(
+    data = dict(
         queue=queue,
         tracking=[
             dict(id=g["id"], project=g["project"], **g["progress"])
@@ -663,13 +711,14 @@ def inbox(q, ts):
             q,
             "select t.project,r.id,r.phase,r.started from runs r join tasks t on r.id=t.run where t.status='running'",
         ),
-        captures=signals(q),
-        proposals=rows(
-            q,
-            "select id,project,kind,status,source,rule from proposals order by created desc",
-        ),
+        captures=signals(q, automatic=automatic, backfill=backfill),
+        proposals=proposal_refs(q, automatic),
         rules=RULES,
     )
+    if automatic:
+        data["pending_proposal_limit"] = LIMIT
+        data["can_backfill"] = not backfill and len(data["captures"]) == CAPTURE_LIMIT
+    return data
 
 
 def handle(q, actor, op, b, ts):
@@ -691,7 +740,8 @@ def handle(q, actor, op, b, ts):
         return propose(q, actor, b)
     check(role == "coordinator", "需要协调者身份", 403)
     if op == "agent/inbox":
-        return inbox(q, ts)
+        automatic = b.get("proposal_window") is True
+        return inbox(q, ts, automatic=automatic, backfill=automatic and b.get("backfill") is True)
     if op == "agent/evidence":
         check(
             isinstance(b.get("run"), str) and type(b.get("n")) is int,
