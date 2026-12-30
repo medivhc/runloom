@@ -195,7 +195,7 @@ def test_worker_preserves_invalid_recheck_locally(board, tmp_path, monkeypatch):
             args, 0, json.dumps(dict(report="unverified", verdict="PASS")), ""
         )
 
-    monkeypatch.setattr(worker.sp, "run", adapter)
+    monkeypatch.setattr(worker.adapter_io, "run", adapter)
     result = worker.execute(job, cfg, tmp_path)
     assert result["verdict"] == "BLOCKED" and "unverified" not in result["report"]
     (saved,) = (tmp_path / job["run"]).glob("*.triage-rejected-*.json")

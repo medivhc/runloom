@@ -16,6 +16,7 @@ import urllib.error
 from ledger import files
 from route_policy import valid_model_label
 from verdicts import ACCEPTED, requires_triage, triage_open, valid
+import adapter_io
 import monitoring
 import delivery
 
@@ -348,12 +349,10 @@ def execute(job, cfg, base):
                 )
                 for s in route["command"]
             ]
-            res = sp.run(
+            res = adapter_io.run(
                 cmd,
                 cwd=work,
                 input=prompt,
-                text=True,
-                capture_output=True,
                 timeout=cfg.get("timeout", 1800),
                 env={
                     k: v
@@ -436,7 +435,7 @@ def execute(job, cfg, base):
             detail,
         ):
             detail = ""
-        if isinstance(e, RejectedReport):
+        if isinstance(e, (RejectedReport, adapter_io.AdapterError)):
             detail = str(e)
         out.update(
             verdict="BLOCKED",

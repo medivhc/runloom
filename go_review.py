@@ -2,12 +2,12 @@
 
 import json
 import os
-import subprocess
 import tempfile
 import urllib.request
 from pathlib import Path
 from contextvars import ContextVar
 import math
+import adapter_io
 from verdicts import valid
 
 usage = ContextVar("usage", default=None)
@@ -32,10 +32,8 @@ def preflight(selected=route):
     if selected not in (route, alternate):
         raise ValueError("Unsupported Go route")
     model = selected.split("/")[1]
-    if (
-        "v2.6.7"
-        != subprocess.check_output([cli, "--version"], text=True).strip().split()[-1]
-    ):
+    version = adapter_io.run([cli, "--version"], input="", timeout=10)
+    if version.returncode or version.stdout.split()[-1:] != ["v2.6.7"]:
         raise ValueError("Run npm ci for the pinned OpenCode version")
     with urllib.request.urlopen(
         urllib.request.Request(
@@ -124,7 +122,7 @@ def run(prompt, key, selected=route):
                 provider={"opencode-go": {"options": {"apiKey": key}}},
             )
         )
-        result = subprocess.run(
+        result = adapter_io.run(
             [
                 cli,
                 "run",
@@ -141,8 +139,6 @@ def run(prompt, key, selected=route):
             cwd=tmp,
             input=prompt,
             env=env,
-            capture_output=True,
-            text=True,
             timeout=90,
         )
 
