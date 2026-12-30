@@ -93,13 +93,16 @@ def suggestions(data):
             and labels[0] not in ("CHANGES_REQUESTED", "TRIAGE")
             and new_knowledge(event, event["lesson"])
         ):
-            yield dict(
+            idea = dict(
                 run=event["run"],
                 n=event["n"],
                 kind="knowledge",
                 summary=event["lesson"],
                 scope="*",
             )
+            if data.get("guard_lessons"):
+                idea["automatic_lesson"] = True
+            yield idea
         # Keep the original experiment trigger independent of read-only labels.
         key = (event["project"], event["phase"])
         if event["signal"] in TRIAL_RULES and not event.get("backfilled"):

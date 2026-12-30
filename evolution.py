@@ -160,8 +160,12 @@ def propose(q, actor, b):
     check(
         clean(text) and clean(scope, 80), "摘要或范围无效，禁止包含凭据或个人信息", 422
     )
+    allowed = {"kind", "run", "n", "summary", "scope", "rule"}
+    automatic = b.get("automatic_lesson") is True
+    if automatic and actor.split(":")[0] == "coordinator" and kind == "knowledge":
+        allowed.add("automatic_lesson")
     check(
-        not set(b) - {"kind", "run", "n", "summary", "scope", "rule"},
+        not set(b) - allowed,
         "未知提案字段",
         422,
     )
@@ -194,6 +198,17 @@ def propose(q, actor, b):
         "待审提案达到上限",
     )
     i = uid()
+    if automatic:
+        # The API holds BEGIN IMMEDIATE here. A verified mixed review may
+        # have arrived after either inbox read. Never veto a manual proposal.
+        row = q("select history from runs where id=?", (run,)).fetchone()
+        history = diagnostics.history(row[0]) if row else []
+        stage = history[n - 1] if 1 <= n <= len(history) else None
+        info = diagnostics.describe(stage, proof["phase"], proof["signal"], proof["digest"])
+        check(
+            (raw_lesson(stage, info) or "").strip() == text and not mixed_lesson_runs(q, {run: history}),
+            "自动经验的来源或评审已变化，请重新巡检",
+        )
     proof_id = f"{n}:{proof['phase']}:{proof['digest']}"
     q(
         "insert into proposals values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -672,6 +687,15 @@ def mixed_lesson_runs(q, histories):
     return mixed
 
 
+def raw_lesson(stage, info):
+    if info.get("invalid_report") or info["signals"][0] in ("CHANGES_REQUESTED", "TRIAGE"):
+        return None
+    lesson = re.search(r"(?m)^LESSON: (.+)$", stage["report"])
+    if lesson and clean(lesson[1], 240):
+        return lesson[1]
+    return None
+
+
 def signals(q, *, panel=False, automatic=False, backfill=False, seen=None):
     records, recent = signal_rows(q, 80 if panel else CAPTURE_LIMIT, automatic, backfill, seen)
     data = []
@@ -694,15 +718,11 @@ def signals(q, *, panel=False, automatic=False, backfill=False, seen=None):
             item.pop("grade")
         else:
             item["subject"] = subject(title)
-            if not item.get("invalid_report") and item["signals"][0] not in (
-                "CHANGES_REQUESTED",
-                "TRIAGE",
-            ):
-                lesson = re.search(r"(?m)^LESSON: (.+)$", stage["report"])
-                if lesson and clean(lesson[1], 240):
-                    item["lesson"] = lesson[1]
-                    if automatic:
-                        histories[item["run"]] = history
+            lesson = raw_lesson(stage, item)
+            if lesson:
+                item["lesson"] = lesson
+                if automatic:
+                    histories[item["run"]] = history
         data.append(item)
     if automatic:
         mixed = mixed_lesson_runs(q, histories)
@@ -768,6 +788,7 @@ def inbox(q, ts, *, automatic=False, backfill=False, seen=None):
         rules=RULES,
     )
     if automatic:
+        data["guard_lessons"] = True
         data["pending_proposal_limit"] = LIMIT
         # Avoid an extra HTTP request if the page already contains all non-PASS
         # signals. This is an upper bound; backfill rechecks project eligibility.
