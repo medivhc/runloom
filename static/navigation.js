@@ -1,16 +1,74 @@
-function decisionRow(d) {
-  const task = state.tasks.find((t) => t.run === d.run);
-  const history = state.runs.find((r) => r.id === d.run)?.history;
+let decisionType = "all", decisionFocus = null;
+
+function changeDecisionType(type) {
+  decisionType = type;
+  render();
+  $("decision-" + type)?.focus({ preventScroll: true });
+}
+
+function decisionInbox() {
+  const tasks = new Map(state.tasks.map((task) => [task.run, task]));
+  const history = new Map(state.runs.map((run) => [run.id, run.history]));
+  const runRow = (d) => decisionRow(d, tasks.get(d.run), history.get(d.run));
+  // A later approval on the same run is a different decision.
+  if (decisionFocus) {
+    const item = D.find((d) => d.run && d.id === decisionFocus);
+    const back = '<button class=link id=decisionBack onclick="go(3)">← 全部待办</button>';
+    return group(back + " · 决策 " + esc(decisionFocus), item ? [runRow(item)] : [],
+      "这条待办已不在待处理列表中");
+  }
+
+  const query = $("search").value.trim().toLowerCase();
+  const counts = { all: 0, run: 0, goal: 0, proposal: 0 };
+  const rows = [];
+  for (const d of D) {
+    const type = d.goal ? "goal" : d.proposal ? "proposal" : "run";
+    const item = d.goal || d.proposal || tasks.get(d.run);
+    if (query && ![d.reason, d.id, d.run, item?.title, item?.project, item?.id,
+      item?.source, item?.reason].join(" ").toLowerCase().includes(query)) continue;
+    counts.all++;
+    counts[type]++;
+    if (decisionType === "all" || type === decisionType)
+      rows.push(d.goal ? goalRow(d.goal) : d.proposal ? ideaRow(d.proposal) : runRow(d));
+  }
+  const tabs = Object.entries({ all: "全部", run: "运行", goal: "目标", proposal: "提案" })
+    .map(([type, label]) =>
+      `<button id="decision-${type}" aria-label="${type === "all" ? "全部待办" : "仅看" + label}"
+        aria-pressed="${decisionType === type}" onclick="changeDecisionType('${type}')">${label} ${counts[type]}</button>`)
+    .join("");
+  const reset = query || decisionType !== "all"
+    ? '<button class=link onclick="go(3)">清除筛选</button>' : "";
+  return `<div class=decisionFilters role=group aria-label="按待办类型筛选">${tabs}${reset}</div>`
+    + group(`等待负责人处理 <small id=decisionCount role=status>显示 ${rows.length} / ${D.length} 项</small>`,
+      rows, D.length ? "没有匹配的待办" : "暂无待处理决策");
+}
+
+function decisionRow(d, task, history) {
   const path = "decisions/" + d.id + "/resolve";
   const fix = owner && d.can_request_fix
     ? `<button onclick="if(confirm('将开放项退回原执行机修复，完成后再次复验？'))act('${path}',{choice:'request_fix'})">退回修复</button>`
     : "";
-  return `<div class=row><div class=grow><strong>${esc(task.title)}</strong><br>
-    ${esc(d.reason)} · ${fmt(d.created)} ${decisionWait(d.created)} ${weakTag(history)}</div>
+  const last = history?.at(-1);
+  const tip = d.can_request_fix
+    ? "核对评审开放项。需要改动时可退回原执行机修复。"
+    : d.target === "done"
+      ? "核对验收范围和未验证项。归档不会合并或发布。"
+      : last?.verdict === "BLOCKED"
+        ? "先确认阻塞原因已解除，再批准重试。"
+        : last?.verdict === "PARTIAL" || last?.verdict === "FAIL"
+          ? "核对未完成项和失败记录，再决定是否继续。"
+          : "请核对阶段报告和审批范围。";
+  return `<div class="row decisionRow"><div class=grow>
+    <small>${esc(task?.project)} · 运行 <code>${esc(d.run)}</code> · 决策 <code>${esc(d.id)}</code></small>
+    <p><strong>${esc(task?.title || d.run)}</strong> ${decisionWait(d.created)}</p>
+    <div>${esc(d.reason)} ${weakTag(history)}</div>
+    <small>${fmt(d.created)}${last ? " · 最近报告 " + phaseName(last.phase) + " · " + esc(last.verdict) : ""}</small>
+    <p class=decisionTip>${tip}</p></div>
+    <div class=actions>
     <button onclick="details('${d.run}')">查看证据</button>
     ${fix}
     ${owner ? `<button onclick="if(confirm('确认放弃本次运行？'))act('${path}',{choice:'drop'})">放弃</button>
-      <button class=main onclick="act('${path}',{choice:'approve'})">批准 → ${d.target === "done" ? "归档" : phaseName(d.target)}</button>` : ""}</div>`;
+      <button class=main onclick="act('${path}',{choice:'approve'})">批准 → ${d.target === "done" ? "归档" : phaseName(d.target)}</button>` : ""}</div></div>`;
 }
 
 function render() {
@@ -36,7 +94,10 @@ function render() {
   const pending = panel?.pending_count ?? D.length;
   updateAge();
   mobileTabs();
-  $("search").hidden = ![1, 4].includes(page);
+  $("search").hidden = ![1, 3, 4].includes(page) || !!decisionFocus;
+  $("search").placeholder = page === 3
+    ? "搜索项目、标题、原因或编号" : "搜索任务、项目或运行编号";
+  $("search").setAttribute("aria-label", $("search").placeholder);
   $("user").innerHTML =
     "<i>" +
     esc(state.actor[0].toUpperCase()) +
@@ -104,17 +165,7 @@ function render() {
         "暂无匹配任务",
       ),
     gantt,
-    () =>
-      group(
-        "等待负责人处理",
-        D.map((d) =>
-          d.proposal
-            ? ideaRow(d.proposal)
-            : d.goal
-              ? goalRow(d.goal)
-              : decisionRow(d),
-        ),
-      ),
+    decisionInbox,
     runRecords,
     () =>
       group(
