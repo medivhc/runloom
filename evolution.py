@@ -481,6 +481,7 @@ def knowledge_source(q, run, entry):
         """select p.source from injections i join learning l on l.run=i.run
            join proposals p on p.id=i.entry and p.project=l.project
            join tasks current on current.run=i.run and current.project=l.project
+           join runs current_run on current_run.id=i.run and current_run.task=current.id
            where i.run=? and i.entry=? and p.kind='knowledge'""",
         (run, entry),
     ).fetchone()

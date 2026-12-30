@@ -137,3 +137,30 @@ def test_proposal_source_before_approval_is_the_cited_attempt(api, kind):
     post(f"runs/unrelated/proposals/{entry}", status=404, method="GET")
     post(f"runs/{run}/knowledge/{entry}", status=404, method="GET")
     assert post("state")["evolution"]["proposals"][0]["status"] == "pending"
+
+
+@pytest.mark.parametrize("damage", ["missing", "other_task"])
+def test_injection_requires_the_current_run_and_task_pair(trace, tmp_path, damage):
+    post, client, team, source, run, entry = trace
+    path = f"runs/{run}/knowledge/{entry}"
+    assert post(path, method="GET")["report"] == "NOT_RUN"
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        if damage == "missing":
+            db.execute("delete from runs where id=?", (run,))
+        else:
+            # Point at a real task in the same project, keeping the forward link.
+            db.execute(
+                "update runs set task=(select id from tasks where run=?) where id=?",
+                (source, run),
+            )
+        assert db.execute(
+            """select count(*) from tasks t join learning l on l.run=t.run
+               join injections i on i.run=t.run where t.run=? and i.entry=?""",
+            (run, entry),
+        ).fetchone() == (1,)
+    response = client.get(
+        "/api/" + path, headers={"Authorization": "Bearer " + team["owner"]}
+    )
+    assert response.status_code == 404
+    assert set(response.json()) == {"detail"} and "NOT_RUN" not in response.text
+    assert post(f"runs/{source}/proposals/{entry}", method="GET")["n"] == 3
