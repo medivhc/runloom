@@ -99,7 +99,7 @@ async function refreshRun(id) {
       const wait = r.pending[0];
       target.innerHTML = `<h4>${esc(r.title)}</h4><div class=flex><small>${esc(r.project)} · ${r.grade} 级 · ${esc(r.worker)}</small><span class="tag ${wait ? "warn" : ""}">${labels[r.status] || esc(r.status)}</span></div>
 ${pipeline(r)}${learning(r)}
-${wait ? `<div class="notice warn"><b>${esc(wait.reason)}</b> · 批准后${wait.target === "done" ? "归档" : "进入" + phaseName(wait.target)}<button class=link onclick="modal.close();go(3)">前往决策中心 →</button></div>` : ""}
+${wait ? `<div class="notice warn"><b>${esc(wait.reason)}</b> · 批准后${wait.target === "done" ? "归档" : "进入" + phaseName(wait.target)}<button class=link data-id="${esc(wait.id)}" onclick="modal.close();go(3,this.dataset.id)">前往决策中心 →</button></div>` : ""}
 ${r.paused && r.status === "running" ? '<p class="tag warn">后续派发已暂停</p>' : ""}
 <div class=rungrid><div><b>阶段报告</b><div class=timeline>${r.history.map((x, i) => `<details data-n="${i}" ${unfolded.has(String(i)) || (i >= previous && i === r.history.length - 1) ? "open" : ""}><summary><b>${phaseName(x.phase)}</b> <span class="tag ${x.weak ? "danger" : ["PASS", "APPROVED", "APPROVED_WITH_NOTES"].includes(x.verdict) ? "ok" : "warn"}">${esc(x.verdict)}</span> ${weakTag([x])}<small>${esc(x.model)} · ${fmt(x.at)} · ${Math.max(0, Math.round((Date.parse(x.at) - Date.parse(x.started)) / 1000))} 秒</small></summary><small style="overflow-wrap:anywhere">${esc(x.artifact)} · ${esc(x.signal)} · SHA-256 ${esc(x.digest)}</small><pre>${esc(x.report)}</pre></details>`).join("") || "<small>等待首份报告</small>"}</div></div>
 <div><b>执行日志</b><div class=loglines>${r.events.map((e) => `<div><small>${fmt(e.at)} · ${esc(e.actor)}</small><br>${esc(e.event)}</div>`).join("") || "暂无记录"}</div></div></div>

@@ -204,7 +204,7 @@ function goalRow(g) {
     owner && ["pending", "open"].includes(g.status)
       ? `<div class=actions><button onclick="goalForm(state.evolution.goals.find(x=>x.id==='${g.id}'))">补充目标</button><button onclick="if(confirm('拒绝此目标？'))act('goals/resolve',{id:'${g.id}',action:'reject'})">拒绝</button>${g.status === "pending" ? `<button class=main onclick="if(confirm('确认按此顺序加入队尾？在线执行机可自动领取。'))act('goals/resolve',{id:'${g.id}',action:'approve'})">批准入队</button>` : ""}</div>`
       : "";
-  return `<div class=row><div class=grow>${statusTag(g.progress?.state || g.status)} <small>${esc(g.project)} · ${esc(g.author)} · ${fmt(g.created)}</small> ${g.status === "pending" ? decisionWait(g.created) : ""}<p><b>${esc(g.goal)}</b></p>${steps.length ? "<small>" + esc(g.operator) + " · 依次执行</small>" : ""}${steps.map((s, i) => `<p>${i + 1}. ${esc(s.title)} <small>${s.grade} · ${s.eta} 分钟</small> ${followup(s.task)}</p>`).join("")}${progressSummary(g)}</div>${actions}</div>`;
+  return `<div class=row><div class=grow>${statusTag(g.progress?.state || g.status)} <small>${esc(g.project)} · ${esc(g.author)} · 创建于 ${fmt(g.created)}</small> ${g.status === "pending" || g.progress?.can_accept || g.progress?.can_replan ? "<small>待办起始时间未知</small>" : ""}<p><b>${esc(g.goal)}</b></p>${steps.length ? "<small>" + esc(g.operator) + " · 依次执行</small>" : ""}${steps.map((s, i) => `<p>${i + 1}. ${esc(s.title)} <small>${s.grade} · ${s.eta} 分钟</small> ${followup(s.task)}</p>`).join("")}${progressSummary(g)}</div>${actions}</div>`;
 }
 function learning(r) {
   const l = r.learning;

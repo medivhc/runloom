@@ -164,6 +164,46 @@ def forecast_and_age(page):
     assert all(result.values()), result
 
 
+def check_inbox(page, role, run_id):
+    row = page.locator("#body .row").filter(has_text="rework fixture")
+    assert page.locator("#search").is_visible(), "Decision center needs a search field"
+    decision = page.evaluate("run => D.find(d => d.run === run).id", run_id)
+    assert run_id in row.inner_text() and decision in row.inner_text()
+    assert "probe" in row.inner_text() and "独立评审" in row.inner_text()
+    count = page.locator("#decisionCount")
+    total = page.evaluate("D.length")
+    assert total >= 2 and count.inner_text() == f"显示 {total} / {total} 项"
+    page.get_by_role("button", name="仅看运行").tap()
+    page.fill("#search", "  " + decision.upper() + "  ")
+    assert count.inner_text() == f"显示 1 / {total} 项"
+    assert page.locator("#body .row").count() == 1
+    page.evaluate("load(true)")
+    assert row.is_visible()
+    assert page.get_by_role("button", name="仅看运行").get_attribute("aria-pressed") == "true"
+    page.fill("#search", "no-match")
+    assert not row.count() and page.get_by_text("没有匹配的待办").is_visible()
+    page.get_by_role("button", name="清除筛选").tap()
+    assert count.inner_text() == f"显示 {total} / {total} 项"
+    page.fill("#search", run_id)
+    assert row.is_visible()
+    if role == "viewer":
+        assert row.locator("button").count() == 1
+        row.get_by_text("查看证据", exact=True).tap()
+        page.get_by_text("运行摘要", exact=True).wait_for()
+        assert not page.locator("dialog pre").count()
+        page.keyboard.press("Escape")
+    else:
+        row.get_by_text("查看证据", exact=True).tap()
+        page.get_by_text("前往决策中心 →", exact=True).tap()
+        page.wait_for_selector("#decisionBack")
+        assert page.locator("#body .row").count() == 1 and row.is_visible()
+        assert decision in page.locator("#body").inner_text()
+        page.evaluate("load(true)")
+        assert page.locator("#body .row").count() == 1
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    return decision
+
+
 def review_return(browser, base, team, post, errors):
     post("tasks", "owner", title="rework fixture", project="probe", grade="S", eta=1)
     for phase, report in (("develop", "change"), ("review", "TRIAGE: open=1\n- [ ] regression")):
@@ -178,10 +218,16 @@ def review_return(browser, base, team, post, errors):
         page.goto(base)
         page.fill("#auth input", team[role])
         page.tap("#auth button")
+        heading = "待我决策" if role == "owner" else "待负责人决策"
+        panel = page.locator("section").filter(has_text=heading)
+        panel.get_by_text("rework fixture", exact=True).wait_for()
+        assert "probe" in panel.inner_text() and job["run"] in panel.inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.tap("#tabs > button:nth-child(4)")
         row = page.locator("#body .row").filter(has_text="rework fixture")
         row.get_by_text("查看证据", exact=True).wait_for()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        decision_id = check_inbox(page, role, job["run"])
         action = row.get_by_role("button", name="退回修复")
         if role == "viewer":
             assert action.count() == 0
@@ -192,10 +238,16 @@ def review_return(browser, base, team, post, errors):
             page.once("dialog", lambda dialog: dialog.accept())
             action.tap()
             row.wait_for(state="detached")
+            page.get_by_text("这条待办已不在待处理列表中").wait_for()
+            assert decision_id in page.locator("#body").inner_text()
+            assert page.locator("#body .row").count() == 0
+            page.tap("#decisionBack")
+            assert page.locator("#body .row").count() >= 1
             run = post("runs/" + job["run"], "owner")
             assert run["phase"] == "fix" and not run["pending"]
             assert any(e["event"] == "决策 · 退回修复" for e in run["events"])
         page.close()
+    print("Decision search, scope, summary permissions and stale selection passed")
     print("Review return passed at 320/390px: viewer excluded, owner cancel and confirm, same run and audit")
 
 
@@ -324,6 +376,17 @@ def check(base, team):
             check=True,
         )
         page.click("#refresh")
+        page.get_by_text("批准入队", exact=True).wait_for()
+        page.locator('nav [onclick="go(3)"]').click()
+        page.click("#decision-goal")
+        page.fill("#search", "登录页面")
+        assert page.get_by_text("批准入队", exact=True).count() == 1
+        assert "待办起始时间未知" in page.locator("#body").inner_text()
+        page.fill("#search", "")
+        page.click("#decision-proposal")
+        assert page.get_by_text("核查提案", exact=True).count() >= 1
+        assert not page.get_by_text("批准入队", exact=True).count()
+        page.locator('nav [onclick="go(9)"]').click()
         page.get_by_text("批准入队", exact=True).click()
         page.get_by_text("项目已暂停", exact=False).first.wait_for()
         plan = post("state", "owner")["evolution"]["goals"][0]
