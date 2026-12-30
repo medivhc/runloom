@@ -19,6 +19,10 @@ RULES = {
 TRIAL_SIZE = 3
 LIMIT = 40
 CAPTURE_LIMIT = 300
+# Cross-run deduplication and automatic inbox filtering must agree even before
+# the next expiry sweep. A pending proposal has no expiry deadline.
+CURRENT_KNOWLEDGE = """kind='knowledge' and status in ('pending','active')
+    and (status='pending' or updated is null or updated>=?)"""
 SENSITIVE = re.compile(
     r"(?i)(?:gh[pousr]_|github_pat_|oc_sk_|sk-[\w-]{8}|bearer\s|api[_ -]?key|password|token\s*[:=]|私钥|密码|-----begin|[\w.+-]+@[\w.-]+\.[\w-]+|\b\d{11,}\b|https?://\S*@)"
 )
@@ -191,9 +195,9 @@ def propose(q, actor, b):
     ).fetchone()
     if not old and kind == "knowledge":
         old = q(
-            """select id,scope,project from proposals where project=? and kind='knowledge'
-               and summary=? and status in ('active','pending')""",
-            (project, text),
+            f"""select id,scope,project from proposals
+                where project=? and summary=? and {CURRENT_KNOWLEDGE}""",
+            (project, text, knowledge_cutoff(datetime.now(timezone.utc))),
         ).fetchone()
     if old:
         if automatic:
@@ -873,11 +877,10 @@ def proposal_refs(q, automatic):
     """Let the coordinator skip project duplicates without sending proposal text."""
     refs = rows(
         q,
-        """select id,project,kind,status,source,rule,
-                  case when ? and kind='knowledge' and status in ('pending','active')
-                       then summary end as summary
-           from proposals order by created desc""",
-        automatic,
+        f"""select id,project,kind,status,source,rule,
+                   case when ? and {CURRENT_KNOWLEDGE} then summary end as summary
+            from proposals order by created desc""",
+        automatic, knowledge_cutoff(datetime.now(timezone.utc)),
     )
     for ref in refs:
         text = ref.pop("summary")
