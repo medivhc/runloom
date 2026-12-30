@@ -19,6 +19,10 @@ RULES = {
 TRIAL_SIZE = 3
 LIMIT = 40
 CAPTURE_LIMIT = 300
+# Cross-run deduplication and automatic inbox filtering must agree even before
+# the next expiry sweep. A pending proposal has no expiry deadline.
+CURRENT_KNOWLEDGE = """kind='knowledge' and status in ('pending','active')
+    and (status='pending' or updated is null or updated>=?)"""
 SENSITIVE = re.compile(
     r"(?i)(?:gh[pousr]_|github_pat_|oc_sk_|sk-[\w-]{8}|bearer\s|api[_ -]?key|password|token\s*[:=]|私钥|密码|-----begin|[\w.+-]+@[\w.-]+\.[\w-]+|\b\d{11,}\b|https?://\S*@)"
 )
@@ -191,9 +195,9 @@ def propose(q, actor, b):
     ).fetchone()
     if not old and kind == "knowledge":
         old = q(
-            """select id,scope,project from proposals where project=? and kind='knowledge'
-               and summary=? and status in ('active','pending')""",
-            (project, text),
+            f"""select id,scope,project from proposals
+                where project=? and summary=? and {CURRENT_KNOWLEDGE}""",
+            (project, text, knowledge_cutoff(datetime.now(timezone.utc))),
         ).fetchone()
     if old:
         if automatic:
@@ -337,33 +341,32 @@ def review_snapshot(p):
     return {field: p[field] for field in fields}
 
 
-def replacement(q, p):
-    """Only exact, non-global scopes replace an active entry."""
-    if p["scope"] == "*":
-        return None
-    prior = rows(
+def knowledge_inventory(q, p, at):
+    """Project the same active set for a read-only review and a locked approval."""
+    entries = rows(
         q,
-        """select id,summary,source from proposals
-           where kind='knowledge' and status='active' and project=? and scope=?
-           limit 2""",
-        p["project"], p["scope"],
-    )
-    check(len(prior) <= 1, "同一范围存在多条生效知识，请先核对")
-    return prior[0] if prior else None
-
-
-def knowledge_variants(q, p):
-    """Case variants match the same titles as this keyword but stay active."""
-    if p["scope"] == "*":
-        return []
-    return rows(
-        q,
-        """select id,scope,summary,source from proposals
-           where kind='knowledge' and project=? and status='active'
-             and scope!=? and lower(scope)=lower(?)
+        """select id,kind,scope,summary,source,updated<? as due,
+                  lower(scope)=lower(?) as same_keyword
+           from proposals where project=? and kind='knowledge' and status='active'
            order by scope,id""",
-        p["project"], p["scope"], p["scope"],
+        knowledge_cutoff(at), p["scope"], p["project"],
     )
+    due = []
+    prior = None
+    variants = []
+    for entry in entries:
+        if entry["due"]:
+            due.append(entry)
+        elif p["scope"] != "*" and entry["same_keyword"]:
+            item = {k: entry[k] for k in ("id", "summary", "source")}
+            if entry["scope"] == p["scope"]:
+                check(prior is None, "同一范围存在多条生效知识，请先核对")
+                prior = item
+            else:
+                variants.append(dict(item, scope=entry["scope"]))
+    # A replacement retires its predecessor in the same transaction.
+    occupied = len(entries) - len(due) - int(prior is not None)
+    return prior, variants, due, occupied >= LIMIT
 
 
 def knowledge_cutoff(at):
@@ -408,13 +411,6 @@ def preview_selection(q, p, title, prior, at):
     return dict(selected=True, displaced=displaced)
 
 
-def knowledge_budget_full(q, project):
-    return q(
-        "select count(*) from proposals where project=? and status='active'",
-        (project,),
-    ).fetchone()[0] >= LIMIT
-
-
 def knowledge_impact(q, p):
     """Preview matching queue titles, not a promise of a future injection."""
     check(isinstance(p["scope"], str) and p["scope"].strip(), "知识适用范围缺失")
@@ -428,17 +424,19 @@ def knowledge_impact(q, p):
            order by o.pos is null,o.pos,t.created desc,t.id limit 3""",
         p["project"], p["scope"], p["scope"],
     )
-    prior = replacement(q, p)
+    at = datetime.now(timezone.utc)
+    prior, variants, due, full = knowledge_inventory(q, p, at)
     impact = dict(
         prior=prior,
-        variants=knowledge_variants(q, p),
+        variants=variants,
         matched=sample[0]["total"] if sample else 0,
         sample=[dict(id=t["id"], title=t["title"]) for t in sample],
     )
-    if not prior and knowledge_budget_full(q, p["project"]):
+    if due:
+        impact["due_count"] = len(due)
+    if full:
         impact["budget_full"] = True
         return impact
-    at = datetime.now(timezone.utc)
     for task in impact["sample"]:
         task.update(preview_selection(q, p, task["title"], prior, at))
     return impact
@@ -517,10 +515,10 @@ def resolve(q, actor, b):
         audit(q, actor, "项目改进任务已入队", tid)
         finish(q, p, "queued", "已加入队尾 · " + tid, actor)
     elif p["kind"] == "knowledge":
-        prev = replacement(q, p)
+        prev, variants, due, full = knowledge_inventory(q, p, datetime.now(timezone.utc))
         if "reviewed_variants" in b:
             check(
-                b["reviewed_variants"] == knowledge_variants(q, p),
+                b["reviewed_variants"] == variants,
                 "大小写不同的同名知识已变化，请同步后重新核查",
             )
         if "reviewed_replacement" in b:
@@ -528,14 +526,9 @@ def resolve(q, actor, b):
         check(
             b.get("replace") == prev["id"] if prev else b.get("replace") in (None, ""),
             "范围冲突，请明确选择替代条目 " + prev["id"] if prev
-            else "待替代知识已撤回，请同步后重新核查",
+            else "待替代知识已撤回或到期，请同步后重新核查",
         )
-        if prev:
-            q(
-                "update proposals set status='superseded',reason=?,updated=? where id=?",
-                ("由 " + p["id"] + " 替代", now(), prev["id"]),
-            )
-        check(not knowledge_budget_full(q, project), "知识预算已满")
+        check(not full, "知识预算已满")
         category = b.get("category", "pattern")
         confidence = b.get("confidence", "observed")
         check(
@@ -550,6 +543,13 @@ def resolve(q, actor, b):
             "开放问题不能当作已确认结论",
             422,
         )
+        for entry in due:
+            mark_due(q, entry)
+        if prev:
+            q(
+                "update proposals set status='superseded',reason=?,updated=? where id=?",
+                ("由 " + p["id"] + " 替代", now(), prev["id"]),
+            )
         q(
             "insert into knowledge_reviews values(?,?,?,?,?,?)",
             (p["id"], category, confidence, actor, now(), prev["id"] if prev else None),
@@ -572,12 +572,16 @@ def resolve(q, actor, b):
     return True
 
 
+def mark_due(q, p):
+    finish(q, p, "stale", "已到复核期限", "system")
+
+
 def expire(q):
     cutoff = knowledge_cutoff(datetime.now(timezone.utc))
     for p in rows(
         q, "select * from proposals where status='active' and updated<?", cutoff
     ):
-        finish(q, p, "stale", "已到复核期限", "system")
+        mark_due(q, p)
 
 
 def context(q, run, t):
@@ -873,11 +877,10 @@ def proposal_refs(q, automatic):
     """Let the coordinator skip project duplicates without sending proposal text."""
     refs = rows(
         q,
-        """select id,project,kind,status,source,rule,
-                  case when ? and kind='knowledge' and status in ('pending','active')
-                       then summary end as summary
-           from proposals order by created desc""",
-        automatic,
+        f"""select id,project,kind,status,source,rule,
+                   case when ? and {CURRENT_KNOWLEDGE} then summary end as summary
+            from proposals order by created desc""",
+        automatic, knowledge_cutoff(datetime.now(timezone.utc)),
     )
     for ref in refs:
         text = ref.pop("summary")
