@@ -77,15 +77,46 @@ function impactSummary(p) {
   return `<details><summary>比较修复次数、耗时和费用</summary>${line("基线", data.baseline)}${line("观察", data.observed)}<small>两组按各自样本汇总，耗时不含排队和人工等待。</small></details>`;
 }
 function ideaRow(p, compact = false) {
-  const proof = p.proof.split(":");
+  const proof = String(p.proof || "").split(":");
   const control =
     owner && p.status === "pending"
       ? `<button onclick="inspectIdea('${p.id}')">核查提案</button>`
       : owner && ["retained", "trial", "active"].includes(p.status)
         ? `<button onclick="handleIdea('${p.id}','revert')">${p.kind === "knowledge" ? "撤回" : "回滚"}</button>`
         : "";
-  return `<div class=row><div class=grow><span class=tag>${kinds[p.kind]}</span> ${p.task ? followup(p.task) : statusTag(p.status)} <small>${esc(p.project)}</small><p><b>${esc(p.summary)}</b></p>${impactSummary(p)}${p.kind === "experiment" ? `<p>${esc(p.change)}</p><small>异常运行占比　基线 ${rate(p.baseline)}（${p.baseline.length}） → 观察 ${rate(p.observed)}（${p.observed.length}/3）</small><br>${trialExclusions(p.excluded)}` : ""}<small>${esc(p.author)} · ${phaseName(proof[1])} · ${fmt(p.created)} ${p.status === "pending" ? decisionWait(p.created) : ""}<br>${esc(p.reason)}${p.category ? " · " + knowledgeLabels[p.category] + " · " + knowledgeLabels[p.confidence] + " · " + esc(p.reviewer) : ""}${p.kind === "knowledge" ? " · 匹配 " + (p.scope === "*" ? "整个项目" : esc(p.scope)) : ""}</small></div><div class=actions><button class=link onclick="details('${p.source}')">来源 ↗</button>${control}</div></div>`;
+  return `<div class=row><div class=grow><span class=tag>${kinds[p.kind]}</span> ${p.task ? followup(p.task) : statusTag(p.status)} <small>${esc(p.project)}</small><p><b>${esc(p.summary)}</b></p>${impactSummary(p)}${p.kind === "experiment" ? `<p>${esc(p.change)}</p><small>异常运行占比　基线 ${rate(p.baseline)}（${p.baseline.length}） → 观察 ${rate(p.observed)}（${p.observed.length}/3）</small><br>${trialExclusions(p.excluded)}` : ""}<small>${esc(p.author)} · ${proof[1] ? phaseName(proof[1]) : "来源待核查"} · ${fmt(p.created)} ${p.status === "pending" ? decisionWait(p.created) : ""}<br>${esc(p.reason)}${p.category ? " · " + knowledgeLabels[p.category] + " · " + knowledgeLabels[p.confidence] + " · " + esc(p.reviewer) : ""}${p.kind === "knowledge" ? " · 匹配 " + (p.scope === "*" ? "整个项目" : esc(p.scope)) : ""}</small></div><div class=actions><button class=link data-proposal="${esc(p.id)}" onclick="showProposalSource(this)">来源 ↗</button>${control}</div></div>`;
 }
+async function showProposalSource(button) {
+  const p = state.evolution.proposals.find((item) => item.id === button.dataset.proposal);
+  if (!p) return;
+  show(`<h3>提案来源</h3><b>${esc(p.summary)}</b>
+    <p><small>${esc(p.project)} · 来源运行 ${esc(p.source)}</small></p>
+    <div id=proposalSource role=status>正在核对引用…</div>
+    <button onclick="modal.close()">返回提案</button>`);
+  const box = $("proposalSource");
+  // A late response must never populate another proposal's dialog.
+  const current = () => box.isConnected && $("modal").open;
+  const citation = /^([1-9][0-9]*):([a-z-]+):[0-9a-f]{64}$/.exec(p.proof);
+  if (!p.source || !citation) {
+    box.textContent = "来源引用不完整，无法定位报告";
+    return;
+  }
+  if (state.actor.startsWith("viewer") && !state.viewer_reports) {
+    box.textContent = `提案引用第 ${citation[1]} 份报告 · ${phaseName(citation[2])}。报告正文未授权。`;
+    return;
+  }
+  try {
+    const result = await api(`runs/${encodeURIComponent(p.source)}/proposals/${encodeURIComponent(p.id)}`);
+    if (!current()) return;
+    if (result.source !== p.source || result.entry !== p.id ||
+        `${result.n}:${result.phase}:${result.digest}` !== p.proof)
+      throw Error("引用已变化，请返回提案并同步");
+    box.innerHTML = citedReport(result);
+  } catch (error) {
+    if (current()) box.textContent = "无法读取来源证据 · " + error.message;
+  }
+}
+
 const knowledgeLabels = {
   fact: "事实",
   decision: "决策",
@@ -208,32 +239,63 @@ function goalRow(g) {
 }
 function learning(r) {
   const l = r.learning;
-  return `<div class=learning><small>工作流 v${l.version} · 项目知识 ${l.knowledge.length} 条 · 附加检查 ${l.rules.length} 项</small>${l.rules.map((x) => `<p>${esc(x.text)}</p>`).join("")}${l.knowledge
-    .map(
-      (k) =>
-        `<p>${statusTag(k.status)} ${esc(k.summary)} ${
-          k.feedback
-            ? "<small>" +
-              { used: "已使用", wrong: "已纠错", unused: "未用到" }[
-                k.feedback
-              ] +
-              "</small>"
-            : state.actor.startsWith("viewer")
-              ? ""
-              : [
-                  ["used", "用到了"],
-                  ["unused", "未使用"],
-                  ["wrong", "已过时"],
-                ]
-                  .map(
-                    ([v, t]) =>
-                      `<button class=link onclick="giveFeedback('${r.id}','${k.id}','${v}')">${t}</button>`,
-                  )
-                  .join("")
-        }</p>`,
-    )
-    .join("")}</div>`;
+  return `<div class=learning><small>工作流 v${l.version} · 项目知识 ${l.knowledge.length} 条 · 附加检查 ${l.rules.length} 项</small>${l.rules.map((x) => `<p>${esc(x.text)}</p>`).join("")}${l.knowledge.map((k) => knowledgeEntry(r.id, k)).join("")}</div>`;
 }
+
+function knowledgeEntry(run, k) {
+  const reviewed = k.category && Object.hasOwn(knowledgeLabels, k.category)
+    && Object.hasOwn(knowledgeLabels, k.confidence);
+  const classification = reviewed
+    ? knowledgeLabels[k.category] + " · " + knowledgeLabels[k.confidence]
+    : "分类或置信度未记录";
+  const feedback = k.feedback
+    ? `<small>${{ used: "已使用", wrong: "已纠错", unused: "未用到" }[k.feedback] || "已反馈"}</small>`
+    : state.actor.startsWith("viewer") ? ""
+      : [["used", "用到了"], ["unused", "未使用"], ["wrong", "已过时"]]
+        .map(([v, label]) => `<button class=link data-run="${esc(run)}" data-entry="${esc(k.id)}"
+          onclick="giveFeedback(this.dataset.run,this.dataset.entry,'${v}')">${label}</button>`).join("");
+  return `<div class=knowledgeEntry>
+    <div>${statusTag(k.status)} <small>${classification}</small></div>
+    <p><b>${esc(k.summary)}</b></p>
+    ${k.source ? `<div class=knowledgeActions><small>来源运行 <code>${esc(k.source)}</code></small>
+      <button class=link aria-expanded="false" data-run="${esc(run)}" data-entry="${esc(k.id)}"
+        data-source="${esc(k.source)}" onclick="toggleKnowledgeProof(this)">查看来源证据</button>
+    </div><div class=knowledgeProof role=status hidden></div>` : "<small>来源运行未记录</small>"}
+    ${feedback ? `<div class=knowledgeActions>${feedback}</div>` : ""}
+  </div>`;
+}
+
+function citedReport(proof) {
+  return `<b>${esc(proof.title)}</b>
+    <p>第 ${esc(proof.n)} 份报告 · ${phaseName(proof.phase)}</p>
+    <pre>${esc(proof.report)}</pre><small>SHA-256 · ${esc(proof.digest)}</small>`;
+}
+
+async function toggleKnowledgeProof(button) {
+  const { run, entry, source } = button.dataset;
+  const box = button.parentElement.nextElementSibling;
+  const open = box.hidden;
+  box.hidden = !open;
+  box.replaceChildren();
+  button.setAttribute("aria-expanded", String(open));
+  button.textContent = open ? "收起来源证据" : "查看来源证据";
+  if (!open) return;
+
+  // A close, reopen or refresh detaches this specific request's placeholder.
+  const pending = document.createTextNode("正在核对来源报告…");
+  box.append(pending);
+  const current = () => pending.isConnected && liveId === run && $("modal").open;
+  try {
+    const proof = await api(`runs/${encodeURIComponent(run)}/knowledge/${encodeURIComponent(entry)}`);
+    if (!current()) return;
+    if (proof.run !== run || proof.entry !== entry || proof.source !== source)
+      throw Error("来源已变化，请重新打开运行详情");
+    box.innerHTML = citedReport(proof);
+  } catch (e) {
+    if (current()) box.textContent = "无法读取来源证据 · " + e.message;
+  }
+}
+
 async function giveFeedback(run, entry, feedback) {
   if (feedback === "wrong" && !confirm("此操作会暂停该知识的后续注入，继续？"))
     return;

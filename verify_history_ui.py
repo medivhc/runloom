@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 import httpx
 from playwright.sync_api import sync_playwright
 
+from verify_knowledge_ui import knowledge_source_view
+
 
 def seed(data):
     stamp = datetime.now(timezone.utc).isoformat()
@@ -287,6 +289,7 @@ def check(base, team, data):
         print(
             "Actual Chromium: overview 10/1000, global archived count 1000, 20/1000 records, old evidence, fresh audit 100/125, 320/390 viewer, full fallback, cursor and stale-response races passed"
         )
+        knowledge_source_view(browser, base, team, data)
         page.close()
         browser.close()
 
