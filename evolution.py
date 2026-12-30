@@ -612,14 +612,22 @@ def signal_rows(q, limit, automatic, backfill):
         select project from proposals where status='pending' and project is not null
         group by project having count(*)>=?)"""
     if backfill:
-        # Prefer projects without actionable signals on page one. Never discard
-        # an entire project just because it already had one duplicate lesson.
+        # Rank small capture references, never entire report histories. Preserve
+        # unseen-project priority, then take turns within each priority group.
         first = "select c.rowid as id,t.project,c.signal" + eligible + order
         sql = (
-            "with recent as (" + first + ") " + fields + eligible
-            + """ and c.signal!='PASS' and c.rowid not in (select id from recent)
-                order by t.project in (select project from recent where signal!='PASS'),
-                         c.at desc,c.rowid limit ?"""
+            "with recent as (" + first + """), ranked as (
+                select c.rowid as id, c.at,
+                       row_number() over (partition by t.project order by c.at desc,c.rowid) as position,
+                       t.project in (select project from recent where signal!='PASS') as seen
+            """ + eligible + """
+                and c.signal!='PASS' and c.rowid not in (select id from recent)
+            ), picked as (
+                select * from ranked order by seen,position,at desc,id limit ?
+            ) """ + fields + """
+            from picked p join captures c on c.rowid=p.id
+            join tasks t on c.run=t.run join runs r on r.id=t.run
+            order by p.seen,p.position,p.at desc,p.id"""
         )
         return q(sql, (LIMIT, limit, LIMIT, limit)), set()
 

@@ -207,7 +207,8 @@ def test_known_lesson_cannot_hide_older_evidence_even_in_same_project(q, project
     assert not tick(q)[1]
 
 
-def test_quiet_project_precedes_second_page_of_known_lessons(q):
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_quiet_project_shares_second_page_of_known_lessons(q, duplicate):
     event(q, "busy", "seed", 0)
     evolution.propose(
         q, "member", dict(run="seed", n=1, kind="knowledge", summary="已知步骤")
@@ -220,12 +221,17 @@ def test_quiet_project_precedes_second_page_of_known_lessons(q):
             review("PASS", "LESSON: 已知步骤") | dict(at="2026-01-02T00:00:00Z"),
             project="busy",
         )
-    add(
-        q,
-        "quiet-pass",
-        review("PASS", "ok") | dict(phase="evidence", at="2026-01-03T00:00:00Z"),
-        project="quiet",
-    )
+    if duplicate:
+        event(q, "quiet", "quiet-seed", 0)
+        evolution.propose(
+            q,
+            "member",
+            dict(run="quiet-seed", n=1, kind="knowledge", summary="已知步骤"),
+        )
+        latest = review("PASS", "LESSON: 已知步骤")
+    else:
+        latest = review("PASS", "ok") | dict(phase="evidence")
+    add(q, "quiet-recent", latest | dict(at="2026-01-03T00:00:00Z"), project="quiet")
     views, sent = tick(q)
     assert [len(page) for page in views] == [300, 300]
     assert not {e["run"] for e in views[0]} & {e["run"] for e in views[1]}
@@ -325,3 +331,17 @@ def test_automatic_lesson_checks_mixed_evidence_outside_both_pages(q, damage):
         assert [(i["run"], i["n"], i["kind"]) for i in ideas] == [
             ("mixed", 2, "knowledge")
         ]
+
+
+def test_backfill_rotates_projects_and_keeps_each_projects_newest_first(q):
+    fill(q, "full")
+    for i in range(3):
+        for project, offset in (("busy", 10), ("quiet", 0), ("full", 20)):
+            event(q, project, f"{project}-{i}", offset + i)
+    routine(q, 300)
+    pages, sent = tick(q)
+    expected = ["busy-2", "quiet-2", "busy-1", "quiet-1", "busy-0", "quiet-0"]
+    assert [e["run"] for e in pages[1]] == expected
+    assert [idea["run"] for idea in sent] == expected
+    assert all(e["backfilled"] for e in pages[1])
+    assert not tick(q)[1]
