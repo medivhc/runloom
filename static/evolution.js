@@ -165,6 +165,35 @@ function knowledgeVariants(variants) {
   </details>`;
 }
 
+function selectionPreview(task) {
+  if (task.selected === false)
+    return '<span class="tag warn">预计不注入</span> <small>其他知识已占满 5 个名额</small>';
+  if (task.selected !== true) return "";
+  const lost = task.displaced;
+  return '<span class="tag ok">预计注入</span>' + (lost
+    ? `<div class=selectionChange>本次预计不选用「${esc(lost.summary)}」<small>（${esc(lost.id)}）</small>。该知识仍然生效。</div>`
+    : "");
+}
+
+function queuePreview(impact) {
+  const { matched, sample, budget_full: full } = impact;
+  const warning = full
+    ? '<div class="notice warn" role=alert>项目的生效知识已满。请先核对到期条目或撤回旧知识，再打开提案。</div>'
+    : "";
+  if (!matched) return warning + "<p>当前队列暂无匹配任务。</p>";
+  const ready = !full && sample.every((t) => typeof t.selected === "boolean");
+  const subset = matched > sample.length ? `前 ${sample.length} 项中` : "";
+  const forecast = ready
+    ? `${subset}预计注入 ${sample.filter((t) => t.selected).length} 项`
+    : matched > sample.length ? `查看前 ${sample.length} 项` : "";
+  const changed = ready && sample.some((t) => !t.selected || t.displaced);
+  return warning + `<details class=queuePreview ${changed ? "open" : ""}>
+    <summary>当前队列匹配 ${matched} 项 <span>${forecast}</span></summary>
+    <ol>${sample.map((t) => `<li>${esc(t.title)} <small>${esc(t.id)}</small>
+        ${ready ? `<div>${selectionPreview(t)}</div>` : ""}</li>`).join("")}</ol>
+  </details>`;
+}
+
 function knowledgeImpact(review, impact) {
   const globalScope = review.scope === "*";
   const scope = globalScope ? "整个项目" : `标题包含「${esc(review.scope)}」`;
@@ -173,15 +202,10 @@ function knowledgeImpact(review, impact) {
     ? `<div class="notice warn"><b>将替代原知识</b><p>${esc(prior.summary)}</p>
         <small>条目 ${esc(prior.id)} · 来源运行 ${esc(prior.source)}</small></div>`
     : globalScope ? "与其他全项目知识并存。" : "没有需要替代的同名关键词知识。";
-  const preview = impact.matched
-    ? `<details><summary>当前队列匹配 ${impact.matched} 项${impact.matched > impact.sample.length ? " · 查看前 3 项" : ""}</summary>
-        <ol>${impact.sample.map((t) => `<li>${esc(t.title)} <small>${esc(t.id)}</small></li>`).join("")}</ol>
-      </details>`
-    : "<p>当前队列暂无匹配任务。</p>";
   return `<div class=knowledgeImpact>
     <small>适用范围 · ${esc(review.project)}</small>
-    <p><b>${scope}</b></p>${change}${knowledgeVariants(impact.variants)}${preview}
-    <small>只统计尚未绑定知识的排队任务。首次领取时按当时的标题和生效知识选择，关键词优先，每次最多 5 条。已有运行沿用原记录。90 天后复核。</small>
+    <p><b>${scope}</b></p>${change}${knowledgeVariants(impact.variants)}${queuePreview(impact)}
+    <small>仅预览未绑定知识的排队任务。实际以首次领取为准，重试沿用原记录。每次最多 5 条，关键词优先，同类优先选最新生效的知识。90 天后复核。</small>
   </div>`;
 }
 
@@ -223,6 +247,7 @@ async function inspectIdea(id) {
     <p><label><input type=checkbox id=verified style="width:auto"> 已独立核对原始证据、隐私及变更范围</label></p>
     <div class=flex><button id=rejectIdea>拒绝</button>
     <button id=approveIdea class=main>批准${kinds[p.kind]}</button></div>`;
+  $("approveIdea").disabled = report.impact?.budget_full === true;
   $("approveIdea").onclick = () => submitReview(box, report.review, "approve", report.impact);
   $("rejectIdea").onclick = () => submitReview(box, report.review, "reject");
 }

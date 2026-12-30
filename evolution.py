@@ -366,6 +366,55 @@ def knowledge_variants(q, p):
     )
 
 
+def knowledge_cutoff(at):
+    return (at - timedelta(days=90)).isoformat()
+
+
+def knowledge_picks(q, project, title, *, at=None, candidate=None, replaced=None):
+    """Use the same SQLite title matching and ranking for first claim and preview."""
+    pool = """select id,summary,scope,updated from proposals
+              where project=? and status='active'"""
+    args = [project]
+    if at is not None:
+        # Claim has already expired old entries. A preview must not write to the ledger.
+        pool += " and updated>=?"
+        args.append(knowledge_cutoff(at))
+    if candidate is not None:
+        pool += " and id is not ? union all select ?,?,?,?"
+        args.extend(
+            [replaced, candidate["id"], candidate["summary"], candidate["scope"], at.isoformat()]
+        )
+    return rows(
+        q,
+        f"""select id,summary from ({pool})
+            where scope='*' or instr(lower(?),lower(scope))>0
+            order by scope='*',updated desc limit 5""",
+        *args,
+        title,
+    )
+
+
+def preview_selection(q, p, title, prior, at):
+    replaced = prior["id"] if prior else None
+    after = knowledge_picks(q, p["project"], title, at=at, candidate=p, replaced=replaced)
+    selected = {row["id"] for row in after}
+    if p["id"] not in selected:
+        return dict(selected=False, displaced=None)
+    before = knowledge_picks(q, p["project"], title, at=at)
+    displaced = next(
+        (row for row in before if row["id"] != replaced and row["id"] not in selected),
+        None,
+    )
+    return dict(selected=True, displaced=displaced)
+
+
+def knowledge_budget_full(q, project):
+    return q(
+        "select count(*) from proposals where project=? and status='active'",
+        (project,),
+    ).fetchone()[0] >= LIMIT
+
+
 def knowledge_impact(q, p):
     """Preview matching queue titles, not a promise of a future injection."""
     check(isinstance(p["scope"], str) and p["scope"].strip(), "知识适用范围缺失")
@@ -379,12 +428,20 @@ def knowledge_impact(q, p):
            order by o.pos is null,o.pos,t.created desc,t.id limit 3""",
         p["project"], p["scope"], p["scope"],
     )
-    return dict(
-        prior=replacement(q, p),
+    prior = replacement(q, p)
+    impact = dict(
+        prior=prior,
         variants=knowledge_variants(q, p),
         matched=sample[0]["total"] if sample else 0,
         sample=[dict(id=t["id"], title=t["title"]) for t in sample],
     )
+    if not prior and knowledge_budget_full(q, p["project"]):
+        impact["budget_full"] = True
+        return impact
+    at = datetime.now(timezone.utc)
+    for task in impact["sample"]:
+        task.update(preview_selection(q, p, task["title"], prior, at))
+    return impact
 
 
 def pending_review(q, source, entry):
@@ -478,14 +535,7 @@ def resolve(q, actor, b):
                 "update proposals set status='superseded',reason=?,updated=? where id=?",
                 ("由 " + p["id"] + " 替代", now(), prev["id"]),
             )
-        check(
-            q(
-                "select count(*) from proposals where project=? and status='active'",
-                (project,),
-            ).fetchone()[0]
-            < LIMIT,
-            "知识预算已满",
-        )
+        check(not knowledge_budget_full(q, project), "知识预算已满")
         category = b.get("category", "pattern")
         confidence = b.get("confidence", "observed")
         check(
@@ -523,7 +573,7 @@ def resolve(q, actor, b):
 
 
 def expire(q):
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
+    cutoff = knowledge_cutoff(datetime.now(timezone.utc))
     for p in rows(
         q, "select * from proposals where status='active' and updated<?", cutoff
     ):
@@ -550,13 +600,7 @@ def context(q, run, t):
             "insert into learning values(?,?,?,?,?)",
             (run, project, version, trial and trial["id"], now()),
         )
-        picks = rows(
-            q,
-            """select id from proposals where project=? and status='active'
-          and (scope='*' or instr(lower(?),lower(scope))>0) order by scope='*',updated desc limit 5""",
-            project,
-            t["title"],
-        )
+        picks = knowledge_picks(q, project, t["title"])
         for x in picks:
             q("insert into injections values(?,?,null)", (run, x["id"]))
     return binding(q, run, t["grade"])

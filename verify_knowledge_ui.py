@@ -417,6 +417,10 @@ def knowledge_impact_view(browser, base, team):
         resolve(variant, "approve")
         new = propose("secondsLeft", "同时检查起始时间非零时的倒计时")
         broad = propose("*", "逐项核查测试原件")
+        for keyword in ("seconds", "LEFT", "边界"):
+            resolve(propose(keyword, "核对 " + keyword), "approve")
+        previous = propose("*", "核对旧记录 <img>")
+        resolve(previous, "approve")
         titles = [
             "SECONDSLEFT 边界复测 <img>",
             "secondsLeft 起始值",
@@ -458,6 +462,17 @@ def knowledge_impact_view(browser, base, team):
             assert not panel.locator(".knowledgeVariants").count()
             assert "整个项目" in panel.inner_text() and "并存" in panel.inner_text()
             assert "匹配 5 项" in panel.inner_text() and old not in panel.inner_text()
+            preview = panel.locator(".queuePreview")
+            assert "前 3 项中预计注入 2 项" in preview.inner_text()
+            assert "预计不注入" in preview.locator("li").first.inner_text()
+            assert "5 个名额" in preview.locator("li").first.inner_text()
+            for index in (1, 2):
+                example = preview.locator("li").nth(index).inner_text()
+                assert "预计注入" in example and "仍然生效" in example
+                assert previous in example and "核对旧记录 <img>" in example
+            assert not preview.locator("img").count()
+            assert page.evaluate("$('modal').scrollWidth <= $('modal').clientWidth")
+            assert not writes and not errors
             modal.get_by_text("关闭", exact=True).tap()
             page.locator(f'button[data-id="{new}"]').tap()
             panel.wait_for()
@@ -491,6 +506,8 @@ def knowledge_impact_view(browser, base, team):
             assert page.evaluate("$('modal').scrollWidth <= $('modal').clientWidth")
             panel.locator("summary").filter(has_text="当前队列").tap()
             assert panel.locator("li").count() == 3
+            assert panel.locator(".queuePreview .ok").count() == 3
+            assert not panel.locator(".selectionChange").count()
             assert all(
                 title in panel.locator("li").nth(i).inner_text()
                 for i, title in enumerate(titles[:3])
@@ -567,5 +584,5 @@ def knowledge_impact_view(browser, base, team):
             page.close()
         resolve(broad, "reject")
     print(
-        "Knowledge review passed at 320/390/1366px: scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, fresh approval 200"
+        "Knowledge review passed at 320/390/1366px: selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, fresh approval 200"
     )
