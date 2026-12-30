@@ -675,11 +675,54 @@ dialog.wide {
   gap: 8px;
   max-width: 230px;
 }
+.row.knowledgeProposal {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.knowledgeProposal .actions {
+  flex-basis: 100%;
+  max-width: 100%;
+  align-items: center;
+  justify-content: space-between;
+}
+.knowledgeProposal .link {
+  overflow-wrap: anywhere;
+  min-height: 36px;
+}
 .learning {
   margin: 12px 0;
   padding: 10px;
   background: var(--bg);
   border-radius: 8px;
+}
+.previousApprovals {
+  background: var(--bg);
+  border-radius: 10px;
+  margin: 14px 0;
+  padding: 14px;
+  overflow-wrap: anywhere;
+}
+.previousApprovals > small, .previousApproval > small {
+  display: block;
+  margin: 6px 0;
+}
+.previousApproval {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  margin-top: 12px;
+}
+.previousReport {
+  margin-top: 10px;
+  border-left: 3px solid var(--brand);
+  padding-left: 10px;
+}
+.previousReport > button {
+  margin-top: 12px;
+  min-height: 44px;
+}
+#proposalReview #verified:focus {
+  outline: 2px solid var(--brand);
+  outline-offset: 3px;
 }
 .knowledgeImpact {
   background: var(--bg);
