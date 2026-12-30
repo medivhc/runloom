@@ -382,10 +382,10 @@ def pending_review_view(browser, base, team, data):
     print(
         "Owner review passed at 320/1366px: offline actions blocked, altered text hidden, cancel/confirm unavailable rejection, late response isolated, stale approval 409, no enqueue"
     )
-    knowledge_impact_view(browser, base, team)
+    knowledge_impact_view(browser, base, team, data)
 
 
-def knowledge_impact_view(browser, base, team):
+def knowledge_impact_view(browser, base, team, data):
     """Inspect queued examples and a concurrent withdrawal on the test ledger."""
     with httpx.Client(
         base_url=base + "/api/",
@@ -421,6 +421,11 @@ def knowledge_impact_view(browser, base, team):
             resolve(propose(keyword, "核对 " + keyword), "approve")
         previous = propose("*", "核对旧记录 <img>")
         resolve(previous, "approve")
+        due = propose("SECONDSleft", "待复核的旧计时规则")
+        resolve(due, "approve")
+        ledger = Path(data) / "state.db"
+        with sqlite3.connect(ledger) as db:
+            db.execute("update proposals set updated='2000-01-01' where id=?", (due,))
         titles = [
             "SECONDSLEFT 边界复测 <img>",
             "secondsLeft 起始值",
@@ -460,6 +465,17 @@ def knowledge_impact_view(browser, base, team):
             page.locator(f'button[data-id="{broad}"]').tap()
             panel.wait_for()
             assert not panel.locator(".knowledgeVariants").count()
+            # The 390px scenario approves another entry before the desktop view.
+            if width == 1366:
+                assert not panel.get_by_role("status").count()
+            else:
+                assert "1 条知识已超过 90 天" in panel.get_by_role("status").inner_text()
+            assert modal.locator("#approveIdea").is_enabled()
+            with sqlite3.connect(ledger) as db:
+                expected = "stale" if width == 1366 else "active"
+                assert db.execute(
+                    "select status from proposals where id=?", (due,)
+                ).fetchone() == (expected,)
             assert "整个项目" in panel.inner_text() and "并存" in panel.inner_text()
             assert "匹配 5 项" in panel.inner_text() and old not in panel.inner_text()
             preview = panel.locator(".queuePreview")
@@ -581,8 +597,13 @@ def knowledge_impact_view(browser, base, team):
                 )
                 modal.wait_for(state="hidden")
                 assert writes == [url, url] and not errors
+                with sqlite3.connect(ledger) as db:
+                    assert db.execute(
+                        "select count(*) from audit where event='改进提案 · stale' and detail=?",
+                        (due,),
+                    ).fetchone() == (1,)
             page.close()
         resolve(broad, "reject")
     print(
-        "Knowledge review passed at 320/390/1366px: selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, fresh approval 200"
+        "Knowledge review passed at 320/390/1366px: expiry notice, stale only on approval, selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, fresh approval 200"
     )

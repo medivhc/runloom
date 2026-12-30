@@ -177,9 +177,12 @@ function selectionPreview(task) {
 
 function queuePreview(impact) {
   const { matched, sample, budget_full: full } = impact;
+  const due = Number.isSafeInteger(impact.due_count) && impact.due_count;
   const warning = full
-    ? '<div class="notice warn" role=alert>项目的生效知识已满。请先核对到期条目或撤回旧知识，再打开提案。</div>'
-    : "";
+    ? '<div class="notice warn" role=alert>项目的生效知识已满。请先核对是否需要撤回旧知识，再打开提案。</div>'
+    : due
+      ? `<div class="notice ok" role=status>本项目有 ${due} 条知识已超过 90 天，不占用名额。批准后将标为「待复核」，已有运行保留原记录。</div>`
+      : "";
   if (!matched) return warning + "<p>当前队列暂无匹配任务。</p>";
   const ready = !full && sample.every((t) => typeof t.selected === "boolean");
   const subset = matched > sample.length ? `前 ${sample.length} 项中` : "";
