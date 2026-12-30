@@ -143,9 +143,12 @@ async function showProposalSource(button) {
   }
 }
 
+function proposalPath(p) {
+  return `runs/${encodeURIComponent(p.source)}/proposals/${encodeURIComponent(p.id)}`;
+}
+
 async function readProposal(p, reviewing = false) {
-  const path = `runs/${encodeURIComponent(p.source)}/proposals/${encodeURIComponent(p.id)}`;
-  const result = await api(path + (reviewing ? "?review=1" : ""));
+  const result = await api(proposalPath(p) + (reviewing ? "?review=1" : ""));
   if (reviewing && (!result.review || result.review.id !== p.id ||
       Object.entries(result.review).some(([field, value]) => p[field] !== value)))
     throw Error("待审提案已变化，请同步后重新核查");
@@ -241,6 +244,68 @@ function knowledgeImpact(review, impact) {
   </div>`;
 }
 
+function previousApprovals(review, previous) {
+  if (!previous?.length) return "";
+  return `<div class=previousApprovals>
+    <b>对照历史证据</b>
+    <small>同项目、同摘要，最多展示最近 3 次批准。收起旧报告后请重新确认本次核查。</small>
+    ${previous.map((item) => {
+      const scope = item.scope === "*" ? "整个项目" : `标题包含「${esc(item.scope)}」`;
+      const changed = item.scope !== review.scope;
+      return `<div class=previousApproval>
+        <div>${knowledgeStatus(item)} ${changed ? '<span class="tag warn">范围不同</span>' : ""} ${scope}</div>
+        <small>${fmt(item.reviewed)} 批准 · 来源运行 <code>${esc(item.source)}</code></small>
+        <button type=button aria-expanded="false">查看旧报告</button>
+        <div class=previousReport role=status hidden></div>
+      </div>`;
+    }).join("")}
+  </div>`;
+}
+
+function bindComparisons(box, report) {
+  const buttons = box.querySelectorAll(".previousApproval button");
+  const verified = box.querySelector("#verified");
+  function collapse(button) {
+    const panel = button.nextElementSibling;
+    panel.hidden = true;
+    panel.replaceChildren();
+    button.setAttribute("aria-expanded", "false");
+    button.textContent = "查看旧报告";
+  }
+  buttons.forEach((button, index) => {
+    button.onclick = async () => {
+      const open = button.getAttribute("aria-expanded") !== "true";
+      buttons.forEach(collapse);
+      verified.checked = false;
+      verified.disabled = open;
+      box.querySelector("#approveIdea").disabled = open || report.impact?.budget_full === true;
+      if (!open) return;
+      const ref = report.previous[index];
+      const panel = button.nextElementSibling;
+      button.setAttribute("aria-expanded", "true");
+      button.textContent = "收起旧报告";
+      panel.hidden = false;
+      const loading = document.createTextNode("正在核对旧报告…");
+      panel.append(loading);
+      const current = () => loading.isConnected && $("modal").open;
+      try {
+        const path = proposalPath(report.review) + "?review=1&compare=" + encodeURIComponent(ref.id);
+        const result = await api(path);
+        if (!current()) return;
+        const proof = result.evidence;
+        if (Object.keys(report.review).some((k) => result.review?.[k] !== report.review[k]) ||
+            Object.keys(ref).some((k) => result.previous?.[k] !== ref[k]) ||
+            proof?.entry !== ref.id || proof.source !== ref.source ||
+            `${proof.n}:${proof.phase}:${proof.digest}` !== ref.proof)
+          throw Error("提案或历史引用已变化，请同步后重新核查");
+        panel.innerHTML = citedReport(proof);
+      } catch (error) {
+        if (current()) panel.textContent = "无法核对旧报告 · " + error.message;
+      }
+    };
+  });
+}
+
 async function inspectIdea(id) {
   const p = state.evolution.proposals.find((x) => x.id === id);
   if (!owner || p?.status !== "pending") return;
@@ -274,11 +339,13 @@ async function inspectIdea(id) {
           " 限本项目 S 级，至少 2 个基线样本，观察 3 个新运行。异常比例未降低或出现放弃时回滚。风险是增加上下文成本。</p>"
         : knowledgeImpact(report.review, report.impact);
   box.innerHTML = `${effect}${classify(p)}
-    <p><small>${esc(p.project)} · 来源运行 ${esc(p.source)}</small></p>
+    <p><small>${report.previous?.length ? "本次提案 · " : ""}${esc(p.project)} · 来源运行 ${esc(p.source)}</small></p>
     ${citedReport(report)}
+    ${previousApprovals(report.review, report.previous)}
     <p><label><input type=checkbox id=verified style="width:auto"> 已独立核对原始证据、隐私及变更范围</label></p>
     <div class=flex><button id=rejectIdea>拒绝</button>
     <button id=approveIdea class=main>批准${kinds[p.kind]}</button></div>`;
+  bindComparisons(box, report);
   $("approveIdea").disabled = report.impact?.budget_full === true;
   $("approveIdea").onclick = () => submitReview(box, report.review, "approve", report.impact);
   $("rejectIdea").onclick = () => submitReview(box, report.review, "reject");

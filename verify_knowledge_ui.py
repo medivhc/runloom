@@ -408,13 +408,13 @@ def knowledge_impact_view(browser, base, team, data):
         headers={"Authorization": "Bearer " + team["owner"]},
     ) as client:
 
-        def propose(scope, summary):
+        def propose(scope, summary, run="r0001"):
             return (
                 client.post(
                     "evolution/propose",
                     headers={"Authorization": "Bearer " + team["member"]},
                     json=dict(
-                        kind="knowledge", run="r0001", n=2, scope=scope, summary=summary
+                        kind="knowledge", run=run, n=2, scope=scope, summary=summary
                     ),
                 )
                 .raise_for_status()
@@ -430,7 +430,11 @@ def knowledge_impact_view(browser, base, team, data):
         resolve(old, "approve")
         variant = propose("SECONDSLEFT", "先核对计时器起点，示例 <img> 应按文本展示")
         resolve(variant, "approve")
-        new = propose("secondsLeft", "同时检查起始时间非零时的倒计时")
+        summary = "同时检查起始时间非零时的倒计时"
+        earlier = propose("*", summary, run="r0002")
+        resolve(earlier, "approve")
+        resolve(earlier, "revert")
+        new = propose("secondsLeft", summary)
         broad = propose("*", "逐项核查测试原件")
         for keyword in ("seconds", "LEFT", "边界"):
             resolve(propose(keyword, "核对 " + keyword), "approve")
@@ -519,6 +523,34 @@ def knowledge_impact_view(browser, base, team, data):
                     "最多 5 条",
                 )
             )
+            history = modal.locator(".previousApproval")
+            assert "范围不同" in history.inner_text() and "r0002" in history.inner_text()
+            assert "核对第 2 份记录" not in modal.inner_text()
+            page.select_option("#knowledgeType", "procedure")
+            page.check("#verified")
+            compare_url = base + f"/api/runs/r0001/proposals/{new}?review=1&compare={earlier}"
+            button = history.locator("button")
+            if width == 390:
+                held = []
+                page.route(compare_url, lambda route: held.append(route), times=1)
+                with page.expect_request(compare_url):
+                    button.tap()
+                button.tap()
+                with page.expect_response(compare_url):
+                    held[0].continue_()
+                assert history.locator(".previousReport").is_hidden()
+            with page.expect_response(compare_url) as fetched:
+                button.tap()
+            assert fetched.value.request.method == "GET" and fetched.value.status == 200
+            history.locator("pre").wait_for()
+            assert "核对第 2 份记录" in history.inner_text() and not history.locator("img").count()
+            assert "核对第 1 份记录" in modal.inner_text()
+            assert page.locator("#approveIdea").is_disabled() and not page.is_checked("#verified")
+            assert page.evaluate("$('modal').scrollWidth <= $('modal').clientWidth")
+            button.tap()
+            assert not history.locator("pre").count() and page.locator("#approveIdea").is_enabled()
+            assert page.input_value("#knowledgeType") == "procedure" and not page.is_checked("#verified")
+            assert not writes and not errors
             warning = panel.locator(".knowledgeVariants")
             assert (
                 warning.locator("summary").inner_text() == "还有 1 条知识匹配相同标题"
@@ -620,5 +652,5 @@ def knowledge_impact_view(browser, base, team, data):
             page.close()
         resolve(broad, "reject")
     print(
-        "Knowledge review passed at 320/390/1366px: expiry notice, stale only on approval, selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, fresh approval 200"
+        "Knowledge review passed at 320/390/1366px: read-only comparison, late response, confirmation reset, expiry notice, stale only on approval, selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, fresh approval 200"
     )

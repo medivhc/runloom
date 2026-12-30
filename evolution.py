@@ -447,10 +447,37 @@ def knowledge_impact(q, p):
     return impact
 
 
-def pending_review(q, source, entry):
+def previous_approvals(q, p):
+    """Bound comparison to other runs of the same project's exact summary."""
+    if p["kind"] != "knowledge":
+        return []
+    entries = rows(
+        q,
+        """select p.id,p.source,p.scope,p.status,p.proof,p.updated,k.reviewed
+           from proposals p join knowledge_reviews k on k.entry=p.id
+           where p.project=? and p.kind='knowledge' and p.summary=? and p.source!=?
+             and p.status in ('active','stale','retired','superseded')
+           order by k.reviewed desc,p.id desc limit 3""",
+        p["project"], p["summary"], p["source"],
+    )
+    cutoff = knowledge_cutoff(datetime.now(timezone.utc))
+    for item in entries:
+        item["review_due"] = review_due(item["status"], item.pop("updated"), cutoff)
+    return entries
+
+
+def pending_review(q, source, entry, *, compare=None):
     p = q("select * from proposals where id=?", (entry,)).fetchone()
     check(p and p["status"] == "pending" and p["source"] == source,
           "待审提案已变化，请同步后重新核查")
+    if compare is not None:
+        # Recheck both sides under the same read, never substitute another report.
+        prior = next((x for x in previous_approvals(q, p) if x["id"] == compare), None)
+        check(prior, "未找到可对照的历史知识，请同步后重试", 404)
+        verified_proposal(q, p)
+        return dict(
+            review=review_snapshot(p), previous=prior, evidence=verified_proposal(q, prior)
+        )
     try:
         result = verified_proposal(q, p)
     except HTTPException as exc:
@@ -461,6 +488,7 @@ def pending_review(q, source, entry):
         return dict(review=review_snapshot(p), unavailable=exc.detail)
     if p["kind"] == "knowledge":
         result["impact"] = knowledge_impact(q, p)
+        result["previous"] = previous_approvals(q, p)
     return dict(result, review=review_snapshot(p))
 
 

@@ -695,6 +695,27 @@ dialog.wide {
   background: var(--bg);
   border-radius: 8px;
 }
+.previousApprovals {
+  background: var(--bg);
+  border-radius: 10px;
+  margin: 14px 0;
+  padding: 14px;
+  overflow-wrap: anywhere;
+}
+.previousApprovals > small, .previousApproval > small {
+  display: block;
+  margin: 6px 0;
+}
+.previousApproval {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  margin-top: 12px;
+}
+.previousReport {
+  margin-top: 10px;
+  border-left: 3px solid var(--brand);
+  padding-left: 10px;
+}
 .knowledgeImpact {
   background: var(--bg);
   margin: 12px 0;
