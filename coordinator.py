@@ -1,6 +1,7 @@
 """Least-privilege Runloom operator. Runs unattended or as an MCP stdio server."""
 
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 import sys
@@ -38,6 +39,23 @@ TRIAL_RULES = {
 }
 
 
+ATTEMPT_LIMIT = 8
+
+
+def summary_digest(text):
+    return hashlib.sha256(text.strip().encode()).hexdigest()
+
+
+def mixed_reviews(events):
+    return {
+        e["run"]
+        for e in events
+        if not e.get("invalid_report")
+        and "NOT_RUN" in e.get("signals", ())
+        and e["signals"][0] in ("CHANGES_REQUESTED", "TRIAGE")
+    }
+
+
 def suggestions(data):
     seen = {(p["source"], p["kind"]) for p in data["proposals"]}
     # Match proposal deduplication before spending one of the eight attempts.
@@ -50,7 +68,7 @@ def suggestions(data):
 
     def new_knowledge(event, summary):
         source = (event["run"], "knowledge")
-        key = (event["project"], hashlib.sha256(summary.strip().encode()).hexdigest())
+        key = (event["project"], summary_digest(summary))
         if source in seen or key in known:
             return False
         known.add(key)
@@ -64,12 +82,7 @@ def suggestions(data):
     }
     groups = defaultdict(dict)
     issues = {}
-    mixed_runs = {
-        e["run"]
-        for e in data["captures"]
-        if "NOT_RUN" in e.get("signals", ())
-        and e["signals"][0] in ("CHANGES_REQUESTED", "TRIAGE")
-    }
+    mixed_runs = mixed_reviews(data["captures"]) | data.get("other_mixed_runs", set())
     for event in data["captures"]:
         if event.get("invalid_report"):
             continue
@@ -80,13 +93,16 @@ def suggestions(data):
             and labels[0] not in ("CHANGES_REQUESTED", "TRIAGE")
             and new_knowledge(event, event["lesson"])
         ):
-            yield dict(
+            idea = dict(
                 run=event["run"],
                 n=event["n"],
                 kind="knowledge",
                 summary=event["lesson"],
                 scope="*",
             )
+            if data.get("guard_lessons"):
+                idea["automatic_lesson"] = True
+            yield idea
         # Keep the original experiment trigger independent of read-only labels.
         key = (event["project"], event["phase"])
         if event["signal"] in TRIAL_RULES and not event.get("backfilled"):
@@ -294,12 +310,18 @@ def plan(call, g):
     return send(draft(g["goal"]), "规则")
 
 
-def proposal_batch(data):
+def proposal_batch(data, *, reserved=()):
     """Spend at most eight attempts, reserving slots from this inbox snapshot."""
+    # Keep the server snapshot immutable. Treat earlier selections as pending
+    # for deduplication and capacity even if a later write hits a conflict.
+    if reserved:
+        data = dict(data, proposals=[*data["proposals"], *reserved])
     limit = data.get("pending_proposal_limit")
     projects = {event["run"]: event["project"] for event in data["captures"]}
     pending = Counter(p["project"] for p in data["proposals"] if p["status"] == "pending")
-    attempts = 0
+    attempts = len(reserved)
+    if attempts >= ATTEMPT_LIMIT:
+        return
     for idea in suggestions(data):
         project = projects[idea["run"]]
         if limit is not None and pending[project] >= limit:
@@ -308,8 +330,31 @@ def proposal_batch(data):
         pending[project] += 1
         attempts += 1
         yield idea
-        if attempts == 8:
+        if attempts == ATTEMPT_LIMIT:
             break
+
+
+def refreshed_batch(data, more):
+    """Re-evaluate pending slots and knowledge using the second snapshot."""
+    # A verified review can arrive between reads. Share its veto without
+    # folding backfilled reports into the first page's experiment sample.
+    first = dict(more, captures=data["captures"], other_mixed_runs=mixed_reviews(more["captures"]))
+    ideas = list(proposal_batch(first))
+    projects = {e["run"]: e["project"] for e in data["captures"]}
+    reserved = [
+        dict(
+            project=projects[i["run"]],
+            source=i["run"],
+            kind=i["kind"],
+            status="pending",
+            rule=i.get("rule"),
+            summary_sha256=summary_digest(i["summary"]) if i["kind"] == "knowledge" else None,
+        )
+        for i in ideas
+    ]
+    second = dict(more, other_mixed_runs=mixed_reviews(data["captures"]))
+    ideas.extend(proposal_batch(second, reserved=reserved))
+    return ideas
 
 
 def cycle(call=request):
@@ -321,9 +366,21 @@ def cycle(call=request):
             if e.code not in (409, 422):
                 raise
     ideas = list(proposal_batch(data))
-    if not ideas and data.get("can_backfill"):
-        data = call("agent/inbox", {"proposal_window": True, "backfill": True})
-        ideas = list(proposal_batch(data))
+    if len(ideas) < ATTEMPT_LIMIT and data.get("can_backfill"):
+        # PASS captures never participate in the supplementary query.
+        seen = [[e["run"], e["n"]] for e in data["captures"] if e["signal"] != "PASS"]
+        try:
+            more = call("agent/inbox", dict(
+                proposal_window=True, backfill=True, seen_captures=seen
+            ))
+        except (urllib.error.URLError, TimeoutError, ConnectionError, IncompleteRead) as exc:
+            # A failed optional read must not discard recent suggestions. Keep
+            # auth and request errors fatal, and never log response contents.
+            if not ideas or (isinstance(exc, urllib.error.HTTPError) and exc.code < 500):
+                raise
+            print("proposal backfill unavailable", type(exc).__name__, file=sys.stderr)
+        else:
+            ideas = refreshed_batch(data, more)
     for idea in ideas:
         try:
             call("evolution/propose", idea)
