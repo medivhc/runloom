@@ -468,6 +468,8 @@ def knowledge_impact_view(browser, base, team, data):
         earlier = propose("*", summary, run="r0002")
         resolve(earlier, "approve")
         resolve(earlier, "revert")
+        with sqlite3.connect(Path(data) / "state.db") as db:
+            db.execute("insert into injections values('r0000',?,'wrong')", (earlier,))
         new = propose("secondsLeft", summary)
         broad = propose("*", "逐项核查测试原件")
         for keyword in ("seconds", "LEFT", "边界"):
@@ -560,6 +562,9 @@ def knowledge_impact_view(browser, base, team, data):
             check_classification(modal)
             history = modal.locator(".previousApproval")
             assert "范围不同" in history.inner_text() and "r0002" in history.inner_text()
+            usage = history.locator(".previousUsage")
+            assert "曾被反馈有误" in usage.inner_text() and "有误 1" in usage.inner_text()
+            assert "反馈使用 0" in usage.inner_text() and "已归档 1 次" in usage.inner_text()
             assert "核对第 2 份记录" not in modal.inner_text()
             page.select_option("#knowledgeType", "procedure")
             page.select_option("#confidence", "verified")
@@ -584,6 +589,7 @@ def knowledge_impact_view(browser, base, team, data):
             history.locator("pre").wait_for()
             assert "核对第 2 份记录" in history.inner_text() and not history.locator("img").count()
             assert "核对第 1 份记录" in modal.inner_text()
+            assert "曾被反馈有误" in usage.inner_text()
             assert page.locator("#approveIdea").is_disabled() and not page.is_checked("#verified")
             assert page.evaluate("$('modal').scrollWidth <= $('modal').clientWidth")
             modal.evaluate("el => el.scrollTop = el.scrollHeight")

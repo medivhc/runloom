@@ -249,6 +249,15 @@ function knowledgeImpact(review, impact) {
   </div>`;
 }
 
+function previousUsage(data) {
+  if (!data) return "<small>暂无反馈统计</small>";
+  if (!data.assigned) return "<small>尚未分配给任何运行</small>";
+  const warning = data.wrong
+    ? '<p class="notice warn">曾被反馈有误，请核对新证据是否解决了原问题。</p>'
+    : "";
+  return impactSummary({kind: "knowledge", impact: data}) + warning;
+}
+
 function previousApprovals(review, previous) {
   if (!previous?.length) return "";
   return `<div class=previousApprovals>
@@ -260,6 +269,7 @@ function previousApprovals(review, previous) {
       return `<div class=previousApproval>
         <div>${knowledgeStatus(item)} ${changed ? '<span class="tag warn">范围不同</span>' : ""} ${scope}</div>
         <small>${fmt(item.reviewed)} 批准 · 来源运行 <code>${esc(item.source)}</code></small>
+        <div class=previousUsage></div>
         <button type=button aria-expanded="false">查看旧报告</button>
         <div class=previousReport hidden>
           <div role=status></div>
@@ -315,6 +325,8 @@ function bindKnowledgeReview(box, report) {
   buttons.forEach((button, index) => {
     const panel = button.nextElementSibling;
     const content = panel.querySelector("[role=status]");
+    const usage = button.parentElement.querySelector(".previousUsage");
+    usage.innerHTML = previousUsage(report.previous_usage?.[report.previous[index].id]);
     panel.querySelector("button").onclick = () => {
       closeReports();
       focusField(verified.disabled ? confidence : verified);
@@ -341,6 +353,7 @@ function bindKnowledgeReview(box, report) {
             proof?.entry !== ref.id || proof.source !== ref.source ||
             `${proof.n}:${proof.phase}:${proof.digest}` !== ref.proof)
           throw Error("提案或历史引用已变化，请同步后重新核查");
+        usage.innerHTML = previousUsage(result.usage);
         content.innerHTML = citedReport(proof);
       } catch (error) {
         if (current()) content.textContent = "无法核对旧报告 · " + error.message;

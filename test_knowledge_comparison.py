@@ -124,3 +124,56 @@ def test_only_three_most_recent_approved_sources_can_be_expanded(api):
             status=404,
             method="GET",
         )
+
+
+def test_review_distinguishes_missing_feedback_from_no_assignment(renewal):
+    post, _, _, ledger, old, _, _, current, path = renewal
+    empty = dict(assigned=0, archived=0, used=0, unused=0, wrong=0, unrated=0)
+    with sqlite3.connect(ledger) as db:
+        assert post(path, method="GET")["previous_usage"] == {old: empty}
+        db.execute("insert into injections values(?,?,null)", (current, old))
+        db.commit()
+        before = list(db.iterdump())
+        report = post(path, method="GET")
+        assert report["previous_usage"][old] == dict(empty, assigned=1, archived=1, unrated=1)
+        assert before == list(db.iterdump())
+    assert "previous_usage" not in post(path.split("?")[0], method="GET")
+
+
+def test_reapproval_feedback_is_per_entry_and_refreshes_on_expansion(api, tmp_path):
+    post, _, _ = api
+    original = complete(post)["run"]
+    old = propose(post, original, TEXT, "*")
+    approve(post, old)
+    used, unused, wrong, late = [complete(post)["run"] for _ in range(4)]
+    for run, vote in ((used, "used"), (unused, "unused"), (wrong, "wrong")):
+        post("evolution/feedback", "member", entry=old, run=run, feedback=vote)
+    second = propose(post, complete(post)["run"], TEXT, "*")
+    approve(post, second)
+    current = complete(post)["run"]
+    post("evolution/resolve", id=second, action="revert")
+    new = propose(post, current, TEXT, "*")
+    path = f"runs/{current}/proposals/{new}?review=1"
+    doc = post(path, method="GET")
+    counts = dict(assigned=4, archived=4, used=1, unused=1, wrong=1, unrated=1)
+    assert doc["previous_usage"] == {
+        old: counts,
+        second: dict(assigned=1, archived=1, used=0, unused=0, wrong=0, unrated=1),
+    }
+    assert all(run not in json.dumps(doc) for run in (used, unused, wrong, late))
+    post("evolution/feedback", "member", entry=old, run=late, feedback="wrong")
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        before = list(db.iterdump())
+        result = post(path + "&compare=" + old, method="GET")
+        assert result["usage"] == dict(counts, wrong=2, unrated=0)
+        assert result["previous"] == next(item for item in doc["previous"] if item["id"] == old)
+        assert result["review"] == doc["review"]
+        assert before == list(db.iterdump())
+
+
+def test_history_ignores_injections_from_another_project(renewal):
+    post, _, _, ledger, old, _, _, _, path = renewal
+    with sqlite3.connect(ledger) as db:
+        db.execute("insert into injections values('unrelated',?,'wrong')", (old,))
+        db.execute("insert into tasks values('elsewhere','other','other','S',5,null,'done','2025','unrelated')")
+    assert post(path, method="GET")["previous_usage"][old]["assigned"] == 0

@@ -256,7 +256,9 @@ def knowledge(q: Callable, key: str) -> dict:
         count(case when i.feedback='wrong' then 1 end) wrong,
         count(case when i.feedback='unused' then 1 end) unused,
         count(case when i.feedback is null then 1 end) unrated
-        from injections i join tasks t on t.run=i.run where i.entry=?""",
+        from injections i join tasks t on t.run=i.run
+        join proposals p on p.id=i.entry and p.project=t.project
+        where i.entry=?""",
         (key,),
     ).fetchone()
     return dict(row)
