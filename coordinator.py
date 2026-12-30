@@ -347,8 +347,16 @@ def cycle(call=request):
             )
             for i in ideas
         ]
-        more = call("agent/inbox", {"proposal_window": True, "backfill": True})
-        ideas.extend(proposal_batch(more, reserved=reserved))
+        try:
+            more = call("agent/inbox", {"proposal_window": True, "backfill": True})
+        except (urllib.error.URLError, TimeoutError) as exc:
+            # A failed optional read must not discard recent suggestions. Keep
+            # auth and request errors fatal, and never log response contents.
+            if not ideas or (isinstance(exc, urllib.error.HTTPError) and exc.code < 500):
+                raise
+            print("proposal backfill unavailable", type(exc).__name__, file=sys.stderr)
+        else:
+            ideas.extend(proposal_batch(more, reserved=reserved))
     for idea in ideas:
         try:
             call("evolution/propose", idea)

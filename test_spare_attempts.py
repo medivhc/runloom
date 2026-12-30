@@ -69,3 +69,29 @@ def test_first_page_conflicts_count_and_backfill_never_replans(q, monkeypatch):
     assert calls.count("agent/inbox") == 2
     assert calls.count("evolution/propose") == 8
     assert calls[-1] == "agent/report"
+
+
+@pytest.mark.parametrize("status, expected", [(503, True), (403, False)])
+def test_temporary_backfill_outage_preserves_first_batch_but_not_auth_failure(
+    q, status, expected
+):
+    event(q, "quiet", "earlier", 1)
+    routine(q, 300)
+    fresh(q, 0)
+    sent = []
+
+    def call(path, body=None):
+        if path == "agent/inbox" and body.get("backfill"):
+            raise HTTPError(path, status, "supplement unavailable", {}, None)
+        if path == "evolution/propose":
+            sent.append(body["run"])
+        return evolution.handle(q, "coordinator", path, body or {}, [])
+
+    if expected:
+        assert coordinator.cycle(call)["suggested"] == 1
+        assert sent == ["fresh-0"]
+        assert [p["run"] for p in tick(q)[1]] == ["earlier"]
+    else:
+        with pytest.raises(HTTPError) as error:
+            coordinator.cycle(call)
+        assert error.value.code == status and not sent
