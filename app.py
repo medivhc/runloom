@@ -201,10 +201,19 @@ def audit(q, a, e, d):
     q("insert into audit values(?,?,?,?)", (now(), a, e, d))
 
 
-def tasks(q) -> list[dict]:
+def tasks(q, *, inbox=False) -> list[dict]:
+    # Only completed direct dependencies can release a queued task. Keep the
+    # same order as the full queue without loading unrelated archived tasks.
+    where = ""
+    if inbox:
+        where = """where t.status='queued' or (t.status='done' and t.id in (
+            select dep from tasks where status='queued' and dep is not null
+        ))"""
     return rows(
         q,
-        "select t.* from tasks t left join queue_order o using(id) order by pos is null,pos,created desc",
+        "select t.* from tasks t left join queue_order o using(id) "
+        + where
+        + " order by pos is null,pos,created desc",
     )
 
 
@@ -543,8 +552,11 @@ def api(
             ts, rs, info = dashboard_history.run_page(q, b)
         elif pagination:
             ts, info = dashboard_history.page(q, *pagination)
+        elif op == "evolution/propose":
+            # propose() verifies the referenced run and capture directly.
+            ts = []
         else:
-            ts = tasks(q)
+            ts = tasks(q, inbox=op in ("agent/inbox", "agent/report"))
         if op in ("state", "queue", "run-history", "self/grant") and role == "owner":
             self_scope.annotate(q, ts, self_scope.current(q))
         if role == "coordinator" and op == "agent/report":
