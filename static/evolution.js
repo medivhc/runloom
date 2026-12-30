@@ -353,6 +353,7 @@ function bindKnowledgeReview(box, report) {
             proof?.entry !== ref.id || proof.source !== ref.source ||
             `${proof.n}:${proof.phase}:${proof.digest}` !== ref.proof)
           throw Error("提案或历史引用已变化，请同步后重新核查");
+        if (report.previous_usage) report.previous_usage[ref.id] = result.usage;
         usage.innerHTML = previousUsage(result.usage);
         content.innerHTML = citedReport(proof);
       } catch (error) {
@@ -362,7 +363,20 @@ function bindKnowledgeReview(box, report) {
   });
 }
 
-async function inspectIdea(id) {
+function correctionCounts(report) {
+  if (!report?.previous_usage) return;
+  return Object.fromEntries(report.previous.map(({id}) => [id, report.previous_usage[id]?.wrong]));
+}
+
+function correctionNotice(before, after) {
+  const ids = Object.keys(before);
+  if (ids.length !== Object.keys(after).length || ids.some((id) => !(id in after)))
+    return "本次未批准。历史知识列表已变化，请重新核查并确认。";
+  const total = (counts) => ids.reduce((n, id) => n + counts[id], 0);
+  return `本次未批准。历史知识的有误反馈从 ${total(before)} 次变为 ${total(after)} 次，请重新核查并确认。`;
+}
+
+async function inspectIdea(id, retry = null) {
   const p = state.evolution.proposals.find((x) => x.id === id);
   if (!owner || p?.status !== "pending") return;
   show(`<h3>核查${kinds[p.kind]}</h3><b>${esc(p.summary)}</b>
@@ -397,17 +411,30 @@ async function inspectIdea(id) {
   box.innerHTML = `${effect}${classify(p)}
     <p><small>${report.previous?.length ? "本次提案 · " : ""}${esc(p.project)} · 来源运行 ${esc(p.source)}</small></p>
     ${citedReport(report)}
+    ${retry ? '<p class="notice warn" role=alert tabindex="-1" id=correctionNotice></p>' : ""}
     ${previousApprovals(report.review, report.previous)}
     ${p.kind === "knowledge" ? '<button type=button id=correctConfidence hidden>返回修改置信度</button>' : ""}
     <p><label><input type=checkbox id=verified style="width:auto"> 已独立核对原始证据、隐私及变更范围</label></p>
     <div class=flex><button id=rejectIdea>拒绝</button>
     <button id=approveIdea class=main>批准${kinds[p.kind]}</button></div>`;
+  if (retry) {
+    $("knowledgeType").value = retry.category;
+    $("confidence").value = retry.confidence;
+  }
   if (p.kind === "knowledge") bindKnowledgeReview(box, report);
-  $("approveIdea").onclick = () => submitReview(box, report.review, "approve", report.impact);
+  if (retry) {
+    const notice = $("correctionNotice");
+    notice.textContent = correctionNotice(retry.counts, correctionCounts(report) || {});
+    notice.focus({preventScroll: true});
+    notice.scrollIntoView({block: "start"});
+  }
+  $("approveIdea").onclick = () => submitReview(box, report.review, "approve", report);
   $("rejectIdea").onclick = () => submitReview(box, report.review, "reject");
 }
 
-async function submitReview(box, review, action, impact, unavailable = false) {
+async function submitReview(box, review, action, report, unavailable = false) {
+  const impact = report?.impact;
+  const reviewedCorrections = correctionCounts(report);
   if (action === "approve" && !$("verified").checked)
     return alert("请先完成证据核查");
   if (action === "reject" && !confirm(unavailable
@@ -419,6 +446,7 @@ async function submitReview(box, review, action, impact, unavailable = false) {
       id: review.id, action, review, reject_unavailable: unavailable,
       replace: impact?.prior?.id, reviewed_replacement: impact?.prior,
       reviewed_variants: impact?.variants,
+      reviewed_corrections: reviewedCorrections,
       category: $("knowledgeType")?.value,
       confidence: $("confidence")?.value,
       verified: action === "approve",
@@ -428,6 +456,14 @@ async function submitReview(box, review, action, impact, unavailable = false) {
       await load();
     }
   } catch (error) {
+    if (error.conflict === "knowledge-corrections" && review.kind === "knowledge" &&
+        action === "approve" && box.isConnected && $("modal").open) {
+      return inspectIdea(review.id, {
+        counts: reviewedCorrections || {},
+        category: box.querySelector("#knowledgeType").value,
+        confidence: box.querySelector("#confidence").value,
+      });
+    }
     reviewFailure(box, error);
   }
 }

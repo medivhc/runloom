@@ -503,6 +503,22 @@ def verified_proposal(q, p):
     return result
 
 
+def check_reviewed_corrections(q, p, reviewed):
+    """Compare only the visible history and negative votes, under the write lock."""
+    current = {
+        item["id"]: goal_tracking.knowledge(q, item["id"])["wrong"]
+        for item in previous_approvals(q, p)
+    }
+    if not isinstance(reviewed, dict) or reviewed != current or any(
+        type(n) is not int for n in reviewed.values()
+    ):
+        raise HTTPException(
+            409,
+            "历史知识或纠错反馈已变化，请重新核查",
+            headers={"X-Runloom-Conflict": "knowledge-corrections"},
+        )
+
+
 def resolve(q, actor, b):
     p = q("select * from proposals where id=?", (b.get("id"),)).fetchone()
     check(p and p["author"] != actor, "不可自批或提案不存在")
@@ -566,6 +582,8 @@ def resolve(q, actor, b):
             "范围冲突，请明确选择替代条目 " + prev["id"] if prev
             else "待替代知识已撤回或到期，请同步后重新核查",
         )
+        if "reviewed_corrections" in b:
+            check_reviewed_corrections(q, p, b["reviewed_corrections"])
         check(not full, "知识预算已满")
         category = b.get("category", "pattern")
         confidence = b.get("confidence", "observed")
