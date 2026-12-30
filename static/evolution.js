@@ -176,7 +176,12 @@ function classify(p) {
     keys
       .map((k) => `<option value="${k}">${knowledgeLabels[k]}</option>`)
       .join("");
-  return `<div class=flex><label>类别<select id=knowledgeType>${options(["pattern", "fact", "decision", "anti-pattern", "procedure", "question"])}</select></label><label>置信度<select id=confidence>${options(["observed", "verified", "hypothesized"])}</select></label></div><small>开放问题须选未验证假设。核对适用范围后再批准。</small>`;
+  return `<div class=flex>
+    <label>类别<select id=knowledgeType>${options(["pattern", "fact", "decision", "anti-pattern", "procedure", "question"])}</select></label>
+    <label>置信度<select id=confidence aria-describedby=classificationHint>${options(["observed", "verified", "hypothesized"])}</select></label>
+  </div>
+  <small id=classificationHint>开放问题须选未验证假设。核对适用范围后再批准。</small>
+  <p id=classificationError class="notice danger" role=alert hidden>开放问题只能作为假设记录。请将置信度改为「未验证假设」，或重新选择类别。</p>`;
 }
 function reviewFailure(box, error) {
   if (!box.isConnected || !$("modal").open) return;
@@ -265,14 +270,35 @@ function previousApprovals(review, previous) {
   </div>`;
 }
 
-function bindComparisons(box, report) {
-  const buttons = box.querySelectorAll(".previousApproval > button");
-  if (!buttons.length) return;
+function bindKnowledgeReview(box, report) {
+  const category = box.querySelector("#knowledgeType");
+  const confidence = box.querySelector("#confidence");
+  const hint = box.querySelector("#classificationHint");
+  const error = box.querySelector("#classificationError");
+  const correct = box.querySelector("#correctConfidence");
   const verified = box.querySelector("#verified");
   const approve = box.querySelector("#approveIdea");
+  const buttons = box.querySelectorAll(".previousApproval > button");
+
   function updateApproval() {
-    approve.disabled = !verified.checked || report.impact.budget_full === true;
+    const invalid = category.value === "question" && confidence.value !== "hypothesized";
+    hint.hidden = invalid;
+    error.hidden = correct.hidden = !invalid;
+    confidence.setAttribute("aria-invalid", String(invalid));
+    confidence.setAttribute("aria-describedby", invalid ? error.id : hint.id);
+    verified.disabled = invalid || !!box.querySelector(".previousApproval > button[aria-expanded=true]");
+    approve.disabled = verified.disabled || !verified.checked || report.impact.budget_full === true;
   }
+  function resetConfirmation() {
+    verified.checked = false;
+    updateApproval();
+  }
+  function focusField(field) {
+    field.focus({preventScroll: true});
+    field.scrollIntoView({block: "center"});
+  }
+  correct.onclick = () => focusField(confidence);
+  category.onchange = confidence.onchange = resetConfirmation;
   verified.onchange = updateApproval;
   updateApproval();
 
@@ -284,25 +310,22 @@ function bindComparisons(box, report) {
       button.setAttribute("aria-expanded", "false");
       button.textContent = "查看旧报告";
     }
-    verified.checked = false;
-    verified.disabled = false;
-    updateApproval();
+    resetConfirmation();
   }
   buttons.forEach((button, index) => {
     const panel = button.nextElementSibling;
     const content = panel.querySelector("[role=status]");
     panel.querySelector("button").onclick = () => {
       closeReports();
-      verified.focus({preventScroll: true});
-      verified.scrollIntoView({block: "center"});
+      focusField(verified.disabled ? confidence : verified);
     };
     button.onclick = async () => {
       const open = button.getAttribute("aria-expanded") !== "true";
       closeReports();
       if (!open) return;
-      verified.disabled = true;
       const ref = report.previous[index];
       button.setAttribute("aria-expanded", "true");
+      updateApproval();
       button.textContent = "收起旧报告";
       panel.hidden = false;
       const loading = document.createTextNode("正在核对旧报告…");
@@ -362,11 +385,11 @@ async function inspectIdea(id) {
     <p><small>${report.previous?.length ? "本次提案 · " : ""}${esc(p.project)} · 来源运行 ${esc(p.source)}</small></p>
     ${citedReport(report)}
     ${previousApprovals(report.review, report.previous)}
+    ${p.kind === "knowledge" ? '<button type=button id=correctConfidence hidden>返回修改置信度</button>' : ""}
     <p><label><input type=checkbox id=verified style="width:auto"> 已独立核对原始证据、隐私及变更范围</label></p>
     <div class=flex><button id=rejectIdea>拒绝</button>
     <button id=approveIdea class=main>批准${kinds[p.kind]}</button></div>`;
-  $("approveIdea").disabled = report.impact?.budget_full === true;
-  bindComparisons(box, report);
+  if (p.kind === "knowledge") bindKnowledgeReview(box, report);
   $("approveIdea").onclick = () => submitReview(box, report.review, "approve", report.impact);
   $("rejectIdea").onclick = () => submitReview(box, report.review, "reject");
 }
@@ -377,7 +400,7 @@ async function submitReview(box, review, action, impact, unavailable = false) {
   if (action === "reject" && !confirm(unavailable
     ? "当前无法核实来源证据。确认拒绝这份提案？此操作会记录拒绝原因。"
     : "确认拒绝提案？")) return;
-  for (const control of box.querySelectorAll("button, #verified")) control.disabled = true;
+  for (const control of box.querySelectorAll("button, select, #verified")) control.disabled = true;
   try {
     await api("evolution/resolve", {
       id: review.id, action, review, reject_unavailable: unavailable,

@@ -401,6 +401,39 @@ def pending_review_view(browser, base, team, data):
     knowledge_impact_view(browser, base, team, data)
 
 
+def check_classification(modal):
+    """Correct both invalid confidence choices without losing the review."""
+    category = modal.locator("#knowledgeType")
+    confidence = modal.locator("#confidence")
+    verified = modal.locator("#verified")
+    approve = modal.locator("#approveIdea")
+    report = modal.locator("pre").first.inner_text()
+    verified.check()
+    assert approve.is_enabled()
+    category.select_option("question")
+    for value in ("observed", "verified"):
+        confidence.select_option(value)
+        assert category.input_value() == "question" and confidence.input_value() == value
+        assert confidence.get_attribute("aria-invalid") == "true"
+        assert "未验证假设" in modal.get_by_role("alert").inner_text()
+        assert verified.is_disabled() and not verified.is_checked()
+        assert approve.is_disabled() and modal.locator("#rejectIdea").is_enabled()
+        assert modal.locator("pre").first.inner_text() == report
+        assert modal.evaluate("el => el.scrollWidth <= el.clientWidth")
+    modal.get_by_role("button", name="返回修改置信度").tap()
+    assert modal.locator("#confidence:focus").count()
+    confidence.select_option("hypothesized")
+    assert not modal.get_by_role("alert").count()
+    assert verified.is_enabled() and not verified.is_checked() and approve.is_disabled()
+    verified.check()
+    assert approve.is_enabled()
+    category.select_option("pattern")
+    assert not verified.is_checked() and approve.is_disabled()
+    verified.check()
+    confidence.select_option("observed")
+    assert not verified.is_checked() and approve.is_disabled()
+
+
 def knowledge_impact_view(browser, base, team, data):
     """Inspect queued examples and a concurrent withdrawal on the test ledger."""
     with httpx.Client(
@@ -490,7 +523,7 @@ def knowledge_impact_view(browser, base, team, data):
                 assert not panel.get_by_role("status").count()
             else:
                 assert "1 条知识已超过 90 天" in panel.get_by_role("status").inner_text()
-            assert modal.locator("#approveIdea").is_enabled()
+            check_classification(modal)
             with sqlite3.connect(ledger) as db:
                 expected = "stale" if width == 1366 else "active"
                 assert db.execute(
@@ -524,6 +557,7 @@ def knowledge_impact_view(browser, base, team, data):
                     "最多 5 条",
                 )
             )
+            check_classification(modal)
             history = modal.locator(".previousApproval")
             assert "范围不同" in history.inner_text() and "r0002" in history.inner_text()
             assert "核对第 2 份记录" not in modal.inner_text()
@@ -559,6 +593,13 @@ def knowledge_impact_view(browser, base, team, data):
                 return rect.top >= dialog.top && rect.bottom <= dialog.bottom;
             }"""
             assert not button.evaluate(visible)
+            if width == 320:
+                page.select_option("#knowledgeType", "question")
+                assert page.locator("#confidence[aria-invalid=true]").count()
+                page.select_option("#knowledgeType", "procedure")
+                assert page.locator("#verified").is_disabled()
+                assert page.locator("#approveIdea").is_disabled()
+                modal.evaluate("el => el.scrollTop = el.scrollHeight")
             assert back.count() == 1 and back.evaluate(visible)
             if width == 1366:
                 back.press("Enter")
@@ -655,10 +696,14 @@ def knowledge_impact_view(browser, base, team, data):
                     and old not in panel.inner_text()
                 )
                 assert not page.is_checked("#verified")
+                page.select_option("#knowledgeType", "question")
+                page.select_option("#confidence", "hypothesized")
                 page.check("#verified")
                 with page.expect_response(url) as fresh:
                     page.tap("#approveIdea")
                 assert fresh.value.status == 200
+                assert fresh.value.request.post_data_json["category"] == "question"
+                assert fresh.value.request.post_data_json["confidence"] == "hypothesized"
                 assert (
                     fresh.value.request.post_data_json["reviewed_replacement"] is None
                 )
@@ -676,5 +721,5 @@ def knowledge_impact_view(browser, base, team, data):
             page.close()
         resolve(broad, "reject")
     print(
-        "Knowledge review passed at 320/390/1366px: read-only comparison, 100-line report return via touch and Enter, visible focus, late response, confirmation reset, expiry notice, stale only on approval, selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, fresh approval 200"
+        "Knowledge review passed at 320/390/1366px: inline classification with and without history, fresh confirmation, approved hypothesis, read-only comparison, 100-line report return via touch and Enter, visible focus, late response, confirmation reset, expiry notice, stale only on approval, selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, fresh approval 200"
     )
