@@ -268,7 +268,9 @@ function toggleTheme() {
     ? "dark"
     : "light";
 }
-function go(i) {
+function go(i, focusId = null) {
+  decisionFocus = i === 3 ? focusId : null;
+  decisionType = "all";
   if ($("extraTabs")) $("extraTabs").hidden = true;
   clearTimeout(runDelay);
   runBusy = false;

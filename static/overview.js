@@ -23,6 +23,20 @@ function projectCheck() {
   const [, sha, status, n, total] = m;
   return `<div class=check><div class=project><span class=symbol>${icon(6)}</span><div class=grow><b>${esc(state.web_policy.project)}</b><br><small>Web 回归测试</small></div><span class="tag ${status === "PASS" ? "ok" : "warn"}"><i class=dot></i>${{ PASS: "全部通过", FAIL: "未通过", PARTIAL: "部分通过" }[status]}</span></div><div class=flex><span><span class=score>${n}</span> <small>/ ${total} 项通过</small></span><b>${+((100 * n) / total).toFixed(1)}%</b></div><div class=bars><div style="width:${(100 * n) / total}%"></div></div><div class=flex><small>提交 <code>${sha}</code></small><small>${sourceAge(s.at)} · 采集于 ${fmt(s.at)}</small></div></div>`;
 }
+function pendingPreview(d) {
+  const item = d.goal || d.proposal || state.tasks.find((t) => t.run === d.run);
+  const context = d.run
+    ? `${esc(item?.project)} · 运行 <code>${esc(d.run)}</code>`
+    : esc(item?.project);
+  const age = d.goal ? "<small>待办起始时间未知</small>" : decisionWait(d.created || d.proposal?.created);
+  const action = d.run
+    ? `<button onclick="details('${d.run}')">查看证据</button>`
+    : '<button onclick="go(3)">核查</button>';
+  return `<div class=row><div class=grow><small>${context}</small>
+    ${d.run ? "<div><strong>" + esc(item?.title) + "</strong></div>" : ""}
+    <div>${esc(d.reason)}</div>${age}</div>${action}</div>`;
+}
+
 function overview() {
   const next = Q.find((t) => !wait(t));
   const active = R.slice(0, 3)
@@ -41,14 +55,10 @@ function overview() {
     metrics() +
     quotaPanel() +
     `<div class=cols><div>${panel("项目测试", projectCheck(), 6, "查看项目")}${panel("任务队列", active + (next ? "<div class=row><small>按依赖筛选的下一项</small></div>" + row(next) : empty(Q.length ? "任务等待依赖" : "暂无待派发任务", Q.length ? "前置任务完成后可派发" : $("add").hidden ? "等待团队提交任务" : '<button class=link onclick="createTask()">创建任务 →</button>')), 1, "管理队列")}</div><div>${panel(
-      "待我决策",
+      owner ? "待我决策" : "待负责人决策",
       D.length
         ? D.slice(0, 3)
-            .map((d) =>
-              d.goal || d.proposal
-                ? `<div class=row><div class=grow>${esc(d.reason)} ${decisionWait(d.created || d.proposal?.created || d.goal?.created)}</div><button onclick="go(3)">核查</button></div>`
-                : `<div class=row><div class=grow>${esc(d.reason)} ${decisionWait(d.created || d.proposal?.created || d.goal?.created)}</div><button onclick="details('${d.run}')">查看证据</button></div>`,
-            )
+            .map(pendingPreview)
             .join("")
         : '<div class=row><span class="symbol ok">' +
             icon(8) +

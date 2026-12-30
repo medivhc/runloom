@@ -458,7 +458,7 @@ def live_run(q, run_id: str) -> dict:
         run_id,
     )
     r["pending"] = rows(
-        q, "select reason,target from decisions where run=? and choice is null", run_id
+        q, "select id,reason,target from decisions where run=? and choice is null", run_id
     )
     r["paused"] = bool(
         q(
