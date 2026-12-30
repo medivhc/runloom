@@ -597,7 +597,7 @@ def subject(title):
     return first if len(first) <= 90 else first[:89] + "…"
 
 
-def signal_rows(q, limit, automatic, backfill):
+def signal_rows(q, limit, automatic, backfill, seen=None):
     source = """
         from captures c join tasks t on c.run=t.run join runs r on r.id=t.run
         where (c.signal!='PASS' or c.phase='evidence')"""
@@ -614,7 +614,17 @@ def signal_rows(q, limit, automatic, backfill):
     if backfill:
         # Rank small capture references, never entire report histories. Preserve
         # unseen-project priority, then take turns within each priority group.
-        first = "select c.rowid as id,t.project,c.signal" + eligible + order
+        if seen is None:  # Older clients do not send their first page.
+            first = "select c.rowid as id,t.project,c.signal" + eligible + order
+            params = (LIMIT, limit)
+        else:
+            # A project can fill up or reopen between requests. Recomputing
+            # page one would then exclude records the client never received.
+            first = """select c.rowid as id,t.project,c.signal from json_each(?) ref
+                join captures c on c.run=json_extract(ref.value,'$[0]')
+                    and c.n=json_extract(ref.value,'$[1]')
+                join tasks t on t.run=c.run"""
+            params = (json.dumps(seen),)
         sql = (
             "with recent as (" + first + """), ranked as (
                 select c.rowid as id, c.at,
@@ -629,7 +639,7 @@ def signal_rows(q, limit, automatic, backfill):
             join tasks t on c.run=t.run join runs r on r.id=t.run
             order by p.seen,p.position,p.at desc,p.id"""
         )
-        return q(sql, (LIMIT, limit, LIMIT, limit)), set()
+        return q(sql, (*params, LIMIT, limit)), set()
 
     # Only the original unfiltered sample may trigger workflow experiments.
     recent = {r[0] for r in q("select c.rowid" + source + order, (limit,))}
@@ -662,8 +672,8 @@ def mixed_lesson_runs(q, histories):
     return mixed
 
 
-def signals(q, *, panel=False, automatic=False, backfill=False):
-    records, recent = signal_rows(q, 80 if panel else CAPTURE_LIMIT, automatic, backfill)
+def signals(q, *, panel=False, automatic=False, backfill=False, seen=None):
+    records, recent = signal_rows(q, 80 if panel else CAPTURE_LIMIT, automatic, backfill, seen)
     data = []
     histories = {}
     for row in records:
@@ -719,7 +729,7 @@ def proposal_refs(q, automatic):
     return refs
 
 
-def inbox(q, ts, *, automatic=False, backfill=False):
+def inbox(q, ts, *, automatic=False, backfill=False, seen=None):
     # No raw reports, secrets, or command lines are needed by the unattended operator.
     queue = [
         {k: t[k] for k in ("id", "project", "grade", "dep", "title")}
@@ -753,7 +763,7 @@ def inbox(q, ts, *, automatic=False, backfill=False):
             q,
             "select t.project,r.id,r.phase,r.started from runs r join tasks t on r.id=t.run where t.status='running'",
         ),
-        captures=signals(q, automatic=automatic, backfill=backfill),
+        captures=signals(q, automatic=automatic, backfill=backfill, seen=seen),
         proposals=proposal_refs(q, automatic),
         rules=RULES,
     )
@@ -793,7 +803,20 @@ def handle(q, actor, op, b, ts):
     check(role == "coordinator", "需要协调者身份", 403)
     if op == "agent/inbox":
         automatic = b.get("proposal_window") is True
-        return inbox(q, ts, automatic=automatic, backfill=automatic and b.get("backfill") is True)
+        backfill = automatic and b.get("backfill") is True
+        seen = b.get("seen_captures")
+        if "seen_captures" in b:
+            check(
+                backfill and isinstance(seen, list) and len(seen) <= CAPTURE_LIMIT
+                and all(
+                    isinstance(ref, list) and len(ref) == 2
+                    and isinstance(ref[0], str) and 0 < len(ref[0]) <= 128
+                    and type(ref[1]) is int and 0 < ref[1] < 2**63
+                    for ref in seen
+                ),
+                "补读引用无效", 422,
+            )
+        return inbox(q, ts, automatic=automatic, backfill=backfill, seen=seen)
     if op == "agent/evidence":
         check(
             isinstance(b.get("run"), str) and type(b.get("n")) is int,

@@ -1,6 +1,7 @@
 """Least-privilege Runloom operator. Runs unattended or as an MCP stdio server."""
 
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 import sys
@@ -45,6 +46,16 @@ def summary_digest(text):
     return hashlib.sha256(text.strip().encode()).hexdigest()
 
 
+def mixed_reviews(events):
+    return {
+        e["run"]
+        for e in events
+        if not e.get("invalid_report")
+        and "NOT_RUN" in e.get("signals", ())
+        and e["signals"][0] in ("CHANGES_REQUESTED", "TRIAGE")
+    }
+
+
 def suggestions(data):
     seen = {(p["source"], p["kind"]) for p in data["proposals"]}
     # Match proposal deduplication before spending one of the eight attempts.
@@ -71,12 +82,7 @@ def suggestions(data):
     }
     groups = defaultdict(dict)
     issues = {}
-    mixed_runs = {
-        e["run"]
-        for e in data["captures"]
-        if "NOT_RUN" in e.get("signals", ())
-        and e["signals"][0] in ("CHANGES_REQUESTED", "TRIAGE")
-    }
+    mixed_runs = mixed_reviews(data["captures"]) | data.get("other_mixed_runs", set())
     for event in data["captures"]:
         if event.get("invalid_report"):
             continue
@@ -325,6 +331,29 @@ def proposal_batch(data, *, reserved=()):
             break
 
 
+def refreshed_batch(data, more):
+    """Re-evaluate pending slots and knowledge using the second snapshot."""
+    # A verified review can arrive between reads. Share its veto without
+    # folding backfilled reports into the first page's experiment sample.
+    first = dict(more, captures=data["captures"], other_mixed_runs=mixed_reviews(more["captures"]))
+    ideas = list(proposal_batch(first))
+    projects = {e["run"]: e["project"] for e in data["captures"]}
+    reserved = [
+        dict(
+            project=projects[i["run"]],
+            source=i["run"],
+            kind=i["kind"],
+            status="pending",
+            rule=i.get("rule"),
+            summary_sha256=summary_digest(i["summary"]) if i["kind"] == "knowledge" else None,
+        )
+        for i in ideas
+    ]
+    second = dict(more, other_mixed_runs=mixed_reviews(data["captures"]))
+    ideas.extend(proposal_batch(second, reserved=reserved))
+    return ideas
+
+
 def cycle(call=request):
     data = call("agent/inbox", {"proposal_window": True})
     for g in data["goals"][:8]:
@@ -335,28 +364,20 @@ def cycle(call=request):
                 raise
     ideas = list(proposal_batch(data))
     if len(ideas) < ATTEMPT_LIMIT and data.get("can_backfill"):
-        projects = {e["run"]: e["project"] for e in data["captures"]}
-        reserved = [
-            dict(
-                project=projects[i["run"]],
-                source=i["run"],
-                kind=i["kind"],
-                status="pending",
-                rule=i.get("rule"),
-                summary_sha256=summary_digest(i["summary"]) if i["kind"] == "knowledge" else None,
-            )
-            for i in ideas
-        ]
+        # PASS captures never participate in the supplementary query.
+        seen = [[e["run"], e["n"]] for e in data["captures"] if e["signal"] != "PASS"]
         try:
-            more = call("agent/inbox", {"proposal_window": True, "backfill": True})
-        except (urllib.error.URLError, TimeoutError) as exc:
+            more = call("agent/inbox", dict(
+                proposal_window=True, backfill=True, seen_captures=seen
+            ))
+        except (urllib.error.URLError, TimeoutError, ConnectionError, IncompleteRead) as exc:
             # A failed optional read must not discard recent suggestions. Keep
             # auth and request errors fatal, and never log response contents.
             if not ideas or (isinstance(exc, urllib.error.HTTPError) and exc.code < 500):
                 raise
             print("proposal backfill unavailable", type(exc).__name__, file=sys.stderr)
         else:
-            ideas.extend(proposal_batch(more, reserved=reserved))
+            ideas = refreshed_batch(data, more)
     for idea in ideas:
         try:
             call("evolution/propose", idea)
