@@ -1,5 +1,6 @@
 """Least-privilege Runloom operator. Runs unattended or as an MCP stdio server."""
 
+import hashlib
 import json
 import os
 import sys
@@ -7,7 +8,7 @@ import time
 import urllib.request
 import urllib.error
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from go_review import credential
 
 
@@ -39,6 +40,23 @@ TRIAL_RULES = {
 
 def suggestions(data):
     seen = {(p["source"], p["kind"]) for p in data["proposals"]}
+    # Match proposal deduplication before spending one of the eight attempts.
+    # A different scope cannot create a second pending/active copy either.
+    known = {
+        (p["project"], p["summary_sha256"])
+        for p in data["proposals"]
+        if p.get("summary_sha256")
+    }
+
+    def new_knowledge(event, summary):
+        source = (event["run"], "knowledge")
+        key = (event["project"], hashlib.sha256(summary.strip().encode()).hexdigest())
+        if source in seen or key in known:
+            return False
+        known.add(key)
+        seen.add(source)
+        return True
+
     active = {
         (p["project"], p["rule"])
         for p in data["proposals"]
@@ -60,7 +78,7 @@ def suggestions(data):
             event.get("lesson")
             and event["run"] not in mixed_runs
             and labels[0] not in ("CHANGES_REQUESTED", "TRIAGE")
-            and (event["run"], "knowledge") not in seen
+            and new_knowledge(event, event["lesson"])
         ):
             yield dict(
                 run=event["run"],
@@ -69,10 +87,9 @@ def suggestions(data):
                 summary=event["lesson"],
                 scope="*",
             )
-            seen.add((event["run"], "knowledge"))
         # Keep the original experiment trigger independent of read-only labels.
         key = (event["project"], event["phase"])
-        if event["signal"] in TRIAL_RULES:
+        if event["signal"] in TRIAL_RULES and not event.get("backfilled"):
             groups[(*key, event["signal"])].setdefault(event["run"], event)
         if labels[0] in TRIAL_RULES or labels[0] == "TRIAGE":
             issues.setdefault((*key, labels), event)
@@ -122,8 +139,7 @@ def suggestions(data):
             goal = f"{goal}（关联 {subject}{source}）"
         if ticket:
             lesson = scope + " · " + lesson
-        if (e["run"], "knowledge") not in seen:
-            seen.add((e["run"], "knowledge"))
+        if new_knowledge(e, lesson):
             yield dict(**ref, kind="knowledge", summary=lesson, scope=scope)
         if (e["run"], "task") not in seen:
             seen.add((e["run"], "task"))
@@ -278,15 +294,37 @@ def plan(call, g):
     return send(draft(g["goal"]), "规则")
 
 
+def proposal_batch(data):
+    """Spend at most eight attempts, reserving slots from this inbox snapshot."""
+    limit = data.get("pending_proposal_limit")
+    projects = {event["run"]: event["project"] for event in data["captures"]}
+    pending = Counter(p["project"] for p in data["proposals"] if p["status"] == "pending")
+    attempts = 0
+    for idea in suggestions(data):
+        project = projects[idea["run"]]
+        if limit is not None and pending[project] >= limit:
+            continue
+        # Even a concurrent rejection costs an attempt. Refresh on the next cycle.
+        pending[project] += 1
+        attempts += 1
+        yield idea
+        if attempts == 8:
+            break
+
+
 def cycle(call=request):
-    data = call("agent/inbox")
+    data = call("agent/inbox", {"proposal_window": True})
     for g in data["goals"][:8]:
         try:
             plan(call, g)
         except urllib.error.HTTPError as e:
             if e.code not in (409, 422):
                 raise
-    for idea in list(suggestions(data))[:8]:
+    ideas = list(proposal_batch(data))
+    if not ideas and data.get("can_backfill"):
+        data = call("agent/inbox", {"proposal_window": True, "backfill": True})
+        ideas = list(proposal_batch(data))
+    for idea in ideas:
         try:
             call("evolution/propose", idea)
         except urllib.error.HTTPError as e:
