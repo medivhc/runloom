@@ -695,6 +695,20 @@ dialog.wide {
   background: var(--bg);
   border-radius: 8px;
 }
+.correctionLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.correctionLinks button {
+  min-height: 44px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.previousApproval > button:focus {
+  outline: 2px solid var(--brand);
+  outline-offset: 3px;
+}
 .previousApprovals {
   background: var(--bg);
   border-radius: 10px;
