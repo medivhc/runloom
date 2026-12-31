@@ -409,6 +409,58 @@ def pending_review_view(browser, base, team, data):
         "Owner review passed at 320/1366px: offline actions blocked, altered text hidden, cancel/confirm unavailable rejection, late response isolated, stale approval 409, no enqueue"
     )
     knowledge_impact_view(browser, base, team, data)
+    followup_view(browser, base, team, data)
+
+
+def followup_view(browser, base, team, data):
+    """The original proposal stays queued even after its linked task starts."""
+    with httpx.Client(base_url=base + "/api/", trust_env=False) as client:
+        entry = client.post(
+            "evolution/propose",
+            headers={"Authorization": "Bearer " + team["member"]},
+            json=dict(kind="task", run="r0001", n=2, summary="核对后续执行进度"),
+        ).raise_for_status().json()
+        client.post(
+            "evolution/resolve",
+            headers={"Authorization": "Bearer " + team["owner"]},
+            json=dict(id=entry, action="approve", verified=True),
+        ).raise_for_status()
+    page = browser.new_page(viewport={"width": 320, "height": 844}, has_touch=True)
+    page.set_default_timeout(6500)
+    page.goto(base)
+    page.fill("#auth input", team["owner"])
+    page.tap("#auth button")
+    page.wait_for_function("() => !!state?.history_page")
+    page.evaluate("go(8)")
+    record = page.locator(f'button[data-decision="{entry}"]')
+    record.wait_for()
+    requests = []
+    page.on("request", lambda req: requests.append((req.method, req.url)))
+    record.tap()
+    box = page.locator("#proposalDecision")
+    box.get_by_text("等待领取", exact=True).wait_for()
+    assert not box.locator("[data-followup-run]").count()
+    with sqlite3.connect(Path(data) / "state.db") as db:
+        task, = db.execute("select task from proposals where id=?", (entry,)).fetchone()
+        assert task in box.inner_text()
+        db.execute("delete from queue_order where id=?", (task,))
+        db.execute("update tasks set status='running',run='follow49' where id=?", (task,))
+        db.execute("insert into runs values('follow49',?,'grill','worker','test',null,'[]')", (task,))
+        db.commit()
+        before = list(db.iterdump())
+        box.get_by_text("重新核实", exact=True).tap()
+        button = box.locator("[data-followup-run]")
+        button.wait_for()
+        assert "执行中" in box.inner_text() and "制定规格" in box.inner_text()
+        assert button.get_attribute("data-followup-run") == "follow49"
+        assert page.evaluate("$('modal').scrollWidth <= $('modal').clientWidth")
+        assert before == list(db.iterdump())
+    button.tap()
+    page.locator("#runView h4").filter(has_text="核对后续执行进度").wait_for()
+    assert requests[-1] == ("GET", base + "/api/runs/follow49")
+    assert all(method == "GET" for method, _ in requests)
+    page.close()
+    print("Proposal follow-up passed at 320px: queued, refreshed, opened exact run, GET only")
 
 
 def check_classification(modal):

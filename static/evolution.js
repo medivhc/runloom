@@ -514,7 +514,25 @@ function showProposalDecision(button) {
   bindStatusLookup($("proposalDecision"), p, state.actor).click();
 }
 
-function decisionSummary(data) {
+function followupSummary(item, expectedId) {
+  if (!item || (expectedId && expectedId !== item.id) || !Object.hasOwn(labels, item.status))
+    return '<p class="notice warn">无法核实关联的改进任务，请返回并同步。</p>';
+  let label = labels[item.status];
+  if (item.status === "queued") label = item.run ? "重新排队" : "等待领取";
+  if (item.status === "running" && !item.claimed) label = "等待领取下一阶段";
+  const active = item.status === "running" && item.claimed;
+  const stage = ["done", "dropped"].includes(item.status) ? "" : `<br>阶段　${phaseName(item.phase)}`;
+  const worker = item.worker
+    ? `<br>${active ? "执行机" : "最近执行机"}　${esc(item.worker)}` : "";
+  const run = item.run
+    ? `${stage}${worker}<br>
+       <button type=button class=link data-followup-run="${esc(item.run)}">查看运行 ${esc(item.run)} ↗</button>`
+    : "";
+  return `<div class=learning><b>改进任务</b> <span class=tag>${label}</span>
+    <br>任务编号　<code>${esc(item.id)}</code>${run}</div>`;
+}
+
+function decisionSummary(data, expectedId) {
   const tag = data.review_due ? '<span class="tag warn">已到期 · 待复核</span>' : statusTag(data.status);
   const decision = data.decision;
   const action = data.status === "rejected" ? "reject" : "approve";
@@ -523,6 +541,8 @@ function decisionSummary(data) {
     ? `原审批结果　${action === "approve" ? "批准" : "拒绝"}<br>审批人　${esc(decision.actor)}
        <br>审批时间　${fmt(decision.at)}`
     : "无法核实原审批记录。";
+  if (data.review.kind === "task" && data.status === "queued")
+    return `提案处理　${tag}${followupSummary(data.followup, expectedId)}${record}`;
   return `当前状态　${tag}<br><br>${record}`;
 }
 
@@ -560,7 +580,11 @@ function bindStatusLookup(box, review, actor) {
       if (data.status === "pending") {
         result.textContent = "当前仍待审核。原请求可能还在处理，请稍后再核实。";
       } else if (data.status === "rejected" || allowed[review.kind]?.includes(data.status)) {
-        result.innerHTML = decisionSummary(data);
+        result.innerHTML = decisionSummary(data, review.task);
+        const openRun = result.querySelector("[data-followup-run]");
+        if (openRun) openRun.onclick = () => {
+          if (openRun.isConnected && current()) details(openRun.dataset.followupRun);
+        };
       } else {
         result.textContent = "无法核实当前状态，请返回并同步。";
       }

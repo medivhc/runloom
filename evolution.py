@@ -495,6 +495,24 @@ def original_decision(q, p):
     return dict(action="reject" if rejected else "approve", actor=actor, at=record["at"])
 
 
+def proposal_followup(q, p):
+    """Read the linked task and its exact run without loading reports or exposing leases."""
+    row = q(
+        """select t.id,t.status,t.run,r.phase,r.worker,r.lease is not null as claimed
+           from tasks t left join runs r on r.id=t.run and r.task=t.id
+           where t.id=? and t.project=? and t.title=? and t.grade='M'""",
+        (p["task"], p["project"], p["summary"]),
+    ).fetchone()
+    if not row:
+        return None
+    task = dict(id=row["id"], status=row["status"], run=row["run"])
+    if row["run"] is None:
+        return task if row["status"] in ("queued", "dropped") else None
+    if not row["phase"] or row["run"] == p["source"]:
+        return None
+    return dict(task, phase=row["phase"], worker=row["worker"], claimed=bool(row["claimed"]))
+
+
 def proposal_status(q, source, entry):
     """Return current proposal metadata, never an acknowledgement of a particular write."""
     p = q("select * from proposals where id=? and source=?", (entry, source)).fetchone()
@@ -505,6 +523,8 @@ def proposal_status(q, source, entry):
     result = dict(review=review_snapshot(p), status=p["status"], review_due=due)
     if p["status"] != "pending":
         result["decision"] = original_decision(q, p)
+    if p["kind"] == "task" and p["status"] == "queued":
+        result["followup"] = proposal_followup(q, p)
     return result
 
 
