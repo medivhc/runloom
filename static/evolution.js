@@ -183,13 +183,25 @@ function classify(p) {
   <small id=classificationHint>开放问题须选未验证假设。核对适用范围后再批准。</small>
   <p id=classificationError class="notice danger" role=alert hidden>开放问题只能作为假设记录。请将置信度改为「未验证假设」，或重新选择类别。</p>`;
 }
-function reviewFailure(box, error) {
+function reviewFailure(box, error, retryRead) {
   if (!box.isConnected || !$("modal").open) return;
-  const message = error instanceof TypeError
-    ? "无法连接服务，请检查网络并同步提案状态。"
-    : error.message;
+  const offline = error instanceof TypeError;
+  const message = offline ? "无法连接服务，请检查网络并同步提案状态。" : error.message;
   box.innerHTML = `<p role=alert>${esc(message)}</p>
     <button onclick="modal.close();load()">返回并同步</button>`;
+  if (offline && retryRead) {
+    const alert = box.querySelector("[role=alert]");
+    alert.textContent = "本次未批准。无法读取最新纠错记录。网络恢复后可重新读取，保留本次类别和置信度。";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "main";
+    button.textContent = "重新读取核查资料";
+    button.onclick = () => {
+      if (button.isConnected && $("modal").open) retryRead();
+    };
+    alert.after(button);
+    button.focus();
+  }
 }
 
 function knowledgeVariants(variants) {
@@ -407,18 +419,32 @@ function correctionNotice(before, after) {
   return `本次未批准。历史知识的有误反馈从 ${total(before)} 次变为 ${total(after)} 次，请重新核查并确认。`;
 }
 
-async function inspectIdea(id, retry = null) {
+function inspectIdea(id) {
   const p = state.evolution.proposals.find((x) => x.id === id);
   if (!owner || p?.status !== "pending") return;
   show(`<h3>核查${kinds[p.kind]}</h3><b>${esc(p.summary)}</b>
-    <div id=proposalReview><p role=status>正在核对提案与来源报告…</p></div>`);
-  const box = $("proposalReview");
+    <div id=proposalReview></div>`);
+  return loadReview($("proposalReview"), p);
+}
+
+async function loadReview(box, p, retry = null) {
+  // After a conflict p is the original review snapshot, not a refreshed list row.
+  function checkPending() {
+    if (!retry) return;
+    const row = state.evolution?.proposals.find((x) => x.id === p.id);
+    if (!owner || state.actor !== retry.actor || row?.status !== "pending" ||
+        Object.entries(p).some(([key, value]) => row[key] !== value))
+      throw Error("待审提案已变化，请同步后重新核查");
+  }
+  box.innerHTML = '<p role=status>正在核对提案与来源报告…</p>';
   let report;
   try {
     if (!p.source) throw Error("来源引用不完整，无法核查");
+    checkPending();
     report = await readProposal(p, true);
+    checkPending();
   } catch (error) {
-    return reviewFailure(box, error);
+    return reviewFailure(box, error, retry && (() => loadReview(box, p, retry)));
   }
   if (!box.isConnected || !$("modal").open) return;
   if (report.unavailable) {
@@ -463,6 +489,7 @@ async function inspectIdea(id, retry = null) {
 }
 
 async function submitReview(box, review, action, report, unavailable = false) {
+  const actor = state.actor;
   const impact = report?.impact;
   const reviewedCorrections = correctionCounts(report);
   if (action === "approve" && !$("verified").checked)
@@ -488,7 +515,8 @@ async function submitReview(box, review, action, report, unavailable = false) {
   } catch (error) {
     if (error.conflict === "knowledge-corrections" && review.kind === "knowledge" &&
         action === "approve" && box.isConnected && $("modal").open) {
-      return inspectIdea(review.id, {
+      return loadReview(box, review, {
+        actor,
         counts: reviewedCorrections || {},
         category: box.querySelector("#knowledgeType").value,
         confidence: box.querySelector("#confidence").value,

@@ -305,6 +305,7 @@ def pending_review_view(browser, base, team, data):
         one.tap()
         box.get_by_role("alert").wait_for()
         assert "检查网络" in box.inner_text()
+        assert not box.get_by_role("button", name="重新读取核查资料").count()
         assert not box.locator("pre, #verified, #approveIdea, #rejectIdea, #rejectUnavailable").count()
         assert not errors and not writes
         modal.get_by_text("关闭", exact=True).tap()
@@ -660,6 +661,16 @@ def knowledge_impact_view(browser, base, team, data):
             assert page.evaluate("$('modal').scrollWidth <= $('modal').clientWidth")
             assert not errors and not writes
             url = base + "/api/evolution/resolve"
+            if width == 320:
+                # A lost submission has no known result. Never offer the conflict retry.
+                page.route(url, lambda route: route.abort("internetdisconnected"), times=1)
+                page.check("#verified")
+                page.tap("#approveIdea")
+                modal.get_by_role("alert").wait_for()
+                assert "同步提案状态" in modal.inner_text()
+                assert not modal.get_by_role("button", name="重新读取核查资料").count()
+                assert not modal.locator("#approveIdea, #rejectIdea, #verified").count()
+                assert writes == [url] and not errors
             if width == 390:
                 page.check("#verified")
                 parallel = [
@@ -719,10 +730,27 @@ def knowledge_impact_view(browser, base, team, data):
                     db.execute("insert into injections values('r0003',?,'wrong')", (earlier,))
                     db.commit()
                     before = list(db.iterdump())
+                    # Lose the automatic refresh and one explicit retry after the 409.
+                    refresh = base + f"/api/runs/r0001/proposals/{new}?review=1"
+                    page.route(refresh, lambda route: route.abort("internetdisconnected"), times=2)
                     with page.expect_response(url) as stale:
                         page.tap("#approveIdea")
                     assert stale.value.status == 409
                     assert stale.value.request.post_data_json["reviewed_corrections"] == {earlier: 1, stable: 0}
+                    retry = modal.get_by_role("button", name="重新读取核查资料")
+                    modal.get_by_role("alert").wait_for()
+                    assert retry.count() == 1 and "本次未批准" in modal.inner_text()
+                    assert not modal.locator("#approveIdea, #rejectIdea, #verified, pre").count()
+                    with page.expect_event("requestfailed", predicate=lambda req: req.url == refresh) as failed:
+                        retry.tap()
+                    assert failed.value.method == "GET"
+                    retry.wait_for()
+                    assert retry.evaluate("el => el === document.activeElement")
+                    assert writes == [url, url] and before == list(db.iterdump())
+                    with page.expect_response(refresh) as restored:
+                        retry.press("Enter")
+                    assert restored.value.request.method == "GET" and restored.value.status == 200
+                    print("Knowledge conflict recovered over GET after two failed reads. No automatic approval.")
                     modal.locator("#correctionNotice").wait_for()
                     assert "从 1 次变为 2 次" in modal.locator("#correctionNotice").inner_text()
                     jump = modal.locator(".correctionLinks button")
