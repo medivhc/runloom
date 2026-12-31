@@ -509,7 +509,8 @@ def api(
     )
     path = op.split("/")
     source_read = (
-        len(path) == 4 and path[0] == "runs" and path[2] in ("knowledge", "proposals")
+        len(path) == 4 and path[0] == "runs"
+        and path[2] in ("knowledge", "proposals", "proposal-status")
     )
     with db(sweep=not source_read, enforce_policy=True) as q:
         if op.startswith("runs/"):
@@ -527,6 +528,9 @@ def api(
                 check(compare is None or reviewing, "请从待审提案对照历史知识", 422)
                 if path[2] == "knowledge":
                     result = evolution.knowledge_source(q, path[1], path[3])
+                elif path[2] == "proposal-status":
+                    check(role == "owner", "仅负责人可核实提案状态", 403)
+                    result = dict(actor=a, **evolution.proposal_status(q, path[1], path[3]))
                 elif reviewing:
                     check(role == "owner", "仅负责人可核查待审提案", 403)
                     result = evolution.pending_review(q, path[1], path[3], compare=compare)

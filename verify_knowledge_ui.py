@@ -667,7 +667,17 @@ def knowledge_impact_view(browser, base, team, data):
                 page.check("#verified")
                 page.tap("#approveIdea")
                 modal.get_by_role("alert").wait_for()
-                assert "同步提案状态" in modal.inner_text()
+                assert "未收到提交结果" in modal.inner_text()
+                status_url = base + f"/api/runs/r0001/proposal-status/{new}"
+                lookup = modal.get_by_role("button", name="核实提案状态")
+                page.route(status_url, lambda route: route.abort("internetdisconnected"), times=1)
+                lookup.tap()
+                modal.get_by_text("暂时无法核实", exact=False).wait_for()
+                with page.expect_response(status_url) as result:
+                    lookup.tap()
+                assert result.value.request.method == "GET" and result.value.status == 200
+                modal.get_by_text("当前仍待审核", exact=False).wait_for()
+                assert page.evaluate("$('modal').scrollWidth <= $('modal').clientWidth")
                 assert not modal.get_by_role("button", name="重新读取核查资料").count()
                 assert not modal.locator("#approveIdea, #rejectIdea, #verified").count()
                 assert writes == [url] and not errors
@@ -812,8 +822,27 @@ def knowledge_impact_view(browser, base, team, data):
                         "select count(*) from audit where event='改进提案 · stale' and detail=?",
                         (due,),
                     ).fetchone() == (1,)
+
+                # Let the rejection commit, then lose only its response.
+                def drop_reply(route):
+                    assert route.fetch().status == 200
+                    route.abort("failed")
+
+                page.locator(f'button[data-id="{broad}"]').tap()
+                page.route(url, drop_reply, times=1)
+                page.once("dialog", lambda dialog: dialog.accept())
+                page.tap("#rejectIdea")
+                lookup = modal.get_by_role("button", name="核实提案状态")
+                lookup.wait_for()
+                with sqlite3.connect(ledger) as db:
+                    before = list(db.iterdump())
+                    lookup.press("Enter")
+                    modal.get_by_role("status").filter(has_text="已拒绝").wait_for()
+                    assert before == list(db.iterdump())
+                assert not modal.locator("#approveIdea, #rejectIdea, #verified, pre").count()
+                assert writes == [url] * 6 and not errors
+                print("Status lookup after lost rejection reply: rejected, no duplicate writes.")
             page.close()
-        resolve(broad, "reject")
     print(
         "Knowledge review passed at 320/390/1366px: inline classification with and without history, fresh confirmation, approved hypothesis, read-only comparison, 100-line report return via touch and Enter, visible focus, late response, confirmation reset, expiry notice, stale only on approval, selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, late correction 409 and jump to changed source only, removed and returning history 409, fresh approval 200"
     )
