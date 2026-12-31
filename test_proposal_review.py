@@ -179,3 +179,60 @@ def test_owner_rejection_of_missing_evidence_releases_exactly_one_slot(pending, 
     assert add(LIMIT) != entry
     assert "达到上限" in add(LIMIT + 1, 409)["detail"]
     assert not post("queue")
+
+
+def test_status_read_is_owner_only_bound_to_source_and_never_sweeps(pending, api, tmp_path, monkeypatch):
+    import leases
+
+    post, run, entry, review_url = pending
+    _, client, team = api
+    path = f"runs/{run}/proposal-status/{entry}"
+    post("viewer-access", allow=True)
+    review = post(review_url, method="GET")["review"]
+    monkeypatch.setattr(leases, "expire", lambda *_: pytest.fail("status lookup ran a lease sweep"))
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        before = list(db.iterdump())
+        for role in ("member", "viewer", "worker", "coordinator"):
+            post(path, role, 403, method="GET")
+        for method in ("POST", "PUT"):
+            post(path, status=405, method=method)
+        post(f"runs/other/proposal-status/{entry}", status=404, method="GET")
+        post(f"runs/{run}/proposal-status/missing", status=404, method="GET")
+        result = client.get("/api/" + path, headers={"Authorization": "Bearer " + team["owner"]})
+        assert result.headers.get("cache-control") == "no-store"
+        assert result.json() == dict(actor="owner", review=review, status="pending", review_due=False)
+        assert before == list(db.iterdump())
+
+
+@pytest.mark.parametrize("action,expected", [("approve", "queued"), ("reject", "rejected")])
+def test_status_is_current_even_if_original_evidence_later_disappears(pending, tmp_path, action, expected):
+    post, run, entry, url = pending
+    review = post(url, method="GET")["review"]
+    post("evolution/resolve", id=entry, action=action, verified=True, review=review)
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("delete from captures where run=?", (run,))
+        db.commit()
+        before = list(db.iterdump())
+        for _ in range(2):
+            result = post(f"runs/{run}/proposal-status/{entry}", method="GET")
+            assert result["status"] == expected and result["review"]["id"] == entry
+            assert "report" not in result
+        assert before == list(db.iterdump())
+    assert len(post("queue")) == int(action == "approve")
+
+
+def test_status_lookup_does_not_treat_overdue_knowledge_as_usable(api, tmp_path):
+    post, _, _ = api
+    run = complete(post)["run"]
+    entry = post("evolution/propose", "member", kind="knowledge", run=run, n=3,
+                 summary="核对当前知识状态", scope="*")
+    post("evolution/resolve", id=entry, action="approve", verified=True)
+    path = f"runs/{run}/proposal-status/{entry}"
+    assert post(path, method="GET")["review_due"] is False
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("update proposals set updated='2000-01-01' where id=?", (entry,))
+        db.commit()
+        before = list(db.iterdump())
+        result = post(path, method="GET")
+        assert result["status"] == "active" and result["review_due"] is True
+        assert list(db.iterdump()) == before

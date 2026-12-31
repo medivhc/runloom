@@ -466,6 +466,16 @@ def previous_approvals(q, p):
     return entries
 
 
+def proposal_status(q, source, entry):
+    """Return current proposal metadata, never an acknowledgement of a particular write."""
+    p = q("select * from proposals where id=? and source=?", (entry, source)).fetchone()
+    check(p, "未找到对应提案", 404)
+    due = p["kind"] == "knowledge" and review_due(
+        p["status"], p["updated"], knowledge_cutoff(datetime.now(timezone.utc))
+    )
+    return dict(review=review_snapshot(p), status=p["status"], review_due=due)
+
+
 def pending_review(q, source, entry, *, compare=None):
     p = q("select * from proposals where id=?", (entry,)).fetchone()
     check(p and p["status"] == "pending" and p["source"] == source,
