@@ -705,9 +705,26 @@ def knowledge_impact_view(browser, base, team, data):
                 page.select_option("#knowledgeType", "question")
                 page.select_option("#confidence", "hypothesized")
                 page.check("#verified")
+                with sqlite3.connect(ledger) as db:
+                    db.execute("insert into injections values('r0003',?,'wrong')", (earlier,))
+                    db.commit()
+                    before = list(db.iterdump())
+                    with page.expect_response(url) as stale:
+                        page.tap("#approveIdea")
+                    assert stale.value.status == 409
+                    assert stale.value.request.post_data_json["reviewed_corrections"] == {earlier: 1}
+                    modal.locator("#correctionNotice").wait_for()
+                    assert "从 1 次变为 2 次" in modal.locator("#correctionNotice").inner_text()
+                    assert "有误 2" in usage.inner_text() and before == list(db.iterdump())
+                assert page.input_value("#knowledgeType") == "question"
+                assert page.input_value("#confidence") == "hypothesized"
+                assert not page.is_checked("#verified") and page.locator("#approveIdea").is_disabled()
+                assert writes == [url, url] and not errors
+                page.check("#verified")
                 with page.expect_response(url) as fresh:
                     page.tap("#approveIdea")
                 assert fresh.value.status == 200
+                assert fresh.value.request.post_data_json["reviewed_corrections"] == {earlier: 2}
                 assert fresh.value.request.post_data_json["category"] == "question"
                 assert fresh.value.request.post_data_json["confidence"] == "hypothesized"
                 assert (
@@ -718,7 +735,7 @@ def knowledge_impact_view(browser, base, team, data):
                     == variant
                 )
                 modal.wait_for(state="hidden")
-                assert writes == [url, url] and not errors
+                assert writes == [url, url, url] and not errors
                 with sqlite3.connect(ledger) as db:
                     assert db.execute(
                         "select count(*) from audit where event='改进提案 · stale' and detail=?",
@@ -727,5 +744,5 @@ def knowledge_impact_view(browser, base, team, data):
             page.close()
         resolve(broad, "reject")
     print(
-        "Knowledge review passed at 320/390/1366px: inline classification with and without history, fresh confirmation, approved hypothesis, read-only comparison, 100-line report return via touch and Enter, visible focus, late response, confirmation reset, expiry notice, stale only on approval, selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, fresh approval 200"
+        "Knowledge review passed at 320/390/1366px: inline classification with and without history, fresh confirmation, approved hypothesis, read-only comparison, 100-line report return via touch and Enter, visible focus, late response, confirmation reset, expiry notice, stale only on approval, selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, late correction 409 and in-place recheck, fresh approval 200"
     )

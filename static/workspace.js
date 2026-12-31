@@ -53,7 +53,11 @@ async function api(path, b) {
       body: JSON.stringify(b),
     }),
     v = await r.json();
-  if (!r.ok) throw Error(v.detail);
+  if (!r.ok) {
+    const error = Error(v.detail);
+    error.conflict = r.headers.get("X-Runloom-Conflict");
+    throw error;
+  }
   return v;
 }
 function logout() {
