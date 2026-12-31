@@ -280,7 +280,7 @@ function previousApprovals(review, previous) {
   </div>`;
 }
 
-function bindKnowledgeReview(box, report) {
+function bindKnowledgeReview(box, report, before) {
   const category = box.querySelector("#knowledgeType");
   const confidence = box.querySelector("#confidence");
   const hint = box.querySelector("#classificationHint");
@@ -289,6 +289,25 @@ function bindKnowledgeReview(box, report) {
   const verified = box.querySelector("#verified");
   const approve = box.querySelector("#approveIdea");
   const buttons = box.querySelectorAll(".previousApproval > button");
+
+  function showCorrectionChanges() {
+    if (!before) return;
+    const counts = correctionCounts(report) || {};
+    const links = box.querySelector(".correctionLinks");
+    box.querySelector("#correctionNotice").textContent = correctionNotice(before, counts);
+    links.replaceChildren();
+    buttons.forEach((target, index) => {
+      const {id, source} = report.previous[index];
+      const was = before[id], now = counts[id];
+      if (!Number.isInteger(now) || was === now) return;
+      const link = document.createElement("button");
+      link.type = "button";
+      const change = Number.isInteger(was) ? `有误 ${was} → ${now}` : "新增历史条目";
+      link.textContent = `定位 ${source} · ${change}`;
+      link.onclick = () => focusField(target);
+      links.append(link);
+    });
+  }
 
   function updateApproval() {
     const invalid = category.value === "question" && confidence.value !== "hypothesized";
@@ -355,12 +374,14 @@ function bindKnowledgeReview(box, report) {
           throw Error("提案或历史引用已变化，请同步后重新核查");
         if (report.previous_usage) report.previous_usage[ref.id] = result.usage;
         usage.innerHTML = previousUsage(result.usage);
+        showCorrectionChanges();
         content.innerHTML = citedReport(proof);
       } catch (error) {
         if (current()) content.textContent = "无法核对旧报告 · " + error.message;
       }
     };
   });
+  showCorrectionChanges();
 }
 
 function correctionCounts(report) {
@@ -411,7 +432,7 @@ async function inspectIdea(id, retry = null) {
   box.innerHTML = `${effect}${classify(p)}
     <p><small>${report.previous?.length ? "本次提案 · " : ""}${esc(p.project)} · 来源运行 ${esc(p.source)}</small></p>
     ${citedReport(report)}
-    ${retry ? '<p class="notice warn" role=alert tabindex="-1" id=correctionNotice></p>' : ""}
+    ${retry ? '<p class="notice warn" role=alert tabindex="-1" id=correctionNotice></p><div class=correctionLinks></div>' : ""}
     ${previousApprovals(report.review, report.previous)}
     ${p.kind === "knowledge" ? '<button type=button id=correctConfidence hidden>返回修改置信度</button>' : ""}
     <p><label><input type=checkbox id=verified style="width:auto"> 已独立核对原始证据、隐私及变更范围</label></p>
@@ -421,10 +442,9 @@ async function inspectIdea(id, retry = null) {
     $("knowledgeType").value = retry.category;
     $("confidence").value = retry.confidence;
   }
-  if (p.kind === "knowledge") bindKnowledgeReview(box, report);
+  if (p.kind === "knowledge") bindKnowledgeReview(box, report, retry?.counts);
   if (retry) {
     const notice = $("correctionNotice");
-    notice.textContent = correctionNotice(retry.counts, correctionCounts(report) || {});
     notice.focus({preventScroll: true});
     notice.scrollIntoView({block: "start"});
   }

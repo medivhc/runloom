@@ -442,13 +442,13 @@ def knowledge_impact_view(browser, base, team, data):
         headers={"Authorization": "Bearer " + team["owner"]},
     ) as client:
 
-        def propose(scope, summary, run="r0001"):
+        def propose(scope, summary, run="r0001", n=2):
             return (
                 client.post(
                     "evolution/propose",
                     headers={"Authorization": "Bearer " + team["member"]},
                     json=dict(
-                        kind="knowledge", run=run, n=2, scope=scope, summary=summary
+                        kind="knowledge", run=run, n=n, scope=scope, summary=summary
                     ),
                 )
                 .raise_for_status()
@@ -470,6 +470,15 @@ def knowledge_impact_view(browser, base, team, data):
         resolve(earlier, "revert")
         with sqlite3.connect(Path(data) / "state.db") as db:
             db.execute("insert into injections values('r0000',?,'wrong')", (earlier,))
+        # A newer approval with the same summary has no new corrections.
+        stable = propose("*", summary, run="r0000", n=3)
+        document = client.get(f"runs/r0000/proposals/{stable}?review=1").raise_for_status().json()
+        client.post(
+            "evolution/resolve",
+            json=dict(id=stable, action="approve", verified=True,
+                      review=document["review"], reviewed_corrections={earlier: 1}),
+        ).raise_for_status()
+        resolve(stable, "revert")
         new = propose("secondsLeft", summary)
         broad = propose("*", "逐项核查测试原件")
         for keyword in ("seconds", "LEFT", "边界"):
@@ -560,7 +569,8 @@ def knowledge_impact_view(browser, base, team, data):
                 )
             )
             check_classification(modal)
-            history = modal.locator(".previousApproval")
+            assert modal.locator(".previousApproval").count() == 2
+            history = modal.locator(".previousApproval").filter(has_text="r0002")
             assert "范围不同" in history.inner_text() and "r0002" in history.inner_text()
             usage = history.locator(".previousUsage")
             assert "曾被反馈有误" in usage.inner_text() and "有误 1" in usage.inner_text()
@@ -712,9 +722,16 @@ def knowledge_impact_view(browser, base, team, data):
                     with page.expect_response(url) as stale:
                         page.tap("#approveIdea")
                     assert stale.value.status == 409
-                    assert stale.value.request.post_data_json["reviewed_corrections"] == {earlier: 1}
+                    assert stale.value.request.post_data_json["reviewed_corrections"] == {earlier: 1, stable: 0}
                     modal.locator("#correctionNotice").wait_for()
                     assert "从 1 次变为 2 次" in modal.locator("#correctionNotice").inner_text()
+                    jump = modal.locator(".correctionLinks button")
+                    assert jump.count() == 1 and "r0002" in jump.inner_text()
+                    assert "1 → 2" in jump.inner_text()
+                    jump.press("Enter")
+                    assert button.evaluate("el => el === document.activeElement")
+                    assert button.get_attribute("aria-expanded") == "false"
+                    assert not history.locator("pre").count()
                     assert "有误 2" in usage.inner_text() and before == list(db.iterdump())
                 assert page.input_value("#knowledgeType") == "question"
                 assert page.input_value("#confidence") == "hypothesized"
@@ -724,7 +741,7 @@ def knowledge_impact_view(browser, base, team, data):
                 with page.expect_response(url) as fresh:
                     page.tap("#approveIdea")
                 assert fresh.value.status == 200
-                assert fresh.value.request.post_data_json["reviewed_corrections"] == {earlier: 2}
+                assert fresh.value.request.post_data_json["reviewed_corrections"] == {earlier: 2, stable: 0}
                 assert fresh.value.request.post_data_json["category"] == "question"
                 assert fresh.value.request.post_data_json["confidence"] == "hypothesized"
                 assert (
@@ -744,5 +761,5 @@ def knowledge_impact_view(browser, base, team, data):
             page.close()
         resolve(broad, "reject")
     print(
-        "Knowledge review passed at 320/390/1366px: inline classification with and without history, fresh confirmation, approved hypothesis, read-only comparison, 100-line report return via touch and Enter, visible focus, late response, confirmation reset, expiry notice, stale only on approval, selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, late correction 409 and in-place recheck, fresh approval 200"
+        "Knowledge review passed at 320/390/1366px: inline classification with and without history, fresh confirmation, approved hypothesis, read-only comparison, 100-line report return via touch and Enter, visible focus, late response, confirmation reset, expiry notice, stale only on approval, selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, late correction 409 and jump to changed source only, fresh approval 200"
     )
