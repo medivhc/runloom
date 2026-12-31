@@ -305,6 +305,7 @@ def pending_review_view(browser, base, team, data):
         one.tap()
         box.get_by_role("alert").wait_for()
         assert "检查网络" in box.inner_text()
+        assert not box.get_by_role("button", name="重新读取核查资料").count()
         assert not box.locator("pre, #verified, #approveIdea, #rejectIdea, #rejectUnavailable").count()
         assert not errors and not writes
         modal.get_by_text("关闭", exact=True).tap()
@@ -660,6 +661,16 @@ def knowledge_impact_view(browser, base, team, data):
             assert page.evaluate("$('modal').scrollWidth <= $('modal').clientWidth")
             assert not errors and not writes
             url = base + "/api/evolution/resolve"
+            if width == 320:
+                # A lost submission has no known result. Never offer the conflict retry.
+                page.route(url, lambda route: route.abort("internetdisconnected"), times=1)
+                page.check("#verified")
+                page.tap("#approveIdea")
+                modal.get_by_role("alert").wait_for()
+                assert "同步提案状态" in modal.inner_text()
+                assert not modal.get_by_role("button", name="重新读取核查资料").count()
+                assert not modal.locator("#approveIdea, #rejectIdea, #verified").count()
+                assert writes == [url] and not errors
             if width == 390:
                 page.check("#verified")
                 parallel = [
@@ -719,10 +730,27 @@ def knowledge_impact_view(browser, base, team, data):
                     db.execute("insert into injections values('r0003',?,'wrong')", (earlier,))
                     db.commit()
                     before = list(db.iterdump())
+                    # Lose the automatic refresh and one explicit retry after the 409.
+                    refresh = base + f"/api/runs/r0001/proposals/{new}?review=1"
+                    page.route(refresh, lambda route: route.abort("internetdisconnected"), times=2)
                     with page.expect_response(url) as stale:
                         page.tap("#approveIdea")
                     assert stale.value.status == 409
                     assert stale.value.request.post_data_json["reviewed_corrections"] == {earlier: 1, stable: 0}
+                    retry = modal.get_by_role("button", name="重新读取核查资料")
+                    modal.get_by_role("alert").wait_for()
+                    assert retry.count() == 1 and "本次未批准" in modal.inner_text()
+                    assert not modal.locator("#approveIdea, #rejectIdea, #verified, pre").count()
+                    with page.expect_event("requestfailed", predicate=lambda req: req.url == refresh) as failed:
+                        retry.tap()
+                    assert failed.value.method == "GET"
+                    retry.wait_for()
+                    assert retry.evaluate("el => el === document.activeElement")
+                    assert writes == [url, url] and before == list(db.iterdump())
+                    with page.expect_response(refresh) as restored:
+                        retry.press("Enter")
+                    assert restored.value.request.method == "GET" and restored.value.status == 200
+                    print("Knowledge conflict recovered over GET after two failed reads. No automatic approval.")
                     modal.locator("#correctionNotice").wait_for()
                     assert "从 1 次变为 2 次" in modal.locator("#correctionNotice").inner_text()
                     jump = modal.locator(".correctionLinks button")
@@ -737,6 +765,32 @@ def knowledge_impact_view(browser, base, team, data):
                 assert page.input_value("#confidence") == "hypothesized"
                 assert not page.is_checked("#verified") and page.locator("#approveIdea").is_disabled()
                 assert writes == [url, url] and not errors
+
+                # Simulate a change to the bounded history while the owner reviews it.
+                # The previous jump must disappear, even when the same source returns later.
+                notice = modal.locator("#correctionNotice")
+                with sqlite3.connect(ledger) as db:
+                    db.execute("update knowledge_reviews set entry='hidden' where entry=?", (earlier,))
+                page.check("#verified")
+                with page.expect_response(url) as removed:
+                    page.tap("#approveIdea")
+                assert removed.value.status == 409
+                notice.filter(has_text="移出 1 条").wait_for()
+                assert not history.count() and not jump.count()
+                assert not page.is_checked("#verified") and page.locator("#approveIdea").is_disabled()
+
+                with sqlite3.connect(ledger) as db:
+                    db.execute("update knowledge_reviews set entry=? where entry='hidden'", (earlier,))
+                page.check("#verified")
+                with page.expect_response(url) as added:
+                    page.tap("#approveIdea")
+                assert added.value.status == 409
+                assert added.value.request.post_data_json["reviewed_corrections"] == {stable: 0}
+                notice.filter(has_text="新列入 1 条").wait_for()
+                assert jump.count() == 1 and "r0002" in jump.inner_text()
+                assert "新列入对照 · 有误 2 次" in jump.inner_text() and "→" not in jump.inner_text()
+                assert not page.is_checked("#verified") and page.locator("#approveIdea").is_disabled()
+                assert writes == [url] * 4 and not errors
                 page.check("#verified")
                 with page.expect_response(url) as fresh:
                     page.tap("#approveIdea")
@@ -752,7 +806,7 @@ def knowledge_impact_view(browser, base, team, data):
                     == variant
                 )
                 modal.wait_for(state="hidden")
-                assert writes == [url, url, url] and not errors
+                assert writes == [url] * 5 and not errors
                 with sqlite3.connect(ledger) as db:
                     assert db.execute(
                         "select count(*) from audit where event='改进提案 · stale' and detail=?",
@@ -761,5 +815,5 @@ def knowledge_impact_view(browser, base, team, data):
             page.close()
         resolve(broad, "reject")
     print(
-        "Knowledge review passed at 320/390/1366px: inline classification with and without history, fresh confirmation, approved hypothesis, read-only comparison, 100-line report return via touch and Enter, visible focus, late response, confirmation reset, expiry notice, stale only on approval, selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, late correction 409 and jump to changed source only, fresh approval 200"
+        "Knowledge review passed at 320/390/1366px: inline classification with and without history, fresh confirmation, approved hypothesis, read-only comparison, 100-line report return via touch and Enter, visible focus, late response, confirmation reset, expiry notice, stale only on approval, selected 2 of first 3, displaced entry escaped, exact replacement, scope, queue order, escaping, read-only preview, new case variants 409, four variants after sync, withdrawn replacement 409, late correction 409 and jump to changed source only, removed and returning history 409, fresh approval 200"
     )
