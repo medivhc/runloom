@@ -466,6 +466,35 @@ def previous_approvals(q, p):
     return entries
 
 
+def original_decision(q, p):
+    """The indexed audit detail is the proposal ID. Later transitions are not approvals."""
+    records = rows(
+        q,
+        """select at, actor, event from audit where detail=?
+           and event in ('改进提案 · active','改进提案 · queued',
+                         '改进提案 · trial','改进提案 · rejected') limit 2""",
+        p["id"],
+    )
+    if len(records) != 1:
+        return None
+    record = records[0]
+    actor = record["actor"]
+    if not isinstance(actor, str) or actor.split(":")[0] != "owner" or actor == p["author"]:
+        return None
+    try:
+        if datetime.fromisoformat(record["at"]).tzinfo is None:
+            return None
+    except (TypeError, ValueError):
+        return None
+    rejected = p["status"] == "rejected"
+    expected = "rejected" if rejected else {
+        "knowledge": "active", "task": "queued", "experiment": "trial"
+    }.get(p["kind"])
+    if not expected or record["event"] != "改进提案 · " + expected:
+        return None
+    return dict(action="reject" if rejected else "approve", actor=actor, at=record["at"])
+
+
 def proposal_status(q, source, entry):
     """Return current proposal metadata, never an acknowledgement of a particular write."""
     p = q("select * from proposals where id=? and source=?", (entry, source)).fetchone()
@@ -473,7 +502,10 @@ def proposal_status(q, source, entry):
     due = p["kind"] == "knowledge" and review_due(
         p["status"], p["updated"], knowledge_cutoff(datetime.now(timezone.utc))
     )
-    return dict(review=review_snapshot(p), status=p["status"], review_due=due)
+    result = dict(review=review_snapshot(p), status=p["status"], review_due=due)
+    if p["status"] != "pending":
+        result["decision"] = original_decision(q, p)
+    return result
 
 
 def pending_review(q, source, entry, *, compare=None):

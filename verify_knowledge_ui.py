@@ -196,6 +196,15 @@ def proposal_source_view(browser, base, team, data):
         assert "已到期 · 待复核" in overdue.inner_text() and "r0002" in overdue.inner_text()
         assert "已生效" not in overdue.inner_text() and "撤回" not in overdue.inner_text()
         assert current.get_by_text("撤回", exact=True).count() == int(role == "owner")
+        assert current.get_by_text("审批记录", exact=True).count() == int(role == "owner")
+        if role == "owner":
+            # Synthetic historical approvals have no audit decision. Never infer it from reviewer.
+            current.get_by_text("审批记录", exact=True).tap()
+            record = page.locator("#proposalDecision")
+            record.get_by_text("无法核实原审批记录", exact=False).wait_for()
+            assert "entry1" in record.inner_text() and "owner" not in record.inner_text()
+            assert not record.locator("pre, #approveIdea, #rejectIdea").count()
+            record.get_by_text("返回提案", exact=True).tap()
         assert page.evaluate("document.body.scrollWidth <= innerWidth")
         box = page.locator("#proposalSource")
         back = page.get_by_text("返回提案", exact=True)
@@ -837,7 +846,9 @@ def knowledge_impact_view(browser, base, team, data):
                 with sqlite3.connect(ledger) as db:
                     before = list(db.iterdump())
                     lookup.press("Enter")
-                    modal.get_by_role("status").filter(has_text="已拒绝").wait_for()
+                    status = modal.get_by_role("status").filter(has_text="已拒绝")
+                    status.wait_for()
+                    assert "原审批结果　拒绝" in status.inner_text() and "owner" in status.inner_text()
                     assert before == list(db.iterdump())
                 assert not modal.locator("#approveIdea, #rejectIdea, #verified, pre").count()
                 assert writes == [url] * 6 and not errors

@@ -90,6 +90,9 @@ function ideaRow(p, compact = false) {
   const reason = p.review_due
     ? "已超过 90 天，新任务不再使用。已有运行保留原记录。"
     : p.reason;
+  const record = owner && p.status !== "pending" && p.source
+    ? `<button class=link data-decision="${esc(p.id)}" onclick="showProposalDecision(this)">审批记录</button>`
+    : "";
   const control =
     owner && p.status === "pending"
       ? `<button data-id="${esc(p.id)}" onclick="inspectIdea(this.dataset.id)">核查提案</button>`
@@ -111,7 +114,7 @@ function ideaRow(p, compact = false) {
         ${p.status === "pending" ? decisionWait(p.created) : ""}<br>${esc(reason)}${classification}${scope}</small>
     </div>
     <div class=actions>
-      <button class=link data-proposal="${esc(p.id)}" onclick="showProposalSource(this)">${source} ↗</button>${control}
+      <button class=link data-proposal="${esc(p.id)}" onclick="showProposalSource(this)">${source} ↗</button>${record}${control}
     </div>
   </div>`;
 }
@@ -495,6 +498,35 @@ function uncertainReview(box, review, actor) {
     <p role=status></p>
     <div class=flex><button class=main type=button>核实提案状态</button>
     <button onclick="modal.close();load()">返回并同步</button></div>`;
+  bindStatusLookup(box, review, actor).focus();
+}
+
+function showProposalDecision(button) {
+  const p = state.evolution.proposals.find((item) => item.id === button.dataset.decision);
+  if (!owner || !p?.source || p.status === "pending") return;
+  show(`<h3>审批记录</h3><b>${esc(p.summary)}</b>
+    <div id=proposalDecision>
+      <small>提案 <code>${esc(p.id)}</code> · 来源运行 <code>${esc(p.source)}</code></small>
+      <p role=status></p>
+      <div class=flex><button class=main type=button>重新核实</button>
+      <button onclick="modal.close()">返回提案</button></div>
+    </div>`);
+  bindStatusLookup($("proposalDecision"), p, state.actor).click();
+}
+
+function decisionSummary(data) {
+  const tag = data.review_due ? '<span class="tag warn">已到期 · 待复核</span>' : statusTag(data.status);
+  const decision = data.decision;
+  const action = data.status === "rejected" ? "reject" : "approve";
+  const verified = decision?.action === action && decision.actor && Number.isFinite(Date.parse(decision.at));
+  const record = verified
+    ? `原审批结果　${action === "approve" ? "批准" : "拒绝"}<br>审批人　${esc(decision.actor)}
+       <br>审批时间　${fmt(decision.at)}`
+    : "无法核实原审批记录。";
+  return `当前状态　${tag}<br><br>${record}`;
+}
+
+function bindStatusLookup(box, review, actor) {
   const lookup = box.querySelector("button.main");
   const result = box.querySelector("[role=status]");
   function current() {
@@ -503,7 +535,6 @@ function uncertainReview(box, review, actor) {
     reviewFailure(box, Error("当前身份已变化，请返回并同步。"));
     return false;
   }
-  lookup.focus();
   lookup.onclick = async () => {
     if (!current() || lookup.disabled) return;
     lookup.disabled = true;
@@ -513,8 +544,9 @@ function uncertainReview(box, review, actor) {
       const data = await api(path);
       if (!current()) return;
       // A decision changes updated. Match the original proposal and citation, not just its ID.
+      const fields = ["id", "source", "proof", "kind", "project", "summary", "scope", "rule", "author"];
       if (data.actor !== actor || !data.review ||
-          Object.entries(review).some(([key, value]) => key !== "updated" && data.review[key] !== value)) {
+          fields.some((key) => data.review[key] !== review[key])) {
         result.textContent = "无法核实原提案，身份或提案内容已变化。请返回并同步。";
         return;
       }
@@ -523,12 +555,12 @@ function uncertainReview(box, review, actor) {
         task: ["queued"],
         experiment: ["trial", "retained", "reverted"],
       };
-      box.querySelector("[role=alert]").hidden = true;
+      const warning = box.querySelector("[role=alert]");
+      if (warning) warning.hidden = true;
       if (data.status === "pending") {
         result.textContent = "当前仍待审核。原请求可能还在处理，请稍后再核实。";
       } else if (data.status === "rejected" || allowed[review.kind]?.includes(data.status)) {
-        const tag = data.review_due ? '<span class="tag warn">已到期 · 待复核</span>' : statusTag(data.status);
-        result.innerHTML = `当前状态 ${tag}<br><small>如需确认操作人，请核对审计日志。</small>`;
+        result.innerHTML = decisionSummary(data);
       } else {
         result.textContent = "无法核实当前状态，请返回并同步。";
       }
@@ -538,6 +570,7 @@ function uncertainReview(box, review, actor) {
       if (current()) lookup.disabled = false;
     }
   };
+  return lookup;
 }
 
 async function submitReview(box, review, action, report, unavailable = false) {
