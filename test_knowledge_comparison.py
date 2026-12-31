@@ -57,7 +57,8 @@ def test_compare_only_on_request_and_keep_current_decision_independent(renewal):
         assert proof["entry"] == old and proof["source"] == original
         assert proof["report"] == "NOT_RUN" and proof["n"] == 3
         assert before == list(db.iterdump())
-    approve(post, new, review=doc["review"])
+    approve(post, new, status=409, review=doc["review"])
+    approve(post, new, review=doc["review"], reviewed_corrections={old: 0})
     post(path + "&compare=" + old, status=409, method="GET")
     assert not post("queue")
 
@@ -110,8 +111,10 @@ def test_only_three_most_recent_approved_sources_can_be_expanded(api):
     post, _, _ = api
     old = []
     for _ in range(4):
-        key = propose(post, complete(post)["run"], TEXT, "*")
-        approve(post, key)
+        run = complete(post)["run"]
+        key = propose(post, run, TEXT, "*")
+        approve(post, key, review=read(post, run, key)["review"],
+                reviewed_corrections={entry: 0 for entry in old[-3:]})
         post("evolution/resolve", id=key, action="revert")
         old.append(key)
     current = complete(post)["run"]
@@ -148,8 +151,10 @@ def test_reapproval_feedback_is_per_entry_and_refreshes_on_expansion(api, tmp_pa
     used, unused, wrong, late = [complete(post)["run"] for _ in range(4)]
     for run, vote in ((used, "used"), (unused, "unused"), (wrong, "wrong")):
         post("evolution/feedback", "member", entry=old, run=run, feedback=vote)
-    second = propose(post, complete(post)["run"], TEXT, "*")
-    approve(post, second)
+    source = complete(post)["run"]
+    second = propose(post, source, TEXT, "*")
+    approve(post, second, review=read(post, source, second)["review"],
+            reviewed_corrections={old: 1})
     current = complete(post)["run"]
     post("evolution/resolve", id=second, action="revert")
     new = propose(post, current, TEXT, "*")

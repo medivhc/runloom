@@ -503,12 +503,17 @@ def verified_proposal(q, p):
     return result
 
 
-def check_reviewed_corrections(q, p, reviewed):
+def check_reviewed_corrections(q, p, decision):
     """Compare only the visible history and negative votes, under the write lock."""
     current = {
         item["id"]: goal_tracking.knowledge(q, item["id"])["wrong"]
         for item in previous_approvals(q, p)
     }
+    # A legacy request can assert an empty history only. Never infer approval
+    # of a prior entry or its correction count from the current ledger.
+    if current:
+        check("review" in decision, "请使用新版工作台核查提案和历史纠错反馈")
+    reviewed = decision.get("reviewed_corrections", {})
     if not isinstance(reviewed, dict) or reviewed != current or any(
         type(n) is not int for n in reviewed.values()
     ):
@@ -582,8 +587,7 @@ def resolve(q, actor, b):
             "范围冲突，请明确选择替代条目 " + prev["id"] if prev
             else "待替代知识已撤回或到期，请同步后重新核查",
         )
-        if "reviewed_corrections" in b:
-            check_reviewed_corrections(q, p, b["reviewed_corrections"])
+        check_reviewed_corrections(q, p, b)
         check(not full, "知识预算已满")
         category = b.get("category", "pattern")
         confidence = b.get("confidence", "observed")

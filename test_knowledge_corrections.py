@@ -1,6 +1,8 @@
 """Late corrections invalidate only the affected dashboard review."""
 
+from concurrent.futures import ThreadPoolExecutor
 import sqlite3
+from threading import Barrier
 
 import pytest
 
@@ -77,3 +79,81 @@ def test_correction_from_unrelated_knowledge_does_not_block(late_vote):
     run = complete(post)["run"]
     post("evolution/feedback", "member", entry=unrelated, run=run, feedback="wrong")
     approve(post, new, review=doc["review"], reviewed_corrections={old: 1})
+
+
+@pytest.mark.parametrize("include_review", [True, False])
+def test_omitting_corrections_cannot_approve_a_renewal(late_vote, include_review):
+    post, ledger, old, late, _, new, doc = late_vote
+    post("evolution/feedback", "member", entry=old, run=late, feedback="wrong")
+    with sqlite3.connect(ledger) as db:
+        before = list(db.iterdump())
+        kwargs = {"review": doc["review"]} if include_review else {}
+        approve(post, new, status=409, **kwargs)
+        assert before == list(db.iterdump())
+
+
+def test_correction_counts_alone_cannot_replace_a_review(late_vote):
+    post, _, old, _, _, new, doc = late_vote
+    approve(post, new, status=409, reviewed_corrections={old: 1})
+    approve(post, new, status=409, review=dict(doc["review"], scope="changed"),
+            reviewed_corrections={old: 1})
+
+
+def test_legacy_no_history_preserves_owner_confirmation_and_pending_checks(api):
+    post, _, _ = api
+    new = propose(post, complete(post)["run"], "核查首次分配", "*")
+    body = dict(id=new, action="approve", verified=True)
+    for actor in ("member", "viewer", "coordinator", "worker"):
+        post("evolution/resolve", actor, 403, **body)
+    post("evolution/resolve", status=422, **dict(body, verified=False))
+    post("evolution/resolve", **body)
+    post("evolution/resolve", status=409, **body)
+
+
+def test_legacy_no_history_still_revalidates_the_citation(api, tmp_path):
+    post, _, _ = api
+    run = complete(post)["run"]
+    new = propose(post, run, "检查当前证据", "*")
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("update runs set history='[]' where id=?", (run,))
+        db.commit()
+        before = list(db.iterdump())
+        approve(post, new, status=409)
+        assert before == list(db.iterdump())
+
+
+def test_legacy_and_current_owner_cannot_both_approve(api, tmp_path):
+    post, client, team = api
+    run = complete(post)["run"]
+    new = propose(post, run, "仅允许一次批准", "*")
+    doc = read(post, run, new)
+    team["owner:second"] = "fixture-owner-two"
+    barrier = Barrier(2)
+
+    def decide(actor):
+        body = dict(id=new, action="approve", verified=True)
+        if actor == "owner:second":
+            body.update(review=doc["review"], reviewed_corrections={})
+        barrier.wait(timeout=5)
+        return client.post(
+            "/api/evolution/resolve", json=body,
+            headers={"Authorization": "Bearer " + team[actor]},
+        ).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(decide, ("owner", "owner:second"))) == [200, 409]
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        assert db.execute(
+            "select count(*) from knowledge_reviews where entry=?", (new,)
+        ).fetchone() == (1,)
+
+
+def test_legacy_owner_cannot_self_approve(api, tmp_path):
+    post, _, _ = api
+    new = propose(post, complete(post)["run"], "核对独立审批", "*")
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("update proposals set author='owner' where id=?", (new,))
+        db.commit()
+        before = list(db.iterdump())
+        approve(post, new, status=409)
+        assert before == list(db.iterdump())

@@ -51,7 +51,11 @@ def test_new_run_can_renew_without_changing_original_evidence(q, new_scope):
     row = q("select status,source,scope from proposals where id=?", (new,)).fetchone()
     assert tuple(row) == ("pending", "fresh", new_scope)
     assert evolution.proposal_source(q, "fresh", new)["report"].endswith(TEXT)
-    evolution.resolve(q, "owner", dict(action="approve", verified=True, id=new))
+    proposal = q("select * from proposals where id=?", (new,)).fetchone()
+    evolution.resolve(
+        q, "owner", dict(action="approve", verified=True, id=new,
+                         review=evolution.review_snapshot(proposal), reviewed_corrections={old: 0})
+    )
     assert dict(q("select id,status from proposals")) == {old: "stale", new: "active"}
     assert propose(q, "third", TEXT, new_scope) == new
 
