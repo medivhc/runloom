@@ -476,7 +476,8 @@ def pending_review(q, source, entry, *, compare=None):
         check(prior, "未找到可对照的历史知识，请同步后重试", 404)
         verified_proposal(q, p)
         return dict(
-            review=review_snapshot(p), previous=prior, evidence=verified_proposal(q, prior)
+            review=review_snapshot(p), previous=prior, evidence=verified_proposal(q, prior),
+            usage=goal_tracking.knowledge(q, prior["id"]),
         )
     try:
         result = verified_proposal(q, p)
@@ -489,6 +490,10 @@ def pending_review(q, source, entry, *, compare=None):
     if p["kind"] == "knowledge":
         result["impact"] = knowledge_impact(q, p)
         result["previous"] = previous_approvals(q, p)
+        # Feedback can arrive after approval. Keep it out of citation identity.
+        result["previous_usage"] = {
+            item["id"]: goal_tracking.knowledge(q, item["id"]) for item in result["previous"]
+        }
     return dict(result, review=review_snapshot(p))
 
 
