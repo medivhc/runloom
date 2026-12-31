@@ -302,7 +302,7 @@ function bindKnowledgeReview(box, report, before) {
       if (!Number.isInteger(now) || was === now) return;
       const link = document.createElement("button");
       link.type = "button";
-      const change = Number.isInteger(was) ? `有误 ${was} → ${now}` : "新增历史条目";
+      const change = Number.isInteger(was) ? `有误 ${was} → ${now}` : `新列入对照 · 有误 ${now} 次`;
       link.textContent = `定位 ${source} · ${change}`;
       link.onclick = () => focusField(target);
       links.append(link);
@@ -391,8 +391,18 @@ function correctionCounts(report) {
 
 function correctionNotice(before, after) {
   const ids = Object.keys(before);
-  if (ids.length !== Object.keys(after).length || ids.some((id) => !(id in after)))
-    return "本次未批准。历史知识列表已变化，请重新核查并确认。";
+  const current = Object.keys(after);
+  const added = current.filter((id) => !Object.hasOwn(before, id)).length;
+  const removed = ids.filter((id) => !Object.hasOwn(after, id)).length;
+  if (added || removed) {
+    const changes = [];
+    if (added) changes.push(`新列入 ${added} 条`);
+    if (removed) changes.push(`移出 ${removed} 条`);
+    const changed = current.filter((id) => Object.hasOwn(before, id) && before[id] !== after[id]).length;
+    if (changed) changes.push(`另有 ${changed} 条的纠错次数有变化`);
+    if (!current.length) changes.push("暂无可对照的历史知识");
+    return `本次未批准。对照列表${changes.join("，")}。请重新核查并确认。`;
+  }
   const total = (counts) => ids.reduce((n, id) => n + counts[id], 0);
   return `本次未批准。历史知识的有误反馈从 ${total(before)} 次变为 ${total(after)} 次，请重新核查并确认。`;
 }
