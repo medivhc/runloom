@@ -1,0 +1,50 @@
+"""Agent cards link only to tasks for projects explicitly bound to that worker."""
+
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node required for offline rendering")
+def test_agent_queue_links_use_bindings_not_reported_projects():
+    script = r"""
+    const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+    const agent = name => ({name,online:true,age:2,projects:["shared","b"],routes:{}});
+    const search={value:""}, data={
+      agents:[agent("worker"),agent("worker:backup"),agent("worker:spare")],
+      projects:[{name:"a",worker:"worker"},{name:"b",worker:"worker:backup"},
+        {name:"shared",worker:null},{name:"c",worker:"worker",paused:true}],
+      tasks:[{project:"a",status:"queued"},{project:"c",status:"queued"},
+        {project:"a",status:"running"},{project:"b",status:"queued"},
+        {project:"shared",status:"queued",title:"worker"},{project:"c",status:"done"}],
+      runs:[]
+    };
+    const ctx=vm.createContext({data,localStorage:{},sessionStorage:{},document:{
+      querySelectorAll:()=>[],getElementById:id=>id==="search"?search:{},documentElement:{classList:{toggle(){}}}},
+      window:{scrollTo(){}},clearTimeout(){},setInterval(){},operatorCard:()=>""});
+    for (const name of ["workspace","overview","navigation"])
+      vm.runInContext(fs.readFileSync("static/"+name+".js","utf8"),ctx);
+    vm.runInContext(`state=data; owner=false; page=7; viewerAccess=()=>""; fleetSummary=()=>""; usagePanel=()=>"";
+      Q=data.tasks.filter(t=>t.status==="queued"); R=data.tasks.filter(t=>t.status==="running");
+      render=()=>{};`,ctx);
+    const before=JSON.stringify(data);
+    const [primary,backup,spare]=ctx.agents().split("</section>");
+    assert.match(primary,/绑定 2 个项目.*排队 2.*执行中 1/s);
+    assert.match(primary,/data-worker="worker"/);
+    assert.match(backup,/绑定 1 个项目.*排队 1.*执行中 0/s);
+    assert.match(backup,/data-worker="worker:backup"/);
+    assert.match(spare,/暂无绑定项目/);
+    assert.doesNotMatch(spare,/查看绑定任务/);
+    assert.doesNotMatch(primary,/toggleAgent/);
+    ctx.go(1,"worker");
+    assert.equal(search.value,"worker");
+    assert.deepEqual(data.tasks.filter(t=>t.status!=="done").filter(ctx.queueMatcher()).map(t=>t.project),["a","c","a"]);
+    assert.equal(JSON.stringify(data),before);
+    ctx.go(1);
+    assert.equal(search.value,"");
+    data.agents[1].name=data.projects[1].worker='worker:"<test>';
+    assert.match(ctx.agents(),/data-worker="worker:&quot;&lt;test&gt;"/);
+    """
+    subprocess.run(["node", "-e", script], cwd=Path(__file__).parent, check=True)

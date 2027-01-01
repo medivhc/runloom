@@ -328,8 +328,9 @@ function go(i, focusId = null, snapshot = null) {
     $("err").textContent = "";
   }
   page = i;
-  $("search").value = "";
-  queueScope = null;
+  const worker = i === 1 ? focusId : null;
+  $("search").value = worker || "";
+  queueScope = worker ? { input: worker, worker, textOnly: false } : null;
   render();
   if (page === 4 || page === 5 || state.run_page || state.audit_page ||
       (state.decision_page && !compactDecision) || (page === 0) !== !!state.history_page)
