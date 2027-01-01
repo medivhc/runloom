@@ -16,7 +16,7 @@ function decisionInbox() {
       : state.tasks.find(t => t.run === item?.run);
     const history = summary ? summary.history : state.runs.find(r => r.id === item?.run)?.history;
     return group(back + " · 决策 " + esc(decisionFocus), item ? [decisionRow(item, task, history)] : [],
-      "这条待办已不在待处理列表中");
+      "这条待办已不在待处理列表中") + (item ? "" : removedSubmission(decisionFocus));
   }
 
   const tasks = new Map(state.tasks.map((task) => [task.run, task]));
@@ -44,49 +44,77 @@ function decisionInbox() {
     ? '<button class=link onclick="go(3)">清除筛选</button>' : "";
   return `<div class=decisionFilters role=group aria-label="按待办类型筛选">${tabs}${reset}</div>`
     + group(`等待负责人处理 <small id=decisionCount role=status>显示 ${rows.length} / ${D.length} 项</small>`,
-      rows, D.length ? "没有匹配的待办" : "暂无待处理决策");
+      rows, D.length ? "没有匹配的待办" : "暂无待处理决策")
+    + [...submittingDecisions.keys()].filter(key => !D.some(d => d.id === key))
+      .map(removedSubmission).join("");
 }
 
-const submittingDecisions = new Set();
+const submittingDecisions = new Map();
+
+function receiptButton(key) {
+  return `<button type=button data-key="${esc(key)}" onclick="inspectSubmission(this)">核实结果</button>`;
+}
+
+// A refresh can remove the row before the original POST returns.
+function removedSubmission(key) {
+  const pending = submittingDecisions.get(key);
+  if (!owner || !pending || pending.actor !== state.actor) return "";
+  return `<div class="row"><span role=status>决策 ${esc(key)} 仍在等待回执</span>${receiptButton(key)}</div>`;
+}
+
+function inspectSubmission(button) {
+  const key = button.dataset.key, pending = submittingDecisions.get(key);
+  if (!button.isConnected || !owner || !pending || pending.actor !== state.actor) return;
+  checkDecisionReceipt(key, pending, "仍在等待提交回执，请勿重复提交。");
+}
 
 async function submitDecision(button, choice) {
   const row = button.closest(".decisionRow");
   if (!owner || !row?.isConnected) return;
   const { key, run, path } = row.dataset, actor = state.actor;
   if (submittingDecisions.has(key)) return;
-  submittingDecisions.add(key);
+  const pending = { run, actor };
+  submittingDecisions.set(key, pending);
   row.querySelectorAll("button").forEach(control => control.disabled = true);
+  row.querySelector(".actions").insertAdjacentHTML("beforeend", receiptButton(key));
+  let failure;
   try {
     await api(path, { choice });
   } catch (error) {
-    if (page === 3 && owner && state.actor === actor && !$("modal").open &&
-        (!decisionFocus || decisionFocus === key)) {
-      checkDecisionReceipt(key, run, actor, error.message);
-      return;
-    }
+    failure = error.message || "提交结果未知";
   } finally {
     submittingDecisions.delete(key);
   }
-  if (page === 3 && state.actor === actor) await load();
+  if (page !== 3 || !owner || state.actor !== actor || (decisionFocus && decisionFocus !== key)) return;
+  if (pending.refresh?.(failure)) return;
+  if (failure && !$("modal").open) {
+    checkDecisionReceipt(key, pending, failure);
+    return;
+  }
+  await load();
 }
 
-function checkDecisionReceipt(key, run, actor, message) {
+function checkDecisionReceipt(key, pending, message) {
+  const { run, actor } = pending;
   show(`<div id=decisionReceipt><h3>核实决策结果</h3>
     <small>运行 <code>${esc(run)}</code> · 决策 <code>${esc(key)}</code></small>
-    <p>未收到成功确认，请勿重复提交。</p>
-    <small>${message === "Failed to fetch" ? "网络连接中断" : esc(message)}</small>
+    <p data-notice></p>
     <p role=status></p><div class=flex style="flex-wrap:wrap">
     <button class=main type=button>重新核实</button>
     <button type=button onclick="modal.close()">返回并同步</button>
     </div></div>`);
   const dialog = $("modal"), box = $("decisionReceipt");
   const status = box.querySelector("[role=status]"), retry = box.querySelector(".main");
-  const current = () => dialog.open && box.isConnected && owner && state.actor === actor;
+  const notice = box.querySelector("[data-notice]");
+  const active = () => dialog.open && box.isConnected && owner && state.actor === actor;
+  let sequence = 0, confirmed = false;
   dialog.addEventListener("close", () => {
+    if (pending.refresh === refresh) delete pending.refresh;
     if (page === 3 && state.actor === actor) load();
   }, { once: true });
-  retry.onclick = async () => {
-    if (!current() || retry.disabled) return;
+  async function read() {
+    const id = ++sequence;
+    const current = () => active() && id === sequence;
     retry.disabled = true;
     status.textContent = "正在只读核实原决策…";
     try {
@@ -103,18 +131,31 @@ function checkDecisionReceipt(key, run, actor, message) {
       const labels = { approve: "批准", drop: "放弃", request_fix: "退回修复" };
       if (!Object.hasOwn(labels, data.choice)) throw Error();
       const by = data.resolved_by ? "操作人 " + data.resolved_by : "无法核实操作人";
-      status.textContent = `原决策已处理 · ${labels[data.choice]}。 ${by}。仅凭记录无法判断本次请求是否送达。`;
+      status.textContent = `原决策已处理 · ${labels[data.choice]}。${by}。`
+        + (confirmed ? "" : "仅凭记录无法判断本次请求是否送达。");
     } catch {
       if (current()) status.textContent = "暂时无法核实，请重试。重新核实只读取原决策。";
     } finally {
       if (current()) retry.disabled = false;
     }
-  };
-  retry.click();
+  }
+  // A late submit result invalidates any earlier, still in-flight status read.
+  function refresh(detail) {
+    if (!active()) return false;
+    confirmed = !detail;
+    notice.textContent = detail === "Failed to fetch" ? "网络连接中断，请勿重复提交。"
+      : detail || "本次提交已收到成功回执。";
+    read();
+    return true;
+  }
+  retry.onclick = () => { if (active() && !retry.disabled) read(); };
+  pending.refresh = refresh;
+  refresh(message);
 }
 
 function decisionRow(d, task, history) {
   const path = "decisions/" + encodeURIComponent(d.id) + "/resolve";
+  const pending = submittingDecisions.get(d.id);
   const fix = owner && d.can_request_fix
     ? `<button onclick="if(confirm('将开放项退回原执行机修复，完成后再次复验？'))submitDecision(this,'request_fix')">退回修复</button>`
     : "";
@@ -136,8 +177,9 @@ function decisionRow(d, task, history) {
     <p class=decisionTip>${tip}</p></div>
     <div class=actions>
     <button onclick="details('${d.run}')">查看证据</button>
-    ${submittingDecisions.has(d.id) ? "<span role=status>正在提交…</span>" : fix}
-    ${owner && !submittingDecisions.has(d.id) ? `<button onclick="if(confirm('确认放弃本次运行？'))submitDecision(this,'drop')">放弃</button>
+    ${pending ? "<span role=status>正在提交…</span>" : fix}
+    ${owner && pending && pending.actor === state.actor ? receiptButton(d.id) : ""}
+    ${owner && !pending ? `<button onclick="if(confirm('确认放弃本次运行？'))submitDecision(this,'drop')">放弃</button>
       <button class=main onclick="submitDecision(this,'approve')">批准 → ${d.target === "done" ? "归档" : phaseName(d.target)}</button>` : ""}</div></div>`;
 }
 

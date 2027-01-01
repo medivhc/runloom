@@ -246,26 +246,45 @@ def review_return(browser, base, team, post, errors):
             resolve = base + f"/api/decisions/{decision_id}/resolve"
             receipt = base + f"/api/runs/{job['run']}/decision-status/{decision_id}"
             calls = []
-
-            def lose_reply(route):
-                assert route.fetch().status == 200
-                route.abort()
-
+            held = []
             page.on("request", lambda req: calls.append((req.method, req.url))
                     if req.url in (resolve, receipt) else None)
-            page.route(resolve, lose_reply, times=1)
+            page.route(resolve, lambda route: held.append(route), times=1)
             page.once("dialog", lambda dialog: dialog.accept())
-            action.tap()
+            with page.expect_request(resolve):
+                action.tap()
+            assert not row.locator("button:enabled").filter(has_text="退回修复").count()
+            lookup = row.get_by_role("button", name="核实结果")
+            lookup.wait_for()
+            # A background refresh must not re-enable a conflicting decision.
+            page.evaluate("load(true)")
+            for label in ("放弃", "退回修复", "批准"):
+                assert not row.locator("button:enabled").filter(has_text=label).count()
+            lookup.tap()
             box = page.locator("#decisionReceipt")
-            status = box.locator("[role=status]").filter(has_text="原决策已处理 · 退回修复")
-            status.wait_for()
-            assert "操作人" in status.inner_text() and action.is_disabled()
+            status = box.locator("[role=status]")
+            status.filter(has_text="原决策仍待处理").wait_for()
+            assert calls == [("POST", resolve), ("GET", receipt)]
+            # Sync after the server commit, while the POST reply is still in transit.
+            with page.expect_response(base + "/api/state"):
+                box.get_by_text("返回并同步", exact=True).tap()
+            assert held[0].fetch().status == 200
+            page.evaluate("load(true)")
+            assert not row.count()
+            page.get_by_role("button", name="核实结果").tap()
+            status.filter(has_text="原决策已处理 · 退回修复").wait_for()
+            with page.expect_response(receipt):
+                held[0].abort()
+            done = status.filter(has_text="原决策已处理 · 退回修复")
+            done.wait_for()
+            assert "操作人" in status.inner_text()
             with page.expect_response(receipt):
                 box.get_by_text("重新核实", exact=True).tap()
-            status.wait_for()
-            assert calls == [("POST", resolve), ("GET", receipt), ("GET", receipt)]
+            done.wait_for()
+            assert calls == [("POST", resolve)] + [("GET", receipt)] * 4
             box.get_by_text("返回并同步", exact=True).tap()
-            row.wait_for(state="detached")
+            # The original row is already gone. Wait for the receipt entry to clear.
+            page.get_by_role("button", name="核实结果").wait_for(state="detached")
             page.get_by_text("这条待办已不在待处理列表中").wait_for()
             assert decision_id in page.locator("#body").inner_text()
             assert page.locator("#body .row").count() == 0
@@ -276,7 +295,7 @@ def review_return(browser, base, team, post, errors):
             assert any(e["event"] == "决策 · 退回修复" for e in run["events"])
         page.close()
     print("Decision search, scope, summary permissions and stale selection passed")
-    print("Review return passed at 320/390px: viewer excluded, owner cancel, lost reply, read-only retry, same run and audit")
+    print("Review return passed at 320/390px: viewer excluded, owner cancel, delayed POST, lost reply, read-only retry, same run and audit")
 
 
 def check(base, team):
