@@ -163,12 +163,10 @@ function group(name, list, empty = "暂无记录") {
 }
 function chooseBatch() {
   show(
-    `<h3>选择要放弃的排队任务</h3><p>将停止派发并保留账本。预览不会暂停执行机。</p>${Q.filter(
-      matches,
-    )
+    `<h3>选择要放弃的排队任务</h3><p>将停止派发并保留账本。预览不会暂停执行机。</p>${Q.filter(queueMatcher())
       .map(
         (t) =>
-          `<label class=row><input type=checkbox name=dropItem value="${t.id}" style="width:auto">${esc(t.project)} · ${esc(t.title)}</label>`,
+          `<label class=row><input type=checkbox name=dropItem value="${esc(t.id)}" style="width:auto">${esc(t.project)} · ${esc(t.title)} <code>${esc(t.id)}</code></label>`,
       )
       .join("")}<button onclick="previewBatch()">核对清单</button>`,
   );
@@ -242,7 +240,7 @@ function row(t, q = false) {
       r?.started &&
       t.status == "running" &&
       Date.now() - Date.parse(r.started) > t.eta * 60000;
-  return `<div class="row ${wait(t) ? "locked" : ""}" ${q && owner ? "draggable=true ondragstart=\"drag='" + t.id + '\'" ondragend="drag=null" ondragover="event.preventDefault()" ondrop="moveTo(\'' + t.id + "')\"" : ""}><span class=tag>${q ? "⠿ " : ""}${t.grade}</span><div class=grow><strong>${esc(t.title)}</strong><br><small>${esc(t.project)} · 预计 ${t.eta} 分钟 · ${fmt(t.created)}</small></div><span class="tag ${wait(t) || t.status == "awaiting_decision" ? "warn" : ""}">${wait(t) ? "🔒 等待 " + esc(task(t.dep)?.title || t.dep) : late ? "已超预估，需核查" : labels[t.status]}</span>${weakTag(r?.history)}${selfGrant(t)}${webGrant(t)}${q ? moveButtons(t) : ""}${r ? `<button onclick="details('${r.id}')">${phaseName(r.phase)} ↗</button>` : owner ? `<button onclick="act('queue/${t.id}/pin-next',{before:Q.map(t=>t.id)})">设为下一个</button>` : ""}</div>`;
+  return `<div class="row ${wait(t) ? "locked" : ""}" ${q && owner ? "draggable=true ondragstart=\"drag='" + t.id + '\'" ondragend="drag=null" ondragover="event.preventDefault()" ondrop="moveTo(\'' + t.id + "')\"" : ""}><span class=tag>${q ? "⠿ " : ""}${t.grade}</span><div class=grow><strong>${esc(t.title)}</strong><br><small>${esc(t.project)}${page === 1 ? ` · 任务 <code>${esc(t.id)}</code>` : ""} · 预计 ${t.eta} 分钟 · ${fmt(t.created)}</small></div><span class="tag ${wait(t) || t.status == "awaiting_decision" ? "warn" : ""}">${wait(t) ? "🔒 等待 " + esc(task(t.dep)?.title || t.dep) : late ? "已超预估，需核查" : labels[t.status]}</span>${weakTag(r?.history)}${selfGrant(t)}${webGrant(t)}${q ? moveButtons(t) : ""}${r ? `<button onclick="details('${r.id}')">${phaseName(r.phase)} ↗</button>` : owner ? `<button onclick="act('queue/${t.id}/pin-next',{before:Q.map(t=>t.id)})">设为下一个</button>` : ""}</div>`;
 }
 function moveTo(id) {
   let before = Q.map((t) => t.id),
@@ -325,11 +323,14 @@ const phaseName = (p) =>
     done: "已完成",
     dropped: "已放弃",
   })[p] || esc(p);
-const matches = (t) =>
-  [t.title, t.project, t.run]
-    .join(" ")
-    .toLowerCase()
-    .includes($("search").value.trim().toLowerCase());
+function queueMatcher() {
+  const query = $("search").value.trim().toLowerCase();
+  // Resolve against the full snapshot once. Even after a task leaves the queue,
+  // its ID must not select a different task that mentions it in the title.
+  const exact = query && state.tasks.find(t => String(t.id).toLowerCase() === query);
+  if (exact) return t => t.id === exact.id;
+  return t => [t.title, t.project, t.run].join(" ").toLowerCase().includes(query);
+}
 
 function moveButtons(t) {
   if (!owner) return "";

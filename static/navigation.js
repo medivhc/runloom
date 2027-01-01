@@ -327,6 +327,15 @@ function decisionRow(d, task, history) {
       <button class=main onclick="submitDecision(this,'approve')">批准 → ${d.target === "done" ? "归档" : phaseName(d.target)}</button>` : ""}</div></div>`;
 }
 
+function queueView() {
+  const matches = queueMatcher();
+  const queued = Q.filter(matches);
+  const batch = owner && queued.length
+    ? ' <button class=link onclick="chooseBatch()">批量放弃</button>' : "";
+  return group("正在执行", R.filter(matches).map(t => row(t)), "无匹配的运行任务") +
+    group("待派发队列" + batch, queued.map(t => row(t, true)), "暂无匹配任务");
+}
+
 function render() {
   owner = state.actor.split(":")[0] === "owner";
   restoreSubmissions(owner ? state.actor : null);
@@ -353,7 +362,8 @@ function render() {
   mobileTabs();
   $("search").hidden = ![1, 3, 4].includes(page) || !!decisionFocus;
   $("search").placeholder = page === 3
-    ? "搜索项目、标题、原因或编号" : "搜索任务、项目或运行编号";
+    ? "搜索项目、标题、原因或编号"
+    : page === 1 ? "搜索任务编号、标题、项目或运行编号" : "搜索任务、项目或运行编号";
   $("search").setAttribute("aria-label", $("search").placeholder);
   $("user").innerHTML =
     "<i>" +
@@ -407,20 +417,7 @@ function render() {
   }
   $("body").innerHTML = [
     overview,
-    () =>
-      group(
-        "正在执行",
-        R.filter(matches).map((t) => row(t)),
-        "无匹配的运行任务",
-      ) +
-      group(
-        "待派发队列" +
-          (owner && Q.length
-            ? ' <button class=link onclick="chooseBatch()">批量放弃</button>'
-            : ""),
-        Q.filter(matches).map((t) => row(t, true)),
-        "暂无匹配任务",
-      ),
+    queueView,
     gantt,
     decisionInbox,
     runRecords,

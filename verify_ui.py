@@ -608,7 +608,21 @@ def dependency_alerts(browser, base, team, post, errors, parent, run):
     assert text.count(parent) == 2 and "isolated test fault" not in text
     assert modal.evaluate("el => el.scrollWidth <= el.clientWidth")
     modal.get_by_role("button", name="关闭").tap()
+    page.evaluate("go(1)")
+    search = page.locator("#search")
+    assert "任务编号" in search.get_attribute("aria-label")
+    search.fill("  " + first.upper() + "  ")
+    page.evaluate("load(true)")
+    assert page.locator("#body .row code").all_text_contents() == [first]
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    search.fill("dependent")
+    assert set(page.locator("#body .row code").all_text_contents()) == {first, indirect, second}
+    search.fill("not-a-queue-task")
+    assert "暂无匹配任务" in page.locator("#body").inner_text()
+    search.fill("")
+    assert first in page.locator("#body .row code").all_text_contents()
     assert not writes, writes
+    print("Queue search passed: viewer, same title, exact task ID, refresh, reset and no writes")
     page.close()
     print("Dependency alerts passed: viewer, old scan, two direct tasks, pause, no writes")
 
@@ -667,6 +681,12 @@ def check(base, team):
         mobile_order(browser, base, team["owner"], errors)
         job = post("claim", "worker", projects=["nexus-next"])
         assert job["task"]["title"] == "two"
+        page.evaluate("load(true)")
+        for query in (job["task"]["id"], job["run"]):
+            page.fill("#search", query.upper())
+            assert page.locator("#body .row code").all_text_contents() == [job["task"]["id"]]
+            assert not page.get_by_role("button", name="批量放弃").count()
+        page.fill("#search", "")
         post(
             "result",
             "worker",
