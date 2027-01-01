@@ -261,6 +261,8 @@ def review_return(browser, base, team, post, errors):
             assert not row.locator("button:enabled").filter(has_text="退回修复").count()
             lookup = row.get_by_role("button", name="核实结果")
             lookup.wait_for()
+            marker = f"runloom.receipts.v1/owner/{decision_id}"
+            assert page.evaluate("key => sessionStorage.getItem(key)", marker) == job["run"]
             # A background refresh must not re-enable a conflicting decision.
             page.evaluate("load(true)")
             for label in ("放弃", "退回修复", "批准"):
@@ -293,6 +295,7 @@ def review_return(browser, base, team, post, errors):
             page.get_by_text("这条待办已不在待处理列表中").wait_for()
             assert decision_id in page.locator("#body").inner_text()
             assert page.locator("#body .row").count() == 0
+            assert page.evaluate("key => sessionStorage.getItem(key)", marker) is None
             page.tap("#decisionBack")
             assert page.locator("#body .row").count() >= 1
             run = post("runs/" + job["run"], "owner")
@@ -344,6 +347,8 @@ def unknown_decision(browser, base, team, post, errors):
     box.get_by_text("返回并同步", exact=True).tap()
     row.locator("button:enabled").filter(has_text="退回修复").wait_for()
     assert not lookup.count()
+    marker = f"runloom.receipts.v1/owner/{key}"
+    assert page.evaluate("name => sessionStorage.getItem(name)", marker) is None
 
     # The transport buffers the exact POST for later delivery but reports failure now.
     buffered, calls = [], []
@@ -355,10 +360,42 @@ def unknown_decision(browser, base, team, post, errors):
     page.on("request", lambda r: calls.append((r.method, r.url))
             if r.url in (resolve, receipt) else None)
     page.route(resolve, disconnect, times=1)
+    # Storage failure must be visible before sending anything.
+    page.evaluate("""() => {
+        const write = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(key, value) {
+            if (key.startsWith("runloom.receipts.")) {
+                Storage.prototype.setItem = write;
+                throw new DOMException("full", "QuotaExceededError");
+            }
+            return write.call(this, key, value);
+        };
+    }""")
+    page.once("dialog", lambda dialog: dialog.accept())
+    action.tap()
+    row.get_by_role("alert").filter(has_text="本次未提交").wait_for()
+    assert not calls and action.is_enabled()
     page.once("dialog", lambda dialog: dialog.accept())
     action.tap()
     status.filter(has_text="原决策仍待处理").wait_for()
     sync_and_return()
+
+    # A different identity in the same tab must not inherit this owner's checks.
+    assert page.evaluate("name => sessionStorage.getItem(name)", marker) == run
+    page.evaluate("value => { token = sessionStorage.token = value; }", team["viewer"])
+    page.reload()
+    page.wait_for_function("state?.actor === 'viewer' && !!state.history_page")
+    assert not page.locator("#decisionRecovery").count()
+    page.evaluate("value => { token = sessionStorage.token = value; }", team["owner"])
+    # A full browser reload must keep the same guard, even after an initial pending read.
+    page.reload()
+    page.wait_for_function("state?.actor === 'owner' && !!state.history_page")
+    page.locator("#decisionRecovery").get_by_text("决策中心 →", exact=True).tap()
+    row.wait_for()
+    for label in ("放弃", "退回修复", "批准"):
+        assert not row.locator("button:enabled").filter(has_text=label).count(), label
+    assert lookup.is_visible()
+    assert calls == [("POST", resolve), ("GET", receipt)]
     page.route(receipt, lambda route: route.abort(), times=1)
     lookup.tap()
     status.filter(has_text="暂时无法核实").wait_for()
@@ -376,15 +413,32 @@ def unknown_decision(browser, base, team, post, errors):
     assert post(f"runs/{run}", "owner")["status"] == "awaiting_decision"
     assert len(buffered) == 1 and buffered[0].post_data_json == {"choice": "request_fix"}
     assert page.request.fetch(buffered[0]).status == 200
-    lookup.tap()
+    # After delivery the item has disappeared from the inbox. The overview still links
+    # to its own receipt, never to another decision on this run.
+    page.reload()
+    page.wait_for_function("!!state?.history_page")
+    recovery = page.locator("#decisionRecovery")
+    recovery.wait_for()
+    assert key in recovery.inner_text() and run in recovery.inner_text()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert not page.evaluate("key => D.some(d => d.id === key)", key)
+    recovery.get_by_text("核实结果", exact=True).tap()
     status.filter(has_text="原决策已处理 · 退回修复").wait_for()
     box.get_by_text("返回并同步", exact=True).tap()
-    row.wait_for(state="detached")
+    recovery.wait_for(state="detached")
+    assert page.evaluate("name => sessionStorage.getItem(name)", marker) is None
+    page.reload()
+    page.wait_for_function("!!state?.history_page")
+    assert not recovery.count()
+    page.evaluate("go(3)")
+    page.wait_for_function("!state.history_page")
+    assert not row.count()
     assert calls == [("POST", resolve)] + [("GET", receipt)] * 5, calls
     assert not page.locator(f'button[data-key="{key}"]').count()
     assert post(f"runs/{run}", "owner")["phase"] == "fix"
     page.close()
     print("Unknown decision passed: explicit rejection, pending, navigation, failed and timed-out reads, one buffered POST")
+    print("Reload recovery passed: pending guard, removed row, explicit receipt GET, confirmed cleanup")
 
 
 def check(base, team):
