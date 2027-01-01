@@ -156,6 +156,13 @@ def forecast_and_age(page):
           completed: ends.get("done") === Date.parse(prior),
           ages: ageLabel(ago(.5)).includes("warn") && ageLabel(ago(2)).includes("danger"),
           waits: decisionWait(ago(24)).includes("warn") && decisionWait(ago(72)).includes("danger"),
+          unknownWait: [null, "broken", "2025-02-29T03:00:00Z", "2025-02-01T03:00:00", ago(-2)]
+            .every(created => {
+              const row = decisionRow({id:"d", run:"r", created}, null, []);
+              return row.includes("时长未知") && row.includes("时间待核查") &&
+                !row.includes("已等待") && !row.includes("1970") && !row.includes("Invalid Date");
+            }),
+          validWait: waitMinutes("2024-02-29T08:00:00+08:00", Date.parse("2024-02-29T00:02:00Z")) === 2,
           weak: weakTag([{weak:true}]).includes("danger"),
           globalAge: $("who").textContent.includes("数据年龄"),
         };
