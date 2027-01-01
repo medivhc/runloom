@@ -57,6 +57,7 @@ def describe(stage, phase, signal, digest):
 
 
 def report(q, *, decode=None):
+    now = datetime.now(timezone.utc)
     result = []
     for (project,) in q("select distinct project from tasks order by project"):
         phases = defaultdict(list)
@@ -131,8 +132,8 @@ def report(q, *, decode=None):
             pending += not choice
             try:
                 start = datetime.fromisoformat(created)
-                end = datetime.fromisoformat(at) if at else datetime.now(timezone.utc)
-                if start.tzinfo is None or end.tzinfo is None or end < start:
+                end = datetime.fromisoformat(at) if at else now
+                if start.tzinfo is None or end.tzinfo is None or not start <= end <= now:
                     unknown += 1
                     continue
                 waits.append((end - start).total_seconds())

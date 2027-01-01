@@ -318,3 +318,44 @@ def test_bad_resolution_times_do_not_hide_valid_waits(board, tmp_path):
             assert stats["decisions"] == 6 and stats["pending"] == 0
             assert stats["unknown_waits"] == 4 and stats["wait_s"] == 90
         assert before == list(db.iterdump())
+
+
+@pytest.mark.parametrize("endpoint", ["state?limit=1", "state"])
+def test_resolved_waits_use_one_utc_cutoff(board, tmp_path, monkeypatch, endpoint):
+    import diagnostics
+
+    class Clock(datetime):
+        calls = 0
+
+        @classmethod
+        def now(cls, tz):
+            assert tz is timezone.utc
+            cls.calls += 1
+            return cls(2026, 1, 1, tzinfo=tz)
+
+    monkeypatch.setattr(diagnostics, "datetime", Clock)
+    times = [
+        ("2099-01-01T00:00:00Z", "2099-01-01T00:01:00Z"),  # both future
+        ("2025-12-31T23:59:59Z", "2026-01-01T00:00:01Z"),  # future end
+        ("2026-01-01T00:59:30+01:00", "2026-01-01T00:00:00Z"),  # exactly now
+        ("2025-12-31T19:00:00-05:00", "2026-01-01T00:00:00Z"),  # zero
+    ]
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute(
+            "insert into tasks values('t','check','demo','M',1,null,'done',?,'r')",
+            (times[2][0],),
+        )
+        db.execute("insert into runs values('r','t','done','worker',null,null,'[]')")
+        for i, (created, at) in enumerate(times):
+            db.execute(
+                "insert into decisions values(?,'r','check','done','approve',?)",
+                (str(i), created),
+            )
+            db.execute("insert into resolution_times values(?,?)", (str(i), at))
+        db.commit()
+        before = list(db.iterdump())
+        stats, = board(endpoint)["evolution"]["diagnostics"]
+        assert stats["decisions"] == 4 and stats["pending"] == 0
+        assert (stats["wait_s"], stats["unknown_waits"]) == (30, 2)
+        assert Clock.calls == 1
+        assert before == list(db.iterdump())
