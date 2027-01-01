@@ -1,4 +1,4 @@
-let decisionType = "all", decisionFocus = null;
+let decisionType = "all", decisionFocus = null, compactDecision = false;
 
 function changeDecisionType(type) {
   decisionType = type;
@@ -143,7 +143,7 @@ function render() {
     $("body").innerHTML = '<div class=empty role=status>正在读取审计日志…</div>';
     return;
   }
-  if ((state.history_page && page !== 0) || (state.run_page && page !== 4) ||
+  if ((state.history_page && dataView() !== "overview") || (state.run_page && page !== 4) ||
       (state.audit_page && page !== 5)) {
     $("body").innerHTML = '<div class=empty role=status>正在读取完整视图…</div>';
     return;
