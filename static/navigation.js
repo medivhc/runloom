@@ -62,7 +62,7 @@ function decisionRow(d, task, history) {
     <small>${esc(task?.project)} · 运行 <code>${esc(d.run)}</code> · 决策 <code>${esc(d.id)}</code></small>
     <p><strong>${esc(task?.title || d.run)}</strong> ${decisionWait(d.created)}</p>
     <div>${esc(d.reason)} ${weakTag(history)}</div>
-    <small>${fmt(d.created)}${last ? " · 最近报告 " + phaseName(last.phase) + " · " + esc(last.verdict) : ""}</small>
+    <small>${waitMinutes(d.created) === null ? "时间待核查" : fmt(d.created)}${last ? " · 最近报告 " + phaseName(last.phase) + " · " + esc(last.verdict) : ""}</small>
     <p class=decisionTip>${tip}</p></div>
     <div class=actions>
     <button onclick="details('${d.run}')">查看证据</button>
@@ -226,12 +226,21 @@ function urgency(value, warn, danger) {
   return value >= danger ? "danger" : value >= warn ? "warn" : "";
 }
 
+function waitMinutes(created, now = Date.now()) {
+  if (typeof created !== "string" || created.startsWith("0000-") ||
+      !/^\d{4}-\d{2}-\d{2}[T ](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(created))
+    return null;
+  const start = Date.parse(created);
+  if (!Number.isFinite(start) || start > now) return null;
+  // Date.parse can silently turn 29 February into 1 March.
+  const date = created.slice(0, 10);
+  if (!new Date(date).toISOString().startsWith(date)) return null;
+  return Math.floor((now - start) / 60000);
+}
+
 function decisionWait(created) {
-  const minutes = Math.max(
-    0,
-    Math.floor((Date.now() - Date.parse(created)) / 60000),
-  );
-  if (!Number.isFinite(minutes)) return "";
+  const minutes = waitMinutes(created);
+  if (minutes === null) return '<span class=tag>时长未知</span>';
   const hours = Math.floor(minutes / 60);
   return `<span class="tag ${urgency(hours, 24, 72)}">已等待 ${hours ? hours + " 小时 " : ""}${minutes % 60} 分钟</span>`;
 }

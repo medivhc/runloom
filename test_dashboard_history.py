@@ -265,3 +265,97 @@ def test_page_and_context_share_the_ledger_transaction(board, tmp_path, monkeypa
     monkeypatch.setattr(dashboard_history, "related", probe)
     board("state?limit=10")
     assert calls == [True]
+
+
+def test_unknown_decision_waits_keep_compact_and_full_state_available(board, tmp_path):
+    stamp = datetime.now(timezone.utc).isoformat()
+    times = [None, "broken", "2025-02-29T03:00:00Z", "2025-02-01T03:00:00", "2099-01-01T00:00:00Z"]
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        for index, value in enumerate(times):
+            task, run = f"task{index}", f"run{index}"
+            db.execute(
+                "insert into tasks values(?,?,?,?,?,?,?,?,?)",
+                (task, "核对", "demo", "S", 1, None, "awaiting_decision", stamp, run),
+            )
+            db.execute("insert into runs values(?,?,?,?,?,?,?)",
+                       (run, task, "review", "worker", None, None, "[]"))
+            db.execute("insert into decisions values(?,?,?,?,?,?)",
+                       (f"decision{index}", run, "确认", "evidence", None, value))
+    for endpoint in ("state?limit=1", "state"):
+        state = board(endpoint)
+        stats = state["evolution"]["diagnostics"][0]
+        assert stats["pending"] == stats["decisions"] == stats["unknown_waits"] == len(times)
+        assert stats["wait_s"] == 0
+        assert len(state["decisions"]) == len(times)
+
+
+def test_bad_resolution_times_do_not_hide_valid_waits(board, tmp_path):
+    stamp = "2026-01-01T01:00:00+01:00"
+    ends = [
+        "2026-01-01T00:01:30Z",  # 90 seconds, despite different offsets
+        "2026-01-01T00:00:00Z",  # a legitimate zero
+        "2025-12-31T23:59:59Z",
+        "2026-01-01T00:01:30",
+        "invalid",
+        None,
+    ]
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute(
+            "insert into tasks values('t','verify','demo','M',1,null,'done',?,'r')", (stamp,)
+        )
+        db.execute("insert into runs values('r','t','done','worker',null,null,'[]')")
+        for i, end in enumerate(ends):
+            db.execute(
+                "insert into decisions values(?,'r','verify','done','approve',?)",
+                (str(i), stamp),
+            )
+            if end is not None:
+                db.execute("insert into resolution_times values(?,?)", (str(i), end))
+        db.commit()
+        before = list(db.iterdump())
+        for endpoint in ("state?limit=1", "state"):
+            stats, = board(endpoint)["evolution"]["diagnostics"]
+            assert stats["decisions"] == 6 and stats["pending"] == 0
+            assert stats["unknown_waits"] == 4 and stats["wait_s"] == 90
+        assert before == list(db.iterdump())
+
+
+@pytest.mark.parametrize("endpoint", ["state?limit=1", "state"])
+def test_resolved_waits_use_one_utc_cutoff(board, tmp_path, monkeypatch, endpoint):
+    import diagnostics
+
+    class Clock(datetime):
+        calls = 0
+
+        @classmethod
+        def now(cls, tz):
+            assert tz is timezone.utc
+            cls.calls += 1
+            return cls(2026, 1, 1, tzinfo=tz)
+
+    monkeypatch.setattr(diagnostics, "datetime", Clock)
+    times = [
+        ("2099-01-01T00:00:00Z", "2099-01-01T00:01:00Z"),  # both future
+        ("2025-12-31T23:59:59Z", "2026-01-01T00:00:01Z"),  # future end
+        ("2026-01-01T00:59:30+01:00", "2026-01-01T00:00:00Z"),  # exactly now
+        ("2025-12-31T19:00:00-05:00", "2026-01-01T00:00:00Z"),  # zero
+    ]
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute(
+            "insert into tasks values('t','check','demo','M',1,null,'done',?,'r')",
+            (times[2][0],),
+        )
+        db.execute("insert into runs values('r','t','done','worker',null,null,'[]')")
+        for i, (created, at) in enumerate(times):
+            db.execute(
+                "insert into decisions values(?,'r','check','done','approve',?)",
+                (str(i), created),
+            )
+            db.execute("insert into resolution_times values(?,?)", (str(i), at))
+        db.commit()
+        before = list(db.iterdump())
+        stats, = board(endpoint)["evolution"]["diagnostics"]
+        assert stats["decisions"] == 4 and stats["pending"] == 0
+        assert (stats["wait_s"], stats["unknown_waits"]) == (30, 2)
+        assert Clock.calls == 1
+        assert before == list(db.iterdump())

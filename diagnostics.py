@@ -57,6 +57,7 @@ def describe(stage, phase, signal, digest):
 
 
 def report(q, *, decode=None):
+    now = datetime.now(timezone.utc)
     result = []
     for (project,) in q("select distinct project from tasks order by project"):
         phases = defaultdict(list)
@@ -129,10 +130,16 @@ def report(q, *, decode=None):
                 unknown += 1
                 continue
             pending += not choice
-            end = datetime.fromisoformat(at) if at else datetime.now(timezone.utc)
-            waits.append(
-                max(0, (end - datetime.fromisoformat(created)).total_seconds())
-            )
+            try:
+                start = datetime.fromisoformat(created)
+                end = datetime.fromisoformat(at) if at else now
+                if start.tzinfo is None or end.tzinfo is None or not start <= end <= now:
+                    unknown += 1
+                    continue
+                waits.append((end - start).total_seconds())
+            except (TypeError, ValueError, OverflowError):
+                # Keep the decision visible even if its timing is unusable.
+                unknown += 1
         for m in usage.values():
             if not m["cost_samples"]:
                 m["usd"] = None
