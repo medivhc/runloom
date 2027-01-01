@@ -171,6 +171,8 @@ with db() as q:
     q("create table if not exists sources(name primary key,at,payload)")
     q("create table if not exists web_grants(task text primary key,actor text,at text)")
     q("create table if not exists resolution_times(id primary key,at text)")
+    q("""create table if not exists decision_guards(
+        id text primary key, version text not null, actor text, choice text)""")
     q(
         "create table if not exists batches(id text primary key,actor text,items text,created real,confirmed text)"
     )
@@ -448,6 +450,25 @@ def require_decision(ok, detail="状态已变化，请刷新"):
         raise HTTPException(409, detail, headers={"X-Runloom-Decision": "rejected"})
 
 
+def decision_guard(q, key):
+    row = q(
+        "select version,actor,choice from decision_guards where id=?", (key,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def change_guard(q, op, actor, key, choice):
+    # The caller holds BEGIN IMMEDIATE. Keep a new version even on cancellation:
+    # a delayed reservation from the previous screen must never re-acquire it.
+    q(
+        "insert or replace into decision_guards values(?,?,?,?)",
+        (key, uuid.uuid4().hex, actor if choice else None, choice),
+    )
+    # Team audit is shared. Only owners should see the uncommitted choice.
+    audit(q, actor, op, "登记待提交决定" if choice else "撤销未生效登记")
+    return decision_guard(q, key)
+
+
 def decision_receipt(q, actor, run_id, key):
     """Report the ledger result, never acknowledge a specific HTTP request."""
     row = q("select choice from decisions where id=? and run=?", (key, run_id)).fetchone()
@@ -455,6 +476,8 @@ def decision_receipt(q, actor, run_id, key):
     choice = row["choice"]
     result = dict(actor=actor, id=key, run=run_id, choice=choice, resolved_by=None)
     if choice is None:
+        if guard := decision_guard(q, key):
+            result["guard"] = guard
         return result
     check(choice in ("approve", "drop", "request_fix"), "决策结果异常")
     audit_rows = q(
@@ -486,6 +509,8 @@ def proposal_decision_page(q, followup, key):
             dict(phase=h.get("phase"), verdict=h.get("verdict"), weak=bool(h.get("weak")))
             for h in history
         ]
+        if guard := decision_guard(q, key):
+            item["guard"] = guard
         item["can_request_fix"] = key in submissions.fix_candidates(q, key)
         page["item"] = item
     return page
@@ -713,7 +738,13 @@ def api(
                 overview = evolution.overview(q)
             if role == "owner" and any(not d["choice"] for d in ds):
                 candidates = submissions.fix_candidates(q)
+                guards = {
+                    r["id"]: dict(version=r["version"], actor=r["actor"], choice=r["choice"])
+                    for r in q("select * from decision_guards")
+                }
                 for d in ds:
+                    if d["id"] in guards:
+                        d["guard"] = guards[d["id"]]
                     if d["id"] in candidates:
                         d["can_request_fix"] = True
             return dict(
@@ -878,13 +909,29 @@ def api(
                 chain=chain,
                 trusted_routes=trusted_routes,
             )
-        elif op.startswith("decisions/") and op.endswith("/resolve"):
-            d = q(
-                "select * from decisions where id=? and choice is null",
-                (op.split("/")[1],),
-            ).fetchone()
+        elif len(path) == 3 and path[0] == "decisions" and path[2] in ("reserve", "cancel", "resolve"):
+            _, key, action = path
+            d = q("select * from decisions where id=? and choice is null", (key,)).fetchone()
+            require_decision(d)
+            guard = decision_guard(q, key)
+            version = guard["version"] if guard else ""
+            held = guard and guard["actor"] is not None
             choice = b.get("choice")
-            require_decision(d and choice in ("approve", "drop", "request_fix"))
+            if action in ("reserve", "cancel"):
+                require_decision(b.get("run") == d["run"] and b.get("version") == version)
+                if action == "cancel":
+                    require_decision(held and b.get("confirm") is True)
+                    return change_guard(q, op, a, key, None)
+                require_decision(not held, "该决策已有提交登记，请先核实")
+            elif guard:
+                require_decision(
+                    held and b.get("version") == version and guard["actor"] == a
+                    and guard["choice"] == choice, "提交登记已变化，请先核实"
+                )
+            else:
+                # Existing unversioned clients can still resolve untouched decisions.
+                require_decision("version" not in b)
+            require_decision(choice in ("approve", "drop", "request_fix"))
             target = d["target"]
             if choice == "request_fix":
                 require_decision(
@@ -899,6 +946,9 @@ def api(
                     supports_phase(q, d["run"], target),
                     "原执行机尚未声明目标阶段能力",
                 )
+            if action == "reserve":
+                return change_guard(q, op, a, key, choice)
+            q("delete from decision_guards where id=?", (key,))
             q("update decisions set choice=? where id=?", (choice, d["id"]))
             q("insert into resolution_times values(?,?)", (d["id"], now()))
             nextphase(q, d["run"], target)

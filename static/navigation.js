@@ -49,9 +49,10 @@ function decisionInbox() {
       .map(removedSubmission).join("");
 }
 
-// A pending GET cannot rule out a late write. Keep each guard in this tab only.
+// Keep this tab’s receipt links even after a decision leaves the server inbox.
 const submittingDecisions = new Map();
 const receiptTimeoutMs = 10000;
+const validGuardVersion = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 const unknownDecision = "提交结果未知，原请求可能仍会生效。请勿重复提交。";
 
 let submissionActor;
@@ -90,15 +91,21 @@ function removedSubmission(key) {
 }
 
 function inspectSubmission(button) {
+  if (!button.isConnected || !owner) return;
   const key = button.dataset.key, pending = submittingDecisions.get(key);
-  if (!button.isConnected || !owner || !pending || pending.actor !== state.actor) return;
+  if (!pending) {
+    const run = button.closest(".decisionRow")?.dataset.run;
+    if (run) checkDecisionReceipt(key, { run, actor: state.actor }, "请核对登记人和决定。撤销登记不会撤回已生效的决定。");
+    return;
+  }
+  if (pending.actor !== state.actor) return;
   checkDecisionReceipt(key, pending, pending.outcome === "unknown" ? unknownDecision : "仍在等待提交回执，请勿重复提交。");
 }
 
 async function submitDecision(button, choice) {
   const row = button.closest(".decisionRow");
   if (!owner || !row?.isConnected) return;
-  const { key, run, path } = row.dataset, actor = state.actor;
+  const { key, run, path, version } = row.dataset, actor = state.actor;
   if (submittingDecisions.has(key)) return;
   // Record identifiers before dispatch. A reload can interrupt the POST itself.
   row.querySelector("[data-storage-error]")?.remove();
@@ -115,11 +122,24 @@ async function submitDecision(button, choice) {
   row.querySelector(".actions").insertAdjacentHTML("beforeend", receiptButton(key));
   let failure;
   try {
-    if (await api(path, { choice }) !== true) throw Error("无法识别提交回执");
+    const guard = await api(`decisions/${encodeURIComponent(key)}/reserve`, { run, choice, version });
+    if (!validGuardVersion(guard?.version) || guard.actor !== actor || guard.choice !== choice || state.actor !== actor)
+      throw Error("无法核实登记");
+    pending.version = guard.version;
+    if (await api(path, { choice, version: guard.version }) !== true) throw Error("无法识别提交回执");
     pending.outcome = "confirmed";
   } catch (error) {
-    pending.outcome = error.decisionRejected ? "rejected" : "unknown";
-    failure = pending.outcome === "unknown" ? unknownDecision : "提交已被拒绝 · " + error.message;
+    if (error.decisionRejected) {
+      pending.outcome = "rejected";
+      failure = "提交已被拒绝 · " + error.message;
+    } else if (!pending.version) {
+      // No matching registration reply means this client never sent a decision.
+      pending.outcome = "unconfirmed";
+      failure = "登记结果未知，尚未发送决定。请核实是否需要撤销登记。";
+    } else {
+      pending.outcome = "unknown";
+      failure = unknownDecision;
+    }
   }
   if (pending.outcome !== "unknown") clearSubmission(key, pending);
   if (!owner || state.actor !== actor) return;
@@ -140,11 +160,13 @@ function checkDecisionReceipt(key, pending, message) {
     <p data-notice></p>
     <p role=status></p><div class=flex style="flex-wrap:wrap">
     <button class=main type=button>重新核实</button>
+    <button type=button data-cancel hidden>撤销登记</button>
     <button type=button onclick="modal.close()">返回并同步</button>
     </div></div>`);
   const dialog = $("modal"), box = $("decisionReceipt");
   const status = box.querySelector("[role=status]"), retry = box.querySelector(".main");
-  const notice = box.querySelector("[data-notice]");
+  const notice = box.querySelector("[data-notice]"), cancel = box.querySelector("[data-cancel]");
+  const labels = { approve: "批准", drop: "放弃", request_fix: "退回修复" };
   const active = () => dialog.open && box.isConnected && owner && state.actor === actor;
   let reading;
   dialog.addEventListener("close", () => {
@@ -164,6 +186,7 @@ function checkDecisionReceipt(key, pending, message) {
       retry.disabled = false;
       status.textContent = "核实超时。可重新核实，查询不会重发决定。";
     }, receiptTimeoutMs);
+    cancel.hidden = true;
     retry.disabled = true;
     status.textContent = "正在只读核实原决策…";
     try {
@@ -174,13 +197,40 @@ function checkDecisionReceipt(key, pending, message) {
         status.textContent = "身份或原决策已变化，请返回并同步。";
         return;
       }
+      if (data.choice === null && data.guard) {
+        const { version, actor: holder, choice } = data.guard;
+        if (!validGuardVersion(version)) throw Error();
+        if (holder === null && choice === null) {
+          if (pending.outcome === "unknown" || pending.version) clearSubmission(key, pending);
+          status.textContent = "原登记已撤销，决策仍待处理。请返回并同步。";
+          return;
+        }
+        if (typeof holder !== "string" || holder.split(":")[0] !== "owner"
+            || typeof choice !== "string" || !Object.hasOwn(labels, choice)) throw Error();
+        const summary = `${holder} 已登记「${labels[choice]}」`;
+        status.textContent = `原决策仍待处理。${summary}，尚未生效。`;
+        cancel.hidden = false;
+        cancel.onclick = async () => {
+          if (!active() || cancel.hidden || !confirm(`${summary}。确认撤销决策 ${key} 的登记？撤销成功后，该次迟到的提交将被拒绝。`)) return;
+          cancel.hidden = true;
+          try {
+            const next = await api(`decisions/${encodeURIComponent(key)}/cancel`, { run, version, confirm: true });
+            if (!validGuardVersion(next?.version) || next.version === version || next.actor !== null || next.choice !== null)
+              throw Error();
+            if (active()) notice.textContent = "已撤销这次登记，未改变决策。";
+          } catch {
+            if (active()) notice.textContent = "未确认撤销成功，请核对最新结果。";
+          }
+          if (active()) read();
+        };
+        return;
+      }
       if (data.choice === null) {
         status.textContent = pending.outcome === "rejected"
           ? "原决策仍待处理。请返回并同步后再操作。"
           : "原决策仍待处理。原请求可能尚未到达或正在处理，请稍后重新核实。";
         return;
       }
-      const labels = { approve: "批准", drop: "放弃", request_fix: "退回修复" };
       if (typeof data.choice !== "string" || !Object.hasOwn(labels, data.choice)) throw Error();
       if (pending.outcome === "unknown" && submittingDecisions.get(key) === pending) {
         clearSubmission(key, pending);
@@ -214,6 +264,9 @@ function checkDecisionReceipt(key, pending, message) {
 function decisionRow(d, task, history) {
   const path = "decisions/" + encodeURIComponent(d.id) + "/resolve";
   const pending = submittingDecisions.get(d.id);
+  const held = owner && d.guard?.actor;
+  const progress = pending ? (pending.outcome === "unknown" ? "提交结果未知，请先核实" : "正在提交…")
+    : held ? held + " 已登记，等待核实" : "";
   const fix = owner && d.can_request_fix
     ? `<button onclick="if(confirm('将开放项退回原执行机修复，完成后再次复验？'))submitDecision(this,'request_fix')">退回修复</button>`
     : "";
@@ -227,7 +280,7 @@ function decisionRow(d, task, history) {
         : last?.verdict === "PARTIAL" || last?.verdict === "FAIL"
           ? "核对未完成项和失败记录，再决定是否继续。"
           : "请核对阶段报告和审批范围。";
-  return `<div class="row decisionRow" data-key="${esc(d.id)}" data-run="${esc(d.run)}" data-path="${esc(path)}"><div class=grow>
+  return `<div class="row decisionRow" data-key="${esc(d.id)}" data-run="${esc(d.run)}" data-path="${esc(path)}" data-version="${esc(d.guard?.version)}"><div class=grow>
     <small>${esc(task?.project)} · 运行 <code>${esc(d.run)}</code> · 决策 <code>${esc(d.id)}</code></small>
     <p><strong>${esc(task?.title || d.run)}</strong> ${decisionWait(d.created)}</p>
     <div>${esc(d.reason)} ${weakTag(history)}</div>
@@ -235,9 +288,9 @@ function decisionRow(d, task, history) {
     <p class=decisionTip>${tip}</p></div>
     <div class=actions>
     <button onclick="details('${d.run}')">查看证据</button>
-    ${pending ? `<span role=status>${pending.outcome === "unknown" ? "提交结果未知，请先核实" : "正在提交…"}</span>` : fix}
-    ${owner && pending && pending.actor === state.actor ? receiptButton(d.id) : ""}
-    ${owner && !pending ? `<button onclick="if(confirm('确认放弃本次运行？'))submitDecision(this,'drop')">放弃</button>
+    ${progress ? `<span role=status>${esc(progress)}</span>` : fix}
+    ${owner && progress ? receiptButton(d.id) : ""}
+    ${owner && !pending && !held ? `<button onclick="if(confirm('确认放弃本次运行？'))submitDecision(this,'drop')">放弃</button>
       <button class=main onclick="submitDecision(this,'approve')">批准 → ${d.target === "done" ? "归档" : phaseName(d.target)}</button>` : ""}</div></div>`;
 }
 

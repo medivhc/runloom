@@ -337,7 +337,8 @@ def unknown_decision(browser, base, team, post, errors):
         assert lookup.is_visible() and "提交结果未知" in row.inner_text()
 
     # A marked pre-write rejection is conclusive and must not strand the owner.
-    page.route(resolve, lambda route: route.continue_(
+    reserve = f"{base}/api/decisions/{key}/reserve"
+    page.route(reserve, lambda route: route.continue_(
         post_data=json.dumps({"choice": "invalid"})
     ), times=1)
     page.once("dialog", lambda dialog: dialog.accept())
@@ -358,7 +359,7 @@ def unknown_decision(browser, base, team, post, errors):
         route.abort("failed")
 
     page.on("request", lambda r: calls.append((r.method, r.url))
-            if r.url in (resolve, receipt) else None)
+            if r.url in (reserve, resolve, receipt) else None)
     page.route(resolve, disconnect, times=1)
     # Storage failure must be visible before sending anything.
     page.evaluate("""() => {
@@ -395,7 +396,7 @@ def unknown_decision(browser, base, team, post, errors):
     for label in ("放弃", "退回修复", "批准"):
         assert not row.locator("button:enabled").filter(has_text=label).count(), label
     assert lookup.is_visible()
-    assert calls == [("POST", resolve), ("GET", receipt)]
+    assert calls == [("POST", reserve), ("POST", resolve), ("GET", receipt)]
     page.route(receipt, lambda route: route.abort(), times=1)
     lookup.tap()
     status.filter(has_text="暂时无法核实").wait_for()
@@ -411,7 +412,8 @@ def unknown_decision(browser, base, team, post, errors):
     status.filter(has_text="原决策仍待处理").wait_for()
     sync_and_return()
     assert post(f"runs/{run}", "owner")["status"] == "awaiting_decision"
-    assert len(buffered) == 1 and buffered[0].post_data_json == {"choice": "request_fix"}
+    assert len(buffered) == 1 and buffered[0].post_data_json["choice"] == "request_fix"
+    assert buffered[0].post_data_json["version"]
     assert page.request.fetch(buffered[0]).status == 200
     # After delivery the item has disappeared from the inbox. The overview still links
     # to its own receipt, never to another decision on this run.
@@ -433,12 +435,90 @@ def unknown_decision(browser, base, team, post, errors):
     page.evaluate("go(3)")
     page.wait_for_function("!state.history_page")
     assert not row.count()
-    assert calls == [("POST", resolve)] + [("GET", receipt)] * 5, calls
+    assert calls == [("POST", reserve), ("POST", resolve)] + [("GET", receipt)] * 5, calls
     assert not page.locator(f'button[data-key="{key}"]').count()
     assert post(f"runs/{run}", "owner")["phase"] == "fix"
     page.close()
     print("Unknown decision passed: explicit rejection, pending, navigation, failed and timed-out reads, one buffered POST")
     print("Reload recovery passed: pending guard, removed row, explicit receipt GET, confirmed cleanup")
+
+
+def parallel_decision(browser, base, team, post, errors):
+    run = rework_run(post, "parallel")["run"]
+    key = post(f"runs/{run}", "owner")["pending"][0]["id"]
+    prefix = f"{base}/api/decisions/{key}/"
+    context = browser.new_context(viewport={"width": 320, "height": 844}, has_touch=True)
+    first, second = context.new_page(), context.new_page()
+    selector = f'.decisionRow[data-key="{key}"]'
+    for page in (first, second):
+        page.set_default_timeout(7000)
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(base)
+        page.fill("#auth input", team["owner"])
+        page.tap("#auth button")
+        page.wait_for_function("!!state?.history_page")
+        page.evaluate("go(3)")
+        page.locator(selector).wait_for()
+
+    # Both tabs saw an available decision. Delay the first final write at the transport.
+    held, writes = [], []
+    first.route(prefix + "resolve", lambda route: held.append(route), times=1)
+    first.once("dialog", lambda dialog: dialog.accept())
+    with first.expect_request(prefix + "resolve"):
+        first.locator(selector).get_by_text("退回修复", exact=True).tap()
+    second.on("request", lambda r: writes.append(r.url) if r.method == "POST" else None)
+    row = second.locator(selector)
+    second.once("dialog", lambda dialog: dialog.accept())
+    with second.expect_response(prefix + "reserve") as clash:
+        row.get_by_text("放弃", exact=True).tap()
+    assert clash.value.status == 409
+    box = second.locator("#decisionReceipt")
+    box.get_by_text("已登记", exact=False).wait_for()
+    box.get_by_text("返回并同步", exact=True).tap()
+    row.get_by_text("owner 已登记，等待核实", exact=True).wait_for()
+    row.get_by_text("核实结果", exact=True).wait_for()
+    for label in ("放弃", "退回修复", "批准"):
+        assert not row.locator("button").filter(has_text=label).count()
+    assert writes == [prefix + "reserve"]
+
+    row.get_by_text("核实结果", exact=True).tap()
+    cancel = box.get_by_text("撤销登记", exact=True)
+    second.once("dialog", lambda dialog: dialog.dismiss())
+    cancel.tap()
+    assert writes == [prefix + "reserve"]
+    second.once("dialog", lambda dialog: dialog.accept())
+    cancel.tap()
+    box.get_by_text("原登记已撤销", exact=False).wait_for()
+    assert writes == [prefix + "reserve", prefix + "cancel"]
+    with first.expect_response(prefix + "resolve") as late:
+        held[0].continue_()
+    assert late.value.status == 409
+    assert post(f"runs/{run}", "owner")["status"] == "awaiting_decision"
+    box.get_by_text("返回并同步", exact=True).tap()
+    second.once("dialog", lambda dialog: dialog.accept())
+    # The server accepted a new reservation but the browser never got the reply.
+    def lose_reply(route):
+        assert route.fetch().status == 200
+        route.abort()
+
+    second.route(prefix + "reserve", lose_reply, times=1)
+    row.get_by_text("退回修复", exact=True).tap()
+    box.locator("[data-notice]").filter(has_text="尚未发送决定").wait_for()
+    box.locator("[role=status]").filter(has_text="已登记").wait_for()
+    assert writes == [prefix + "reserve", prefix + "cancel", prefix + "reserve"]
+    second.once("dialog", lambda dialog: dialog.accept())
+    cancel.tap()
+    box.locator("[role=status]").filter(has_text="原登记已撤销").wait_for()
+    box.get_by_text("返回并同步", exact=True).tap()
+
+    second.once("dialog", lambda dialog: dialog.accept())
+    with second.expect_response(prefix + "resolve") as final:
+        row.get_by_text("退回修复", exact=True).tap()
+    assert final.value.status == 200
+    assert writes == [prefix + op for op in ("reserve", "cancel", "reserve", "cancel", "reserve", "resolve")]
+    assert post(f"runs/{run}", "owner")["phase"] == "fix"
+    context.close()
+    print("Two-tab reservation passed: stale conflict, cancel confirmation, late write rejected, lost registration reply, fresh decision accepted")
 
 
 def check(base, team):
@@ -456,7 +536,7 @@ def check(base, team):
     post(
         "heartbeat",
         "worker",
-        projects=["nexus-next", "probe", "receipt"],
+        projects=["nexus-next", "probe", "receipt", "parallel"],
         routes={"default": "test-model", "review": "review-model"},
     )
     with sync_playwright() as p:
@@ -708,6 +788,7 @@ def check(base, team):
         print("Agent center shows the server heartbeat timeout", subtitle)
         review_return(browser, base, team, post, errors)
         unknown_decision(browser, base, team, post, errors)
+        parallel_decision(browser, base, team, post, errors)
         assert not errors, errors
         print(
             "Touch reorder, quota thresholds, freshness, weak review, decision age, reduced motion and Gantt lanes passed in Chromium emulation"
