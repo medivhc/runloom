@@ -510,7 +510,15 @@ def proposal_followup(q, p):
         return task if row["status"] in ("queued", "dropped") else None
     if not row["phase"] or row["run"] == p["source"]:
         return None
-    return dict(task, phase=row["phase"], worker=row["worker"], claimed=bool(row["claimed"]))
+    task.update(phase=row["phase"], worker=row["worker"], claimed=bool(row["claimed"]))
+    if task["status"] == "awaiting_decision" and not task["claimed"]:
+        pending = q(
+            "select id from decisions where run=? and choice is null limit 2",
+            (task["run"],),
+        ).fetchall()
+        if len(pending) == 1 and pending[0]["id"]:
+            task["pending_id"] = pending[0]["id"]
+    return task
 
 
 def proposal_status(q, source, entry):

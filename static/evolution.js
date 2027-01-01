@@ -524,12 +524,15 @@ function followupSummary(item, expectedId) {
   const stage = ["done", "dropped"].includes(item.status) ? "" : `<br>阶段　${phaseName(item.phase)}`;
   const worker = item.worker
     ? `<br>${active ? "执行机" : "最近执行机"}　${esc(item.worker)}` : "";
+  const decision = item.status !== "awaiting_decision" ? "" : item.pending_id
+    ? '<br><button type=button class=link data-followup-decision>前往决策中心 →</button>'
+    : "<br>无法核实唯一待决策项，请重新核实。";
   const run = item.run
     ? `${stage}${worker}<br>
        <button type=button class=link data-followup-run="${esc(item.run)}">查看运行 ${esc(item.run)} ↗</button>`
     : "";
   return `<div class=learning><b>改进任务</b> <span class=tag>${label}</span>
-    <br>任务编号　<code>${esc(item.id)}</code>${run}</div>`;
+    <br>任务编号　<code>${esc(item.id)}</code>${run}${decision}</div>`;
 }
 
 function decisionSummary(data, expectedId) {
@@ -555,12 +558,24 @@ function bindStatusLookup(box, review, actor) {
     reviewFailure(box, Error("当前身份已变化，请返回并同步。"));
     return false;
   }
-  lookup.onclick = async () => {
+  function inInbox(item) {
+    const pending = state.decisions.filter((d) => d.run === item.run && !d.choice);
+    return pending.length === 1 && pending[0].id === item.pending_id &&
+      state.tasks.some((t) => t.id === item.id && t.run === item.run &&
+        t.status === "awaiting_decision" && t.project === review.project);
+  }
+  lookup.onclick = () => checkStatus();
+  async function checkStatus(target) {
     if (!current() || lookup.disabled) return;
     lookup.disabled = true;
     result.textContent = "正在核实当前状态…";
     try {
       const path = `runs/${encodeURIComponent(review.source)}/proposal-status/${encodeURIComponent(review.id)}`;
+      // The dialog pauses dashboard refresh. Catch up once if the decision arrived meanwhile.
+      if (target && !inInbox(target)) {
+        await load(false, { readOnly: true });
+        if (!current()) return;
+      }
       const data = await api(path);
       if (!current()) return;
       // A decision changes updated. Match the original proposal and citation, not just its ID.
@@ -580,7 +595,23 @@ function bindStatusLookup(box, review, actor) {
       if (data.status === "pending") {
         result.textContent = "当前仍待审核。原请求可能还在处理，请稍后再核实。";
       } else if (data.status === "rejected" || allowed[review.kind]?.includes(data.status)) {
+        const item = data.followup;
+        if (target) {
+          if (data.status !== "queued" || item?.status !== "awaiting_decision" ||
+              item.id !== target.id || item.run !== target.run ||
+              item.pending_id !== target.pending_id || !inInbox(target)) {
+            result.textContent = "待决策项已变化或无法核实，请重新核实。";
+            return;
+          }
+          $("modal").close();
+          go(3, target.pending_id);
+          return;
+        }
         result.innerHTML = decisionSummary(data, review.task);
+        const jump = result.querySelector("[data-followup-decision]");
+        if (jump) jump.onclick = () => {
+          if (jump.isConnected && current()) checkStatus(item);
+        };
         const openRun = result.querySelector("[data-followup-run]");
         if (openRun) openRun.onclick = () => {
           if (openRun.isConnected && current()) details(openRun.dataset.followupRun);
@@ -593,7 +624,7 @@ function bindStatusLookup(box, review, actor) {
     } finally {
       if (current()) lookup.disabled = false;
     }
-  };
+  }
   return lookup;
 }
 

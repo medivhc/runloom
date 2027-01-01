@@ -130,3 +130,43 @@ def test_requeue_distinguishes_old_worker_from_current_claim(
         worker="worker",
         claimed=False,
     )
+
+
+@pytest.mark.parametrize("damage", ["missing", "duplicate", "resolved", "claimed"])
+def test_pending_link_requires_one_unclaimed_live_decision(followup, tmp_path, damage):
+    post, task, progress = followup
+    for phase in ["grill", "contract-review"]:
+        job = post("claim", "worker", projects=["core"])
+        assert job["phase"] == phase
+        submit(post, job)
+    decision, = [d for d in post("state")["decisions"] if not d["choice"]]
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("insert into decisions values('other','elsewhere','same','develop',null,'now')")
+        db.commit()
+        assert progress()["pending_id"] == decision["id"]
+        if damage == "missing":
+            db.execute("delete from decisions where id=?", (decision["id"],))
+        elif damage == "resolved":
+            db.execute("update decisions set choice='approve' where id=?", (decision["id"],))
+        elif damage == "duplicate":
+            db.execute("update decisions set run=? where id='other'", (job["run"],))
+        else:
+            db.execute("update runs set lease='invalid' where task=?", (task,))
+    assert "pending_id" not in progress()
+
+
+
+def test_inbox_snapshot_never_sweeps_an_expired_lease(followup, tmp_path, monkeypatch):
+    post, task, progress = followup
+    monkeypatch.setenv("RUNLOOM_MAX_ATTEMPTS", "3")
+    job = post("claim", "worker", projects=["core"])
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("update lease_clock set renewed=0 where run=?", (job["run"],))
+        db.commit()
+        before = list(db.iterdump())
+        post("state?readonly=1", "member", status=403, method="GET")
+        state = post("state?readonly=1", method="GET")
+        assert any(t["id"] == task and t["status"] == "running" for t in state["tasks"])
+        assert before == list(db.iterdump())
+    post("state", method="GET")
+    assert progress()["status"] == "queued"
