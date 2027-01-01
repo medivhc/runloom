@@ -512,7 +512,14 @@ def api(
         len(path) == 4 and path[0] == "runs"
         and path[2] in ("knowledge", "proposals", "proposal-status")
     )
-    with db(sweep=not source_read, enforce_policy=True) as q:
+    # Catch up an owner's stale decision inbox without expiring unrelated leases.
+    snapshot = (
+        op == "state" and request.method == "GET"
+        and request.query_params.get("readonly") == "1"
+    )
+    if snapshot:
+        check(role == "owner", "仅负责人可读取决策快照", 403)
+    with db(sweep=not (source_read or snapshot), enforce_policy=True) as q:
         if op.startswith("runs/"):
             check(role in ("owner", "member", "viewer"), "无权限", 403)
             if role == "viewer":

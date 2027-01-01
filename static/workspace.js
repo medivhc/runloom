@@ -95,7 +95,7 @@ function dataView() {
   if (page === 5) return "audit";
   return page === 0 ? "overview" : page === 4 ? "records" : "full";
 }
-async function load(background = false) {
+async function load(background = false, { readOnly = false } = {}) {
   const serial = ++loadSerial, target = dataView();
   if (target === "records") {
     clearTimeout(runDelay);
@@ -106,7 +106,7 @@ async function load(background = false) {
   try {
     const next = target === "records"
       ? await api("run-history", { q: $("search").value.trim(), limit: runLimit, ...runCursor })
-      : await api(target === "audit" ? "audit" : target === "overview" ? "state?limit=10" : "state");
+      : await api(target === "audit" ? "audit" : target === "overview" ? "state?limit=10" : readOnly ? "state?readonly=1" : "state");
     // Old requests must never replace the data for a newly selected view.
     if (serial !== loadSerial || target !== dataView()) return;
     if (next.run_page?.start === 0 && next.run_page.end === Math.min(runLimit, next.run_page.total)) runCursor = {};
