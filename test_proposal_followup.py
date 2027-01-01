@@ -1,5 +1,6 @@
 """Read-only execution progress behind an approved improvement proposal."""
 
+import json
 import sqlite3
 
 import pytest
@@ -170,3 +171,93 @@ def test_inbox_snapshot_never_sweeps_an_expired_lease(followup, tmp_path, monkey
         assert before == list(db.iterdump())
     post("state", method="GET")
     assert progress()["status"] == "queued"
+
+
+@pytest.fixture
+def pending_followup(followup, tmp_path):
+    post, task, _ = followup
+    for phase in ("grill", "contract-review"):
+        job = post("claim", "worker", projects=["core"])
+        assert job["phase"] == phase
+        submit(post, job, report="private stage contents")
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        source, entry = db.execute("select source,id from proposals where task=?", (task,)).fetchone()
+        key, = db.execute("select id from decisions where run=?", (job["run"],)).fetchone()
+    return post, f"runs/{source}/proposal-status/{entry}?pending={key}", key, job["run"]
+
+
+def test_focus_reads_only_the_requested_decision(pending_followup, tmp_path, monkeypatch):
+    import diagnostics
+
+    post, path, key, run = pending_followup
+    post(path, "member", status=403, method="GET")
+    post(path, "viewer", status=403, method="GET")
+    post(path + "&pending=other", status=422, method="GET")
+    post(path.split("?")[0] + "?pending=", status=422, method="GET")
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("update runs set history='invalid unrelated history' where id<>?", (run,))
+        db.execute("insert into decisions values('other','elsewhere','private reason','done',null,null)")
+        db.commit()
+        before = list(db.iterdump())
+        monkeypatch.setattr(diagnostics, "report", lambda *a, **kw: pytest.fail("global diagnostics"))
+        data = post(path, method="GET")
+        focused = data["decision_page"]
+        assert focused["pending_count"] == 2
+        assert focused["item"]["id"] == key and focused["item"]["run"] == run
+        assert [stage["phase"] for stage in focused["history"]] == ["grill", "contract-review"]
+        assert all(set(stage) == {"phase", "verdict", "weak"} for stage in focused["history"])
+        assert "private" not in json.dumps(data)
+        assert "decision_page" not in post(path.split("?")[0], method="GET")
+        assert before == list(db.iterdump())
+
+
+@pytest.mark.parametrize("damage", ["duplicate", "replaced", "wrong", "missing"])
+def test_focus_does_not_substitute_another_decision(pending_followup, tmp_path, damage):
+    post, path, key, run = pending_followup
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        if damage == "duplicate":
+            db.execute("insert into decisions values('extra',?,'another','done',null,null)", (run,))
+        elif damage == "replaced":
+            db.execute("update decisions set id='replacement' where id=?", (key,))
+        elif damage == "wrong":
+            path += "wrong"
+        else:
+            db.execute("delete from decisions where id=?", (key,))
+    page = post(path, method="GET")["decision_page"]
+    assert page["item"] is None and "history" not in page
+
+
+def test_focus_preserves_weak_warning_and_return_to_fix(pending_followup, tmp_path):
+
+    post, path, key, run = pending_followup
+    events = [
+        dict(phase="develop", weak=True, verdict="PASS"),
+        dict(phase="review", weak=False, verdict="PASS", triage_open=1),
+    ]
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("update runs set phase='review', history=? where id=?", (json.dumps(events), run))
+        db.execute("update decisions set target='re-verify' where id=?", (key,))
+    page = post(path, method="GET")["decision_page"]
+    assert page["item"]["can_request_fix"]
+    assert page["history"][0]["weak"] and page["history"][-1]["verdict"] == "PASS"
+
+
+def test_focus_badge_skips_accepted_goals_but_counts_pending_and_actionable(
+    pending_followup, tmp_path, monkeypatch
+):
+    import goal_tracking
+
+    post, path, _, _ = pending_followup
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.executemany(
+            "insert into goals values(?,'owner','core','example',null,'[]',null,?)",
+            [(status, status) for status in ("accepted", "queued", "pending", "rejected")],
+        )
+
+    def inspect(q, goal):
+        assert goal["status"] == "queued"
+        return dict(can_accept=True, can_replan=False)
+
+    monkeypatch.setattr(goal_tracking, "inspect", inspect)
+    assert post(path, method="GET")["decision_page"]["pending_count"] == 3
+    assert post("audit", method="GET")["audit_page"]["pending_count"] == 3

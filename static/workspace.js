@@ -93,8 +93,7 @@ function searchTasks(event) {
 // A refresh of the full state is valid across all panels sharing it.
 function dataView() {
   if (page === 5) return "audit";
-  // All pending decisions and their active runs are pinned in the overview.
-  if (page === 3 && compactDecision) return "overview";
+  if (page === 3 && compactDecision) return "decision";
   return page === 0 ? "overview" : page === 4 ? "records" : "full";
 }
 async function load(background = false) {
@@ -106,11 +105,18 @@ async function load(background = false) {
     if (!background) runLoading();
   }
   try {
-    const next = target === "records"
+    const next = target === "decision" ? await api(compactDecision.path)
+      : target === "records"
       ? await api("run-history", { q: $("search").value.trim(), limit: runLimit, ...runCursor })
       : await api(target === "audit" ? "audit" : target === "overview" ? "state?limit=10" : "state");
     // Old requests must never replace the data for a newly selected view.
     if (serial !== loadSerial || target !== dataView()) return;
+    if (target === "decision") {
+      const { actor, review, target: expected } = compactDecision;
+      if (!matchesProposal(next, review, actor) || !next.decision_page)
+        throw Error("无法核实待办，请返回全部待办");
+      if (!matchesPending(next, expected)) next.decision_page.item = null;
+    }
     if (next.run_page?.start === 0 && next.run_page.end === Math.min(runLimit, next.run_page.total)) runCursor = {};
     state = next;
     syncTime = new Date().toISOString();
@@ -122,6 +128,10 @@ async function load(background = false) {
   } catch (e) {
     if (serial !== loadSerial || target !== dataView()) return;
     $("bad").textContent = $("err").textContent = "同步失败 · " + e.message;
+    if (target === "decision") {
+      state.decision_page.item = null;
+      $("body").innerHTML = '<section class="row"><button onclick="load()">重试</button><button onclick="go(3)">全部待办</button></section>';
+    }
     if (target === "audit")
       $("body").innerHTML = '<section class="row"><button onclick="load()">重试</button></section>';
     if (target === "records")
@@ -276,10 +286,10 @@ function toggleTheme() {
 }
 function go(i, focusId = null, snapshot = null) {
   decisionFocus = i === 3 ? focusId : null;
-  compactDecision = !!(decisionFocus && snapshot?.history_page);
+  compactDecision = decisionFocus && snapshot ? snapshot : null;
   if (compactDecision) {
     ++loadSerial;
-    state = snapshot;
+    state = snapshot.data;
     syncTime = new Date().toISOString();
   }
   decisionType = "all";
@@ -294,7 +304,8 @@ function go(i, focusId = null, snapshot = null) {
   page = i;
   $("search").value = "";
   render();
-  if (page === 4 || page === 5 || state.run_page || state.audit_page || (dataView() === "overview") !== !!state.history_page)
+  if (page === 4 || page === 5 || state.run_page || state.audit_page ||
+      (state.decision_page && !compactDecision) || (page === 0) !== !!state.history_page)
     load();
   window.scrollTo(0, 0);
 }

@@ -549,6 +549,19 @@ function decisionSummary(data, expectedId) {
   return `当前状态　${tag}<br><br>${record}`;
 }
 
+function matchesProposal(data, review, actor) {
+  // A decision changes updated. Bind to the original proposal, citation and identity.
+  const fields = ["id", "source", "proof", "kind", "project", "summary", "scope", "rule", "author"];
+  return data.actor === actor && data.review && fields.every(key => data.review[key] === review[key]);
+}
+
+function matchesPending(data, target) {
+  const task = data.followup, item = data.decision_page?.item;
+  return data.status === "queued" && task?.status === "awaiting_decision" &&
+    task.id === target.id && task.run === target.run && task.pending_id === target.pending_id &&
+    item?.id === target.pending_id && item.run === target.run;
+}
+
 function bindStatusLookup(box, review, actor) {
   const lookup = box.querySelector("button.main");
   const result = box.querySelector("[role=status]");
@@ -558,36 +571,18 @@ function bindStatusLookup(box, review, actor) {
     reviewFailure(box, Error("当前身份已变化，请返回并同步。"));
     return false;
   }
-  function inInbox(item, inbox) {
-    const pending = inbox.decisions.filter((d) => d.run === item.run && !d.choice);
-    return pending.length === 1 && pending[0].id === item.pending_id &&
-      inbox.tasks.some((t) => t.id === item.id && t.run === item.run &&
-        t.status === "awaiting_decision" && t.project === review.project);
-  }
   lookup.onclick = () => checkStatus();
   async function checkStatus(target) {
     if (!current() || lookup.disabled) return;
     lookup.disabled = true;
     result.textContent = "正在核实当前状态…";
     try {
-      const path = `runs/${encodeURIComponent(review.source)}/proposal-status/${encodeURIComponent(review.id)}`;
-      // Keep the current view intact until the original decision is verified again.
       const original = state;
-      let inbox = original;
-      if (target && !inInbox(target, original)) {
-        inbox = await api("state?limit=10&readonly=1");
-        if (!current()) return;
-        if (inbox.actor !== actor || !inbox.history_page || state !== original) {
-          result.textContent = "身份或待办列表已变化，请重新核实。";
-          return;
-        }
-      }
+      const path = `runs/${encodeURIComponent(review.source)}/proposal-status/${encodeURIComponent(review.id)}`
+        + (target ? "?pending=" + encodeURIComponent(target.pending_id) : "");
       const data = await api(path);
       if (!current()) return;
-      // A decision changes updated. Match the original proposal and citation, not just its ID.
-      const fields = ["id", "source", "proof", "kind", "project", "summary", "scope", "rule", "author"];
-      if (data.actor !== actor || !data.review ||
-          fields.some((key) => data.review[key] !== review[key])) {
+      if (!matchesProposal(data, review, actor)) {
         result.textContent = "无法核实原提案，身份或提案内容已变化。请返回并同步。";
         return;
       }
@@ -603,14 +598,12 @@ function bindStatusLookup(box, review, actor) {
       } else if (data.status === "rejected" || allowed[review.kind]?.includes(data.status)) {
         const item = data.followup;
         if (target) {
-          if (data.status !== "queued" || item?.status !== "awaiting_decision" ||
-              item.id !== target.id || item.run !== target.run ||
-              item.pending_id !== target.pending_id || state !== original || !inInbox(target, inbox)) {
+          if (state !== original || !matchesPending(data, target)) {
             result.textContent = "待决策项已变化或无法核实，请重新核实。";
             return;
           }
           $("modal").close();
-          go(3, target.pending_id, inbox === original ? null : inbox);
+          go(3, target.pending_id, { path, actor, review, target, data });
           return;
         }
         result.innerHTML = decisionSummary(data, review.task);
