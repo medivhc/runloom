@@ -56,6 +56,19 @@ function decisionRecovery() {
     </section>`;
 }
 
+function candidateWorkerNotice(task) {
+  const name = state.projects.find(p => p.name === task.project)?.worker;
+  if (!name) return "";
+  const agent = state.agents.find(a => a.name === name);
+  if (agent?.online && !agent.paused && !agent.run) return "";
+  const status = !agent ? "状态未知" : agent.paused ? "已暂停派发" : agentStatus(agent);
+  const link = agent
+    ? '<button class=link onclick="go(7)">Agent 中心 →</button>'
+    : '<button class=link onclick="go(6)">核对项目绑定 →</button>';
+  return `<div class=row><div class=grow>绑定执行机 <strong>${esc(name)}</strong>
+    <span class="tag warn">${status}</span></div>${link}</div>`;
+}
+
 function overviewQueue() {
   const active = R.slice(0, 3).map(t => row(t)).join("");
   const empty = (title, desc) =>
@@ -66,7 +79,7 @@ function overviewQueue() {
   }
 
   // Use the same snapshot and hold precedence as the coordinator. Only count
-  // rows before the candidate, and never infer worker availability here.
+  // rows before the candidate. Worker status never changes queue selection.
   const paused = new Set(state.projects.filter(p => p.paused).map(p => p.name));
   const done = new Set(state.tasks.filter(t => t.status === "done").map(t => t.id));
   let pausedCount = 0, waitingCount = 0;
@@ -82,7 +95,8 @@ function overviewQueue() {
   ].filter(Boolean).join(" · ");
   if (!next) return active + empty("暂无符合条件的任务", reasons);
   const hint = reasons ? `前方暂缓 · ${reasons}` : "按项目状态和依赖筛选";
-  return active + `<div class=row><strong>下一项候选</strong><small>${hint}</small></div>` + row(next);
+  return active + `<div class=row><strong>下一项候选</strong><small>${hint}</small></div>` +
+    row(next) + candidateWorkerNotice(next);
 }
 
 function overview() {
