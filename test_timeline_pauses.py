@@ -54,3 +54,35 @@ def test_paused_queue_does_not_reserve_lanes_or_predict_downstream_dates():
     assert.equal(active.forecast.get("ready")[0],now+15*minute);
     """
     subprocess.run(["node", "-e", script], cwd=Path(__file__).parent, check=True)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node required for offline rendering")
+def test_only_explicitly_bound_paused_worker_holds_its_queue():
+    script = """
+    const assert = require("node:assert/strict"), vm = require("node:vm"), fs = require("node:fs");
+    const ctx = {window:{addEventListener(){}}};
+    vm.runInNewContext(fs.readFileSync("static/timeline.js","utf8"),ctx);
+    const queued = (id, project, dep) => ({id, project, dep, status:"queued", eta:1});
+    const state = {
+      agents:[{name:"w",paused:true},{name:"other",paused:false}],
+      projects:[{name:"bound",worker:"w"},{name:"second",worker:"other"},
+        {name:"free",worker:null},{name:"both",worker:"w",paused:true}],
+      tasks:[queued("leaf","free","child"), queued("child","second","head"),
+        queued("head","bound"),queued("active","second"),queued("flex","free"),
+        queued("both","both"),queued("unknown","unconfigured"),
+        {...queued("live","bound"),status:"running",run:"r"}],
+      decisions:[],runs:[{id:"r",started:new Date(0).toISOString(),worker:"w"}]
+    };
+    const paused = ctx.schedule(0,state);
+    assert.deepEqual([...paused.forecast.keys()],["active","flex","unknown"]);
+    assert.equal(paused.ends.get("live"),60000);
+    assert.match(paused.holds.get("head"),/^绑定执行机已暂停/);
+    for (const id of ["child","leaf"]) assert.match(paused.holds.get(id),/^上游绑定执行机暂停/);
+    assert.match(paused.holds.get("both"),/^项目已暂停/);
+    state.agents[0].paused = false;
+    const resumed = ctx.schedule(0,state);
+    assert.equal(resumed.forecast.get("head")[0],60000);
+    assert.equal(resumed.forecast.get("leaf")[0],180000);
+    assert.deepEqual([...resumed.holds.keys()],["both"]);
+    """
+    subprocess.run(["node", "-e", script], cwd=Path(__file__).parent, check=True)

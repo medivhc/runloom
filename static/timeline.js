@@ -32,23 +32,33 @@ let spanHours = 168;
 
 // Only queued work loses its forecast. Completed and live runs in a paused
 // project still provide real history and reserve their actual execution time.
-function pauseReasons(tasks, projects) {
-  const paused = new Set(projects.filter(p => p.paused).map(p => p.name));
+function pauseReasons({ tasks, projects, agents = [] }) {
+  const pausedWorkers = new Set(agents.filter(a => a.paused).map(a => a.name));
+  const paused = new Map();
+  for (const p of projects) {
+    if (p.paused) paused.set(p.name, "项目");
+    else if (p.worker && pausedWorkers.has(p.worker)) paused.set(p.name, "绑定执行机");
+  }
   const reasons = new Map();
   if (!paused.size) return reasons;
-  const children = new Map();
+  const children = new Map(), causes = new Map();
   for (const t of tasks) {
     if (t.status !== "queued") continue;
-    if (paused.has(t.project)) reasons.set(t.id, "项目已暂停，恢复后再预估");
-    else if (t.dep) {
+    const cause = paused.get(t.project);
+    if (cause) {
+      causes.set(t.id, cause);
+      reasons.set(t.id, `${cause}已暂停，恢复后再预估`);
+    } else if (t.dep) {
       if (!children.has(t.dep)) children.set(t.dep, []);
       children.get(t.dep).push(t.id);
     }
   }
   // Map iteration visits newly added descendants, even for reversed queues.
-  for (const id of reasons.keys()) {
+  for (const [id, cause] of causes) {
     for (const child of children.get(id) || []) {
-      if (!reasons.has(child)) reasons.set(child, "上游项目暂停，开始时间未定");
+      if (causes.has(child)) continue;
+      causes.set(child, cause);
+      reasons.set(child, `上游${cause}暂停，开始时间未定`);
     }
   }
   return reasons;
@@ -83,7 +93,7 @@ function schedule(now, data) {
     ends.set(t.id, end);
     cursor = Math.max(cursor, end);
   }
-  const holds = pauseReasons(data.tasks, data.projects);
+  const holds = pauseReasons(data);
   const pending = [];
   for (const t of data.tasks) {
     const r = runs.get(t.run);
