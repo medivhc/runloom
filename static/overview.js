@@ -56,17 +56,24 @@ function decisionRecovery() {
     </section>`;
 }
 
-function candidateWorkerNotice(task) {
-  const name = state.projects.find(p => p.name === task.project)?.worker;
-  if (!name) return "";
+function boundWorkerNotice(name) {
+  if (!name) return null;
   const agent = state.agents.find(a => a.name === name);
-  if (agent?.online && !agent.paused && !agent.run) return "";
+  if (agent?.online && !agent.paused && !agent.run) return null;
   const status = !agent ? "状态未知" : agent.paused ? "已暂停派发" : agentStatus(agent);
-  const link = agent
+  return {
+    known: !!agent,
+    html: `绑定执行机 <strong>${esc(name)}</strong> <span class="tag warn">${status}</span>`,
+  };
+}
+
+function candidateWorkerNotice(task) {
+  const notice = boundWorkerNotice(state.projects.find(p => p.name === task.project)?.worker);
+  if (!notice) return "";
+  const link = notice.known
     ? '<button class=link onclick="go(7)">Agent 中心 →</button>'
     : '<button class=link onclick="go(6)">核对项目绑定 →</button>';
-  return `<div class=row><div class=grow>绑定执行机 <strong>${esc(name)}</strong>
-    <span class="tag warn">${status}</span></div>${link}</div>`;
+  return `<div class=row><div class=grow>${notice.html}</div>${link}</div>`;
 }
 
 function overviewQueue() {

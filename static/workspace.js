@@ -245,7 +245,10 @@ function row(t, q = false) {
   // Only a full queue snapshot can distinguish a missing parent from a partial read.
   const fullQueue = q && page === 1 && t.status === "queued" &&
     !state.history_page && !state.run_page && !state.decision_page && !state.audit_page;
-  const paused = fullQueue && state.projects.some(p => p.name === t.project && p.paused);
+  const project = fullQueue && state.projects.find(p => p.name === t.project);
+  const paused = project?.paused;
+  const worker = project?.worker && boundWorkerNotice(project.worker);
+  const workerLine = worker ? `<br><small>${worker.html}</small>` : "";
   let upstream = "", problem = "", status = late ? "已超预估，需核查" : labels[t.status];
   if (waiting && fullQueue) {
     const source = parent ? `${esc(parent.project)} · ${esc(parent.title)}` : "未找到上游任务";
@@ -260,7 +263,7 @@ function row(t, q = false) {
   const signals = fullQueue && (waiting || paused)
     ? `<div class=queueSignals>${badge}${paused ? '<span class=tag>项目已暂停</span>' : ""}</div>`
     : badge;
-  return `<div class="row ${waiting ? "locked" : ""}" ${q && owner ? "draggable=true ondragstart=\"drag='" + t.id + '\'" ondragend="drag=null" ondragover="event.preventDefault()" ondrop="moveTo(\'' + t.id + "')\"" : ""}><span class=tag>${q ? "⠿ " : ""}${t.grade}</span><div class=grow><strong>${esc(t.title)}</strong><br><small>${esc(t.project)}${page === 1 ? ` · 任务 <code>${esc(t.id)}</code>` : ""} · 预计 ${t.eta} 分钟 · ${fmt(t.created)}</small>${upstream}</div>
+  return `<div class="row ${waiting ? "locked" : ""}" ${q && owner ? "draggable=true ondragstart=\"drag='" + t.id + '\'" ondragend="drag=null" ondragover="event.preventDefault()" ondrop="moveTo(\'' + t.id + "')\"" : ""}><span class=tag>${q ? "⠿ " : ""}${t.grade}</span><div class=grow><strong>${esc(t.title)}</strong><br><small>${esc(t.project)}${page === 1 ? ` · 任务 <code>${esc(t.id)}</code>` : ""} · 预计 ${t.eta} 分钟 · ${fmt(t.created)}</small>${upstream}${workerLine}</div>
     ${signals}
     ${weakTag(r?.history)}${selfGrant(t)}${webGrant(t)}${q ? moveButtons(t) : ""}${r ? `<button onclick="details('${r.id}')">${phaseName(r.phase)} ↗</button>` : owner ? `<button onclick="act('queue/${t.id}/pin-next',{before:Q.map(t=>t.id)})">设为下一个</button>` : ""}</div>`;
 }
