@@ -29,24 +29,32 @@ function pendingPreview(d) {
     ? `${esc(item?.project)} · 运行 <code>${esc(d.run)}</code>`
     : esc(item?.project);
   const age = d.goal ? "<small>待办起始时间未知</small>" : decisionWait(d.created || d.proposal?.created);
+  const registered = owner && d.guard?.actor ? ' <span class="tag warn">已登记</span>' : "";
   const action = d.run
     ? `<button onclick="details('${d.run}')">查看证据</button>`
     : '<button onclick="go(3)">核查</button>';
   return `<div class=row><div class=grow><small>${context}</small>
     ${d.run ? "<div><strong>" + esc(item?.title) + "</strong></div>" : ""}
-    <div>${esc(d.reason)}</div>${age}</div>${action}</div>`;
+    <div>${esc(d.reason)}</div>${age}${registered}</div>${action}</div>`;
 }
 
 function decisionRecovery() {
-  if (!owner || !submittingDecisions.size) return "";
-  const entries = [...submittingDecisions].slice(0, 3);
+  if (!owner) return "";
+  // Keep local receipt links after completion. Never persist another tab's registrations.
+  const checks = new Map(submittingDecisions);
+  for (const d of D) {
+    if (d.run && d.guard?.actor) checks.set(d.id, d);
+  }
+  if (!checks.size) return "";
+  const entries = [...checks].slice(0, 3);
   return `<section id=decisionRecovery>
-    <div class=panelTitle>待核实的提交 · ${submittingDecisions.size}
+    <div class=panelTitle>待核实的提交 · ${checks.size}
       <button class=link onclick="go(3)">决策中心 →</button></div>
-    ${entries.map(([key, { run }]) => {
+    ${entries.map(([key, { run, guard }]) => {
       const task = state.tasks.find(t => t.run === run);
       const title = task ? `<strong>${esc(task.project)} · ${esc(task.title)}</strong><br>` : "";
-      return `<div class=row><div class=grow>${title}运行 <code>${esc(run)}</code><br>
+      const holder = guard?.actor ? `<small>${esc(guard.actor)} 已登记</small><br>` : "";
+      return `<div class=row data-run="${esc(run)}"><div class=grow>${title}${holder}运行 <code>${esc(run)}</code><br>
         决策 <code>${esc(key)}</code></div>${receiptButton(key)}</div>`;
     }).join("")}
     </section>`;

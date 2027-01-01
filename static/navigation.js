@@ -94,7 +94,7 @@ function inspectSubmission(button) {
   if (!button.isConnected || !owner) return;
   const key = button.dataset.key, pending = submittingDecisions.get(key);
   if (!pending) {
-    const run = button.closest(".decisionRow")?.dataset.run;
+    const run = button.closest("[data-run]")?.dataset.run;
     if (run) checkDecisionReceipt(key, { run, actor: state.actor }, "请核对登记人和决定。撤销登记不会撤回已生效的决定。");
     return;
   }
