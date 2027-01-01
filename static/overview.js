@@ -56,13 +56,36 @@ function decisionRecovery() {
     </section>`;
 }
 
-function overview() {
-  const next = Q.find((t) => !wait(t));
-  const active = R.slice(0, 3)
-    .map((t) => row(t))
-    .join("");
+function overviewQueue() {
+  const active = R.slice(0, 3).map(t => row(t)).join("");
   const empty = (title, desc) =>
     `<div class=empty>${icon(11)}<strong>${title}</strong>${desc}</div>`;
+  if (!Q.length) {
+    return active + empty("暂无待派发任务", $("add").hidden
+      ? "等待团队提交任务" : '<button class=link onclick="createTask()">创建任务 →</button>');
+  }
+
+  // Use the same snapshot and hold precedence as the coordinator. Only count
+  // rows before the candidate, and never infer worker availability here.
+  const paused = new Set(state.projects.filter(p => p.paused).map(p => p.name));
+  const done = new Set(state.tasks.filter(t => t.status === "done").map(t => t.id));
+  let pausedCount = 0, waitingCount = 0;
+  const next = Q.find(t => {
+    if (paused.has(t.project)) pausedCount++;
+    else if (t.dep && !done.has(t.dep)) waitingCount++;
+    else return true;
+    return false;
+  });
+  const reasons = [
+    pausedCount && `项目暂停 ${pausedCount} 条`,
+    waitingCount && `依赖未完成 ${waitingCount} 条`,
+  ].filter(Boolean).join(" · ");
+  if (!next) return active + empty("暂无符合条件的任务", reasons);
+  const hint = reasons ? `前方暂缓 · ${reasons}` : "按项目状态和依赖筛选";
+  return active + `<div class=row><strong>下一项候选</strong><small>${hint}</small></div>` + row(next);
+}
+
+function overview() {
   const events = state.events
     .slice(0, 5)
     .map(
@@ -74,7 +97,7 @@ function overview() {
     metrics() +
     decisionRecovery() +
     quotaPanel() +
-    `<div class=cols><div>${panel("项目测试", projectCheck(), 6, "查看项目")}${panel("任务队列", active + (next ? "<div class=row><small>按依赖筛选的下一项</small></div>" + row(next) : empty(Q.length ? "任务等待依赖" : "暂无待派发任务", Q.length ? "前置任务完成后可派发" : $("add").hidden ? "等待团队提交任务" : '<button class=link onclick="createTask()">创建任务 →</button>')), 1, "管理队列")}</div><div>${panel(
+    `<div class=cols><div>${panel("项目测试", projectCheck(), 6, "查看项目")}${panel("任务队列", overviewQueue(), 1, "管理队列")}</div><div>${panel(
       owner ? "待我决策" : "待负责人决策",
       D.length
         ? D.slice(0, 3)
