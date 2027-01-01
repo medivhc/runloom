@@ -37,6 +37,21 @@ function pendingPreview(d) {
     <div>${esc(d.reason)}</div>${age}</div>${action}</div>`;
 }
 
+function decisionRecovery() {
+  if (!owner || !submittingDecisions.size) return "";
+  const entries = [...submittingDecisions].slice(0, 3);
+  return `<section id=decisionRecovery>
+    <div class=panelTitle>待核实的提交 · ${submittingDecisions.size}
+      <button class=link onclick="go(3)">决策中心 →</button></div>
+    ${entries.map(([key, { run }]) => {
+      const task = state.tasks.find(t => t.run === run);
+      const title = task ? `<strong>${esc(task.project)} · ${esc(task.title)}</strong><br>` : "";
+      return `<div class=row><div class=grow>${title}运行 <code>${esc(run)}</code><br>
+        决策 <code>${esc(key)}</code></div>${receiptButton(key)}</div>`;
+    }).join("")}
+    </section>`;
+}
+
 function overview() {
   const next = Q.find((t) => !wait(t));
   const active = R.slice(0, 3)
@@ -53,6 +68,7 @@ function overview() {
     .join("");
   return (
     metrics() +
+    decisionRecovery() +
     quotaPanel() +
     `<div class=cols><div>${panel("项目测试", projectCheck(), 6, "查看项目")}${panel("任务队列", active + (next ? "<div class=row><small>按依赖筛选的下一项</small></div>" + row(next) : empty(Q.length ? "任务等待依赖" : "暂无待派发任务", Q.length ? "前置任务完成后可派发" : $("add").hidden ? "等待团队提交任务" : '<button class=link onclick="createTask()">创建任务 →</button>')), 1, "管理队列")}</div><div>${panel(
       owner ? "待我决策" : "待负责人决策",

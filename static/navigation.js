@@ -49,10 +49,34 @@ function decisionInbox() {
       .map(removedSubmission).join("");
 }
 
-// Scoped to this open page. A pending GET cannot rule out a late write.
+// A pending GET cannot rule out a late write. Keep each guard in this tab only.
 const submittingDecisions = new Map();
 const receiptTimeoutMs = 10000;
 const unknownDecision = "提交结果未知，原请求可能仍会生效。请勿重复提交。";
+
+let submissionActor;
+const receiptPrefix = actor => "runloom.receipts.v1/" + encodeURIComponent(actor) + "/";
+
+function restoreSubmissions(actor) {
+  if (submissionActor === actor) return;
+  submittingDecisions.clear();
+  submissionActor = actor;
+  if (!actor) return;
+  const prefix = receiptPrefix(actor);
+  const validId = /^[0-9a-f]{12}$/;
+  for (const name of Object.keys(sessionStorage)) {
+    if (!name.startsWith(prefix)) continue;
+    const key = name.slice(prefix.length), run = sessionStorage.getItem(name);
+    if (validId.test(key) && validId.test(run))
+      submittingDecisions.set(key, { run, actor, outcome: "unknown" });
+  }
+}
+
+function clearSubmission(key, pending) {
+  if (submittingDecisions.get(key) !== pending) return;
+  sessionStorage.removeItem(receiptPrefix(pending.actor) + key);
+  submittingDecisions.delete(key);
+}
 
 function receiptButton(key) {
   return `<button type=button data-key="${esc(key)}" onclick="inspectSubmission(this)">核实结果</button>`;
@@ -76,6 +100,15 @@ async function submitDecision(button, choice) {
   if (!owner || !row?.isConnected) return;
   const { key, run, path } = row.dataset, actor = state.actor;
   if (submittingDecisions.has(key)) return;
+  // Record identifiers before dispatch. A reload can interrupt the POST itself.
+  row.querySelector("[data-storage-error]")?.remove();
+  try {
+    sessionStorage.setItem(receiptPrefix(actor) + key, run);
+  } catch {
+    row.querySelector(".actions").insertAdjacentHTML("beforeend",
+      '<span role=alert data-storage-error>无法保存核实记录，本次未提交。请检查浏览器的会话存储后重试。</span>');
+    return;
+  }
   const pending = { run, actor, outcome: "waiting" };
   submittingDecisions.set(key, pending);
   row.querySelectorAll("button").forEach(control => control.disabled = true);
@@ -88,9 +121,11 @@ async function submitDecision(button, choice) {
     pending.outcome = error.decisionRejected ? "rejected" : "unknown";
     failure = pending.outcome === "unknown" ? unknownDecision : "提交已被拒绝 · " + error.message;
   }
-  if (pending.outcome !== "unknown") submittingDecisions.delete(key);
-  if (page !== 3 || !owner || state.actor !== actor || (decisionFocus && decisionFocus !== key)) return;
+  if (pending.outcome !== "unknown") clearSubmission(key, pending);
+  if (!owner || state.actor !== actor) return;
   if (pending.refresh?.(failure)) return;
+  if (page === 0) return load();
+  if (page !== 3 || (decisionFocus && decisionFocus !== key)) return;
   if (failure && !$("modal").open) {
     checkDecisionReceipt(key, pending, failure);
     return;
@@ -115,7 +150,7 @@ function checkDecisionReceipt(key, pending, message) {
   dialog.addEventListener("close", () => {
     reading?.abort();
     if (pending.refresh === refresh) delete pending.refresh;
-    if (page === 3 && state.actor === actor) load();
+    if ((page === 0 || page === 3) && state.actor === actor) load();
   }, { once: true });
   async function read() {
     reading?.abort();
@@ -148,7 +183,7 @@ function checkDecisionReceipt(key, pending, message) {
       const labels = { approve: "批准", drop: "放弃", request_fix: "退回修复" };
       if (typeof data.choice !== "string" || !Object.hasOwn(labels, data.choice)) throw Error();
       if (pending.outcome === "unknown" && submittingDecisions.get(key) === pending) {
-        submittingDecisions.delete(key);
+        clearSubmission(key, pending);
         notice.textContent = "已核实原决策的处理结果。";
       }
       const by = data.resolved_by ? "操作人 " + data.resolved_by : "无法核实操作人";
@@ -208,6 +243,7 @@ function decisionRow(d, task, history) {
 
 function render() {
   owner = state.actor.split(":")[0] === "owner";
+  restoreSubmissions(owner ? state.actor : null);
   const panel = state.run_page ?? state.audit_page ?? state.decision_page;
   Q = (state.tasks ?? []).filter((t) => t.status == "queued");
   R = (state.tasks ?? []).filter((t) => t.status == "running");
