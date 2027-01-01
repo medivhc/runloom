@@ -40,16 +40,12 @@ function pendingPreview(d) {
 
 function decisionRecovery() {
   if (!owner) return "";
-  // Keep local receipt links after completion. Never persist another tab's registrations.
-  const checks = new Map(submittingDecisions);
-  for (const d of D) {
-    if (d.run && d.guard?.actor) checks.set(d.id, d);
-  }
+  const checks = decisionChecks();
   if (!checks.size) return "";
   const entries = [...checks].slice(0, 3);
   return `<section id=decisionRecovery>
     <div class=panelTitle>待核实的提交 · ${checks.size}
-      <button class=link onclick="go(3)">决策中心 →</button></div>
+      <button class=link onclick="go(3);changeDecisionType('checks')">查看核实项 →</button></div>
     ${entries.map(([key, { run, guard }]) => {
       const task = state.tasks.find(t => t.run === run);
       const title = task ? `<strong>${esc(task.project)} · ${esc(task.title)}</strong><br>` : "";

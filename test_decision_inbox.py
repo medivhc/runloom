@@ -59,7 +59,9 @@ def test_overview_keeps_local_receipts_separate_from_active_registrations():
     script = """
     const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
     const ctx = vm.createContext({
-      owner: true, state: {tasks: []}, esc: String, setInterval() {},
+      owner: true, state: {actor: 'owner', tasks: [], runs: []}, esc: String, setInterval() {},
+      search: {value: ''}, $: () => ctx.search, weakTag: () => '', phaseName: String,
+      group: (title, rows, empty) => title + (rows.join('') || empty),
       D: [
         {id:'new', run:'same', guard:{actor:'owner:lin'}},
         {id:'cancelled', run:'other', guard:{actor:null}},
@@ -71,15 +73,32 @@ def test_overview_keeps_local_receipts_separate_from_active_registrations():
       vm.runInContext(fs.readFileSync('static/'+file+'.js','utf8'),ctx);
     // A later decision on the same run must not displace the earlier local receipt.
     const local = vm.runInContext("submittingDecisions",ctx);
-    local.set('old', {run:'same'});
-    local.set('new', {run:'same'});
+    local.set('old', {run:'same', actor:'owner', outcome:'unknown'});
+    local.set('new', {run:'same', actor:'owner', outcome:'unknown'});
     const html = ctx.decisionRecovery();
     assert.match(html, /待核实的提交 · 4/);
     assert.deepEqual([...html.matchAll(/data-key="([^"]+)"/g)].map(m => m[1]), ['old','new','remote']);
     assert.equal(local.size, 2);
+    vm.runInContext("decisionType = 'checks'",ctx);
+    const inbox = ctx.decisionInbox();
+    assert.ok(inbox.includes('显示 4 / 4 项'));
+    assert.doesNotMatch(inbox, /cancelled|submitDecision/);
+    assert.equal((inbox.match(/核实结果/g) || []).length, 4);
+    ctx.search.value = '  SAME ';
+    assert.ok(ctx.decisionInbox().includes('显示 2 / 4 项'));
+    ctx.search.value = 'old';
+    const old = ctx.decisionInbox();
+    assert.ok(old.includes('显示 1 / 4 项'));
+    assert.match(old, /data-key="old"/);
+    assert.doesNotMatch(old, /data-key="new"/);
+    ctx.search.value = '';
     ctx.owner = false;
+    const saved = [...local];
+    vm.runInContext('restoreSubmissions(null)',ctx);
+    assert.doesNotMatch(ctx.decisionInbox(), /decision-checks|核实结果/);
     assert.equal(ctx.decisionRecovery(), '');
     ctx.owner = true;
+    for (const [id, item] of saved) local.set(id, item);
     ctx.D = [];
     assert.match(ctx.decisionRecovery(), /待核实的提交 · 2/);
     local.clear();
