@@ -1,0 +1,84 @@
+"""Offline rendering of coordinator snapshots and current dependency checks."""
+
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+
+@pytest.fixture
+def render():
+    if not shutil.which("node"):
+        pytest.skip("Node required for offline rendering")
+    setup = """
+    const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+    const data = {evolution:{operators:[]}, tasks:[], projects:[]};
+    let dialog;
+    const ctx = vm.createContext({data, sessionStorage:{}, panel:(title,html)=>html,
+      localStorage:{}, document:{getElementById:()=>({}),querySelectorAll:()=>[],
+        documentElement:{classList:{toggle(){}}}}, show:html=>dialog=html, setInterval(){}});
+    for (const name of ["workspace", "evolution"])
+      vm.runInContext(fs.readFileSync("static/"+name+".js","utf8"),ctx);
+    vm.runInContext("state=data; page=7; syncTime='2026-01-01T00:00:00Z'",ctx);
+    function report(alerts) {
+      return {name:"coordinator",seen:"2026-01-01T00:00:00Z",summary:JSON.stringify({
+        queue:10, running:0, decisions:0, suggested:0, dependency_alerts:alerts
+      })};
+    }
+    """
+
+    def check(script):
+        subprocess.run(
+            ["node", "-e", setup + script], cwd=Path(__file__).parent, check=True
+        )
+
+    return check
+
+
+def test_last_scan_counts_direct_tasks_per_operator_and_handles_older_reports(render):
+    render("""
+    const zero = {dropped:0, failed:0, unknown:0};
+    for (const alerts of [undefined, null, zero, {failed:1}, {...zero,failed:-1},
+        {...zero,failed:"<bad>"}, {...zero,failed:0.5}, {...zero,failed:11}]) {
+      data.evolution.operators = [report(alerts)];
+      assert.doesNotMatch(ctx.operatorCard(), /核对依赖|查看受影响任务|<bad>/);
+    }
+    data.evolution.operators = [report({dropped:2,failed:1,unknown:3}), report(zero)];
+    const html = ctx.operatorCard();
+    assert.match(html,/上次巡检.*6 条排队任务需核对依赖/);
+    assert.match(html,/上游已放弃 2 条/);
+    assert.match(html,/上游失败 1 条/);
+    assert.match(html,/状态不明 3 条/);
+    assert.match(html,/含暂停项目/);
+    assert.equal(html.split("查看受影响任务").length, 2);
+    data.evolution.operators = [report({...zero, dropped:1})];
+    assert.doesNotMatch(ctx.operatorCard(), /上游失败|状态不明/);
+    """)
+
+
+def test_current_list_matches_direct_ids_and_does_not_reuse_snapshot_counts(render):
+    render("""
+    const queued = (id,dep,project="beta")=>({id,dep,project,status:"queued",title:"<same>"});
+    const parent = {id:"p1",status:"dropped",project:"alpha",title:"<same>"};
+    data.projects = [{name:"beta", paused:1}];
+    data.tasks = [parent,queued("d1","p1"),queued("d2","p1","alpha"),queued("indirect","d1"),
+      {id:"p2",status:"failed"},queued("d3","p2"),queued("d4","missing"),
+      {id:"p3",status:"untrusted-string"},queued("d5","p3"),queued("ready",null),
+      ...["awaiting_decision","blocked","running","done"].flatMap(status=>
+        [{id:status,status},queued("exclude-"+status,status)])];
+    const initial = JSON.stringify(data);
+    ctx.showDependencyAlerts();
+    assert.equal(JSON.stringify(data),initial);
+    assert.match(dialog,/最近同步/);
+    assert.match(dialog,/受影响任务 · 5/);
+    assert.match(dialog,/项目已暂停/);
+    assert.match(dialog,/&lt;same&gt;/);
+    for (const key of ["d1","d2","d3","d4","d5","p1","p2","p3","missing","alpha","beta"])
+      assert.ok(dialog.includes(key),key);
+    assert.doesNotMatch(dialog,/indirect|exclude-|untrusted-string|<same>|<button|onclick/);
+    data.tasks = [queued("now-ready","p1"), {...parent,status:"done"}];
+    ctx.showDependencyAlerts();
+    assert.match(dialog,/未发现受影响的排队任务/);
+    assert.doesNotMatch(dialog,/d1|d2|项目已暂停/);
+    """)
