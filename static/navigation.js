@@ -23,30 +23,58 @@ function decisionInbox() {
   const history = new Map(state.runs.map((run) => [run.id, run.history]));
   const runRow = (d) => decisionRow(d, tasks.get(d.run), history.get(d.run));
   const query = $("search").value.trim().toLowerCase();
-  const counts = { all: 0, run: 0, goal: 0, proposal: 0 };
+  const selected = !owner && decisionType === "checks" ? "all" : decisionType;
+  const checking = selected === "checks";
+  const remaining = decisionChecks();
+  const total = checking ? remaining.size : D.length;
+  const matchesQuery = (d, item) => !query || [d.reason, d.id, d.run, d.guard?.actor,
+    item?.title, item?.project, item?.id, item?.source, item?.reason].join(" ").toLowerCase().includes(query);
+  const counts = { all: 0, run: 0, goal: 0, proposal: 0, checks: 0 };
   const rows = [];
   for (const d of D) {
     const type = d.goal ? "goal" : d.proposal ? "proposal" : "run";
-    const item = d.goal || d.proposal || tasks.get(d.run);
-    if (query && ![d.reason, d.id, d.run, item?.title, item?.project, item?.id,
-      item?.source, item?.reason].join(" ").toLowerCase().includes(query)) continue;
+    const check = d.run && remaining.delete(d.id);
+    if (!matchesQuery(d, d.goal || d.proposal || tasks.get(d.run))) continue;
     counts.all++;
     counts[type]++;
-    if (decisionType === "all" || type === decisionType)
+    if (check) counts.checks++;
+    if (selected === "all" || type === selected || (checking && check))
       rows.push(d.goal ? goalRow(d.goal) : d.proposal ? ideaRow(d.proposal) : runRow(d));
   }
-  const tabs = Object.entries({ all: "全部", run: "运行", goal: "目标", proposal: "提案" })
+  // A local receipt may outlive its task. It is never an extra pending decision.
+  const removed = [];
+  for (const [id, { run }] of remaining) {
+    const task = tasks.get(run);
+    if (!matchesQuery({ id, run }, task)) continue;
+    counts.checks++;
+    removed.push(removedSubmission(id, task));
+  }
+  const labels = { all: "全部", run: "运行", goal: "目标", proposal: "提案" };
+  if (owner) labels.checks = "待核实";
+  const tabs = Object.entries(labels)
     .map(([type, label]) =>
       `<button id="decision-${type}" aria-label="${type === "all" ? "全部待办" : "仅看" + label}"
-        aria-pressed="${decisionType === type}" onclick="changeDecisionType('${type}')">${label} ${counts[type]}</button>`)
+        aria-pressed="${selected === type}" onclick="changeDecisionType('${type}')">${label} ${counts[type]}</button>`)
     .join("");
-  const reset = query || decisionType !== "all"
+  const reset = query || selected !== "all"
     ? '<button class=link onclick="go(3)">清除筛选</button>' : "";
+  const title = checking ? "待核实的提交" : "等待负责人处理";
+  const empty = checking ? (total ? "没有匹配的核实项" : "暂无待核实的提交")
+    : total ? "没有匹配的待办" : "暂无待处理决策";
+  if (checking) rows.push(...removed);
   return `<div class=decisionFilters role=group aria-label="按待办类型筛选">${tabs}${reset}</div>`
-    + group(`等待负责人处理 <small id=decisionCount role=status>显示 ${rows.length} / ${D.length} 项</small>`,
-      rows, D.length ? "没有匹配的待办" : "暂无待处理决策")
-    + [...submittingDecisions.keys()].filter(key => !D.some(d => d.id === key))
-      .map(removedSubmission).join("");
+    + group(`${title} <small id=decisionCount role=status>显示 ${rows.length} / ${total} 项</small>`, rows, empty)
+    + (selected === "all" ? removed.join("") : "");
+}
+
+function decisionChecks() {
+  if (!owner) return new Map();
+  // Keep local receipt links after completion. Never persist another tab's registrations.
+  const checks = new Map(submittingDecisions);
+  for (const d of D) {
+    if (d.run && d.guard?.actor) checks.set(d.id, d);
+  }
+  return checks;
 }
 
 // Keep this tab’s receipt links even after a decision leaves the server inbox.
@@ -84,10 +112,11 @@ function receiptButton(key) {
 }
 
 // A refresh can remove the row before the original POST returns.
-function removedSubmission(key) {
+function removedSubmission(key, task) {
   const pending = submittingDecisions.get(key);
   if (!owner || !pending || pending.actor !== state.actor) return "";
-  return `<div class="row"><span role=status>决策 ${esc(key)} ${pending.outcome === "unknown" ? "提交结果未知" : "仍在等待回执"}</span>${receiptButton(key)}</div>`;
+  const title = task ? `<strong>${esc(task.project)} · ${esc(task.title)}</strong><br>` : "";
+  return `<div class="row"><span class=grow role=status>${title}运行 ${esc(pending.run)}<br>决策 ${esc(key)} ${pending.outcome === "unknown" ? "提交结果未知" : "仍在等待回执"}</span>${receiptButton(key)}</div>`;
 }
 
 function inspectSubmission(button) {

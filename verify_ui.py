@@ -404,8 +404,10 @@ def unknown_decision(browser, base, team, post, errors):
     # A full browser reload must keep the same guard, even after an initial pending read.
     page.reload()
     page.wait_for_function("state?.actor === 'owner' && !!state.history_page")
-    page.locator("#decisionRecovery").get_by_text("决策中心 →", exact=True).tap()
+    page.locator("#decisionRecovery").get_by_text("查看核实项 →", exact=True).tap()
     row.wait_for()
+    assert page.locator("#decision-checks").get_attribute("aria-pressed") == "true"
+    assert page.locator("#decisionCount").inner_text() == "显示 1 / 1 项"
     for label in ("放弃", "退回修复", "批准"):
         assert not row.locator("button:enabled").filter(has_text=label).count(), label
     assert lookup.is_visible()
@@ -437,6 +439,18 @@ def unknown_decision(browser, base, team, post, errors):
     assert key in recovery.inner_text() and run in recovery.inner_text()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     assert not page.evaluate("key => D.some(d => d.id === key)", key)
+    recovery.get_by_text("查看核实项 →", exact=True).tap()
+    page.locator("#decision-checks").wait_for()
+    assert page.locator("#decisionCount").inner_text() == "显示 1 / 1 项"
+    assert not page.locator(".decisionRow").count()
+    page.fill("#search", "missing-key")
+    assert page.get_by_text("没有匹配的核实项").is_visible()
+    page.fill("#search", run.upper())
+    page.evaluate("load(true)")
+    assert page.locator(f'#body button[data-key="{key}"]').count() == 1
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.evaluate("go(0)")
+    recovery.wait_for()
     recovery.get_by_text("核实结果", exact=True).tap()
     status.filter(has_text="原决策已处理 · 退回修复").wait_for()
     box.get_by_text("返回并同步", exact=True).tap()
