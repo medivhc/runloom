@@ -442,6 +442,32 @@ def pending_count(q):
     )
 
 
+def require_decision(ok, detail="状态已变化，请刷新"):
+    """Only mark rejections known to precede any decision write."""
+    if not ok:
+        raise HTTPException(409, detail, headers={"X-Runloom-Decision": "rejected"})
+
+
+def decision_receipt(q, actor, run_id, key):
+    """Report the ledger result, never acknowledge a specific HTTP request."""
+    row = q("select choice from decisions where id=? and run=?", (key, run_id)).fetchone()
+    check(row, "无法核实原决策", 404)
+    choice = row["choice"]
+    result = dict(actor=actor, id=key, run=run_id, choice=choice, resolved_by=None)
+    if choice is None:
+        return result
+    check(choice in ("approve", "drop", "request_fix"), "决策结果异常")
+    audit_rows = q(
+        "select actor,detail from audit where event=? limit 2",
+        (f"decisions/{key}/resolve",),
+    ).fetchall()
+    if len(audit_rows) == 1:
+        who, recorded = audit_rows[0]
+        if recorded == choice and isinstance(who, str) and who.split(":")[0] == "owner":
+            result["resolved_by"] = who
+    return result
+
+
 def proposal_decision_page(q, followup, key):
     """Use the task/run link just verified in this transaction. Never pick a successor."""
     page = dict(pending_count=pending_count(q), item=None)
@@ -532,7 +558,7 @@ def api(
     path = op.split("/")
     source_read = (
         len(path) == 4 and path[0] == "runs"
-        and path[2] in ("knowledge", "proposals", "proposal-status")
+        and path[2] in ("knowledge", "proposals", "proposal-status", "decision-status")
     )
     # Catch up an owner's stale decision inbox without expiring unrelated leases.
     snapshot = (
@@ -557,6 +583,9 @@ def api(
                 check(compare is None or reviewing, "请从待审提案对照历史知识", 422)
                 if path[2] == "knowledge":
                     result = evolution.knowledge_source(q, path[1], path[3])
+                elif path[2] == "decision-status":
+                    check(role == "owner", "仅负责人可核实运行决策", 403)
+                    result = decision_receipt(q, a, path[1], path[3])
                 elif path[2] == "proposal-status":
                     check(role == "owner", "仅负责人可核实提案状态", 403)
                     result = dict(actor=a, **evolution.proposal_status(q, path[1], path[3]))
@@ -855,15 +884,18 @@ def api(
                 (op.split("/")[1],),
             ).fetchone()
             choice = b.get("choice")
-            check(d and choice in ("approve", "drop", "request_fix"))
+            require_decision(d and choice in ("approve", "drop", "request_fix"))
             target = d["target"]
             if choice == "request_fix":
-                check(d["id"] in submissions.fix_candidates(q, d["id"]), "当前决策不能退回修复")
+                require_decision(
+                    d["id"] in submissions.fix_candidates(q, d["id"]),
+                    "当前决策不能退回修复",
+                )
                 target = "fix"
             elif choice == "drop":
                 target = "dropped"
             if choice != "drop":
-                check(
+                require_decision(
                     supports_phase(q, d["run"], target),
                     "原执行机尚未声明目标阶段能力",
                 )
