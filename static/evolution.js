@@ -34,6 +34,16 @@ const dependencyReasons = {
   failed: "上游失败",
   unknown: "上游状态不明",
 };
+const dependencyWaits = {
+  queued: "上游排队中",
+  running: "上游执行中",
+  blocked: "上游受阻",
+  awaiting_decision: "上游待决策",
+};
+function dependencyProblem(status) {
+  if (status === "done" || Object.hasOwn(dependencyWaits, status)) return "";
+  return dependencyReasons[status === "dropped" || status === "failed" ? status : "unknown"];
+}
 function dependencyAlerts(brief) {
   const counts = brief.dependency_alerts;
   if (!counts) return "";
@@ -59,9 +69,8 @@ function showDependencyAlerts() {
   for (const t of state.tasks) {
     if (t.status !== "queued" || !t.dep) continue;
     const parent = tasks.get(t.dep);
-    const status = parent?.status;
-    if (["queued", "running", "blocked", "awaiting_decision", "done"].includes(status)) continue;
-    const reason = dependencyReasons[status === "dropped" || status === "failed" ? status : "unknown"];
+    const reason = dependencyProblem(parent?.status);
+    if (!reason) continue;
     const upstream = parent ? `${esc(parent.project)} · ${esc(parent.title)}` : "未找到上游任务";
     items.push(`<li>
       <span class="tag warn">${reason}</span>

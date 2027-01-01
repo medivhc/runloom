@@ -82,3 +82,68 @@ def test_current_list_matches_direct_ids_and_does_not_reuse_snapshot_counts(rend
     assert.match(dialog,/未发现受影响的排队任务/);
     assert.doesNotMatch(dialog,/d1|d2|项目已暂停/);
     """)
+
+
+def test_queue_identifies_direct_upstream_and_separates_project_pause(render):
+    render("""
+    const task = {id:'t1',project:'beta',dep:'p1',title:'same',status:'queued',grade:'S',eta:1};
+    const parent = {id:'p1',project:'<alpha>',title:'<same>',status:'running'};
+    data.tasks = [task,{...parent,id:'other',status:'done'},parent];
+    data.runs = [];
+    data.projects = [{name:'beta',paused:1}];
+    vm.runInContext("page=1; owner=false; Q=state.tasks.slice(0,1)",ctx);
+    const row = () => ctx.row(task,true);
+    for (const [status,label] of Object.entries({
+      queued:'上游排队中',running:'上游执行中',awaiting_decision:'上游待决策',blocked:'上游受阻',
+      dropped:'上游已放弃',failed:'上游失败',untrusted:'上游状态不明',constructor:'上游状态不明'
+    })) {
+      parent.status = status;
+      const before = JSON.stringify(data), html = row();
+      assert.ok(html.includes(label),status);
+      assert.match(html,/项目已暂停/);
+      assert.match(html,/row locked/);
+      assert.match(html,/&lt;alpha&gt;.*&lt;same&gt;.*p1/);
+      assert.doesNotMatch(html,/<alpha>|<same>|untrusted|<button|draggable=true/);
+      if (['dropped','failed','untrusted','constructor'].includes(status)) {
+        ctx.showDependencyAlerts();
+        assert.ok(dialog.includes(label));
+        assert.doesNotMatch(html,/等待/);
+      }
+      assert.equal(JSON.stringify(data),before);
+    }
+    parent.dep = 'other';
+    parent.status = 'queued';
+    data.tasks[1].status = 'dropped';
+    assert.match(row(),/上游排队中/);
+    assert.doesNotMatch(row(),/上游已放弃/);
+    parent.status = 'done';
+    assert.doesNotMatch(row(),/locked|上游/);
+    assert.match(row(),/项目已暂停/);
+    data.projects[0].paused = 0;
+    assert.doesNotMatch(row(),/项目已暂停/);
+    """)
+
+
+def test_missing_parent_is_unknown_only_in_full_queue(render):
+    render("""
+    const task = {id:'child',project:'beta',dep:'missing',title:'child',status:'queued',grade:'S'};
+    data.tasks = [task];
+    data.runs = [];
+    vm.runInContext("page=1; owner=false; Q=state.tasks",ctx);
+    const row = () => ctx.row(task,true);
+    assert.match(row(),/上游状态不明/);
+    assert.match(row(),/missing/);
+    assert.match(row(),/locked/);
+    for (const key of ['history_page','run_page','decision_page','audit_page']) {
+      data[key] = {dependencies:[]};
+      assert.doesNotMatch(row(),/状态不明|未找到上游/);
+      delete data[key];
+    }
+    vm.runInContext("page=2",ctx);
+    assert.doesNotMatch(row(),/状态不明|未找到上游/);
+    vm.runInContext("page=1; owner=true",ctx);
+    assert.match(row(),/draggable=true/);
+    assert.match(row(),/上移/);
+    task.dep=null;
+    assert.doesNotMatch(row(),/locked|上游/);
+    """)

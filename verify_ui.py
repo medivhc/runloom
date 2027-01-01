@@ -617,6 +617,16 @@ def dependency_alerts(browser, base, team, post, errors, parent, run):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     search.fill("dependent")
     assert set(page.locator("#body .row code").all_text_contents()) == {first, indirect, second}
+    rows = page.locator("#body .row.locked")
+    assert rows.count() == 3
+    direct = rows.filter(has_text="上游已放弃")
+    assert direct.count() == 2
+    assert all(parent in text and "isolated fault" in text for text in direct.all_inner_texts())
+    assert first in rows.filter(has_text="上游排队中").inner_text()
+    assert rows.filter(has_text="项目已暂停").count() == 3
+    assert not rows.locator("button").count()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    print("Queue dependencies passed: direct reasons, pause and read-only mobile layout")
     search.fill("not-a-queue-task")
     assert "暂无匹配任务" in page.locator("#body").inner_text()
     search.fill("")
