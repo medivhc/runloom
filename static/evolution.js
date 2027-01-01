@@ -558,10 +558,10 @@ function bindStatusLookup(box, review, actor) {
     reviewFailure(box, Error("当前身份已变化，请返回并同步。"));
     return false;
   }
-  function inInbox(item) {
-    const pending = state.decisions.filter((d) => d.run === item.run && !d.choice);
+  function inInbox(item, inbox) {
+    const pending = inbox.decisions.filter((d) => d.run === item.run && !d.choice);
     return pending.length === 1 && pending[0].id === item.pending_id &&
-      state.tasks.some((t) => t.id === item.id && t.run === item.run &&
+      inbox.tasks.some((t) => t.id === item.id && t.run === item.run &&
         t.status === "awaiting_decision" && t.project === review.project);
   }
   lookup.onclick = () => checkStatus();
@@ -571,10 +571,16 @@ function bindStatusLookup(box, review, actor) {
     result.textContent = "正在核实当前状态…";
     try {
       const path = `runs/${encodeURIComponent(review.source)}/proposal-status/${encodeURIComponent(review.id)}`;
-      // The dialog pauses dashboard refresh. Catch up once if the decision arrived meanwhile.
-      if (target && !inInbox(target)) {
-        await load(false, { readOnly: true });
+      // Keep the current view intact until the original decision is verified again.
+      const original = state;
+      let inbox = original;
+      if (target && !inInbox(target, original)) {
+        inbox = await api("state?limit=10&readonly=1");
         if (!current()) return;
+        if (inbox.actor !== actor || !inbox.history_page || state !== original) {
+          result.textContent = "身份或待办列表已变化，请重新核实。";
+          return;
+        }
       }
       const data = await api(path);
       if (!current()) return;
@@ -599,12 +605,12 @@ function bindStatusLookup(box, review, actor) {
         if (target) {
           if (data.status !== "queued" || item?.status !== "awaiting_decision" ||
               item.id !== target.id || item.run !== target.run ||
-              item.pending_id !== target.pending_id || !inInbox(target)) {
+              item.pending_id !== target.pending_id || state !== original || !inInbox(target, inbox)) {
             result.textContent = "待决策项已变化或无法核实，请重新核实。";
             return;
           }
           $("modal").close();
-          go(3, target.pending_id);
+          go(3, target.pending_id, inbox === original ? null : inbox);
           return;
         }
         result.innerHTML = decisionSummary(data, review.task);

@@ -478,7 +478,18 @@ def followup_view(browser, base, team, data):
         before = list(db.iterdump())
         jump.tap()
         box.get_by_text("待决策项已变化", exact=False).wait_for()
-        assert not jump.count() and page.evaluate("page === 8")
+        assert not jump.count() and page.evaluate("page === 8 && !state.history_page && state.runs.length >= 1000")
+        refresh.tap()
+        snapshot_url = base + "/api/state?limit=10&readonly=1"
+
+        def switched_identity(route):
+            response = route.fetch()
+            route.fulfill(response=response, json={**response.json(), "actor": "owner:lin"})
+
+        page.route(snapshot_url, switched_identity, times=1)
+        jump.tap()
+        box.get_by_text("身份或待办列表已变化", exact=False).wait_for()
+        assert page.evaluate("page === 8 && state.actor === 'owner' && !state.history_page")
         refresh.tap()
         jump.tap()
         row = page.locator(".decisionRow")
@@ -487,9 +498,13 @@ def followup_view(browser, base, team, data):
         assert page.evaluate("decisionFocus === 'next50' && page === 3")
         assert before == list(db.iterdump())
         assert all(method == "GET" and url in (
-            base + "/api/state?readonly=1", base + f"/api/runs/r0001/proposal-status/{entry}"
+            base + "/api/state?limit=10&readonly=1", base + f"/api/runs/r0001/proposal-status/{entry}"
         ) for method, url in requests)
-        print("Pending decision passed at 320px: replacement blocked, refreshed exact ID, GET only")
+        assert page.evaluate("state.history_page.selected_ids.length === 10 && state.runs.length < 100")
+        assert requests.count(("GET", snapshot_url)) == 3
+        page.locator("#decisionBack").tap()
+        page.wait_for_function("() => page===3 && !decisionFocus && !state.history_page && state.runs.length >= 1000")
+        print("Pending decision passed at 320px: stale target rejected, compact GET, full inbox restored")
     page.close()
     print("Proposal follow-up passed at 320px: queued, refreshed, opened exact run, GET only")
 
