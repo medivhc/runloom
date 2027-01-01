@@ -627,6 +627,23 @@ def dependency_alerts(browser, base, team, post, errors, parent, run):
     assert not rows.locator("button").count()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     print("Queue dependencies passed: direct reasons, pause and read-only mobile layout")
+
+    # A worker pause is separate from both the project pause and the dropped parent.
+    post("projects/save", "owner", name="dependent", worker="worker", paused=True, version=1)
+    post("agents/pause", "owner", name="worker", paused=True)
+    search.fill(first)
+    page.evaluate("load(true)")
+    assert rows.locator("code").all_text_contents() == [first]
+    text = rows.inner_text()
+    assert all(label in text for label in ("上游已放弃", "项目已暂停", "绑定执行机", "worker", "已暂停派发"))
+    assert not rows.locator("button").count()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    post("agents/pause", "owner", name="worker", paused=False)
+    page.evaluate("load(true)")
+    text = rows.inner_text()
+    assert "已暂停派发" not in text and "项目已暂停" in text and "上游已放弃" in text
+    print("Queue worker status passed: exact ID, independent holds and refresh")
+
     search.fill("not-a-queue-task")
     assert "暂无匹配任务" in page.locator("#body").inner_text()
     search.fill("")

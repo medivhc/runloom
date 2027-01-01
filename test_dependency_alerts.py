@@ -147,3 +147,67 @@ def test_missing_parent_is_unknown_only_in_full_queue(render):
     task.dep=null;
     assert.doesNotMatch(row(),/locked|上游/);
     """)
+
+
+def test_queue_shows_bound_worker_signal_without_changing_row_behavior(render):
+    render("""
+    vm.runInContext(fs.readFileSync("static/overview.js","utf8"),ctx);
+    const task = {id:"bound",project:"beta",title:"same",status:"queued",grade:"S"};
+    const other = {...task,id:"free",project:"alpha"};
+    const agent = {name:"worker:<lab>",paused:true,online:true,age:2};
+    data.tasks = [task,other];
+    data.runs = [];
+    data.projects = [{name:"beta",worker:agent.name},{name:"alpha",worker:null}];
+    data.agents = [{name:"worker",online:true,age:1},agent];
+    vm.runInContext("page=1; owner=false; Q=state.tasks",ctx);
+    const row = () => ctx.row(task,true);
+    const before = JSON.stringify(data);
+    assert.match(row(),/绑定执行机.*worker:&lt;lab&gt;.*已暂停派发/s);
+    assert.doesNotMatch(row(),/<lab>|<button|draggable=true|locked|项目已暂停/);
+    assert.doesNotMatch(ctx.row(other,true),/绑定执行机|已暂停派发/);
+    assert.equal(JSON.stringify(data),before);
+    for (const key of ["history_page","decision_page","run_page","audit_page"]) {
+      data[key] = {};
+      assert.doesNotMatch(row(),/绑定执行机/);
+      delete data[key];
+    }
+    vm.runInContext("page=2",ctx);
+    assert.doesNotMatch(row(),/绑定执行机/);
+    vm.runInContext("page=1; owner=true",ctx);
+    assert.match(row(),/draggable=true/);
+    assert.match(row(),/上移/);
+    assert.doesNotMatch(row(),/toggleAgent|恢复派发/);
+    agent.paused = false;
+    assert.doesNotMatch(row(),/绑定执行机/);
+    agent.run = "busy";
+    assert.match(row(),/绑定执行机.*执行中/s);
+    agent.online = false;
+    assert.match(row(),/心跳超时/);
+    agent.age = null;
+    assert.match(row(),/未连接/);
+    data.agents.pop();
+    assert.match(row(),/状态未知/);
+    """)
+
+
+def test_queue_keeps_worker_project_and_dependency_reasons_separate(render):
+    render("""
+    vm.runInContext(fs.readFileSync("static/overview.js","utf8"),ctx);
+    const task = {id:"child",project:"beta",dep:"parent",title:"same",status:"queued"};
+    const parent = {id:"parent",project:"alpha",title:"same",status:"dropped"};
+    data.tasks = [task,parent];
+    data.runs = [];
+    data.projects = [{name:"beta",worker:"worker",paused:true}];
+    data.agents = [{name:"worker",online:true,age:1,paused:true}];
+    vm.runInContext("page=1; owner=false; Q=[state.tasks[0]]",ctx);
+    const row = () => ctx.row(task,true);
+    for (const text of ["上游已放弃","项目已暂停","已暂停派发","直接上游","row locked"])
+      assert.ok(row().includes(text),text);
+    data.projects[0].paused = false;
+    assert.doesNotMatch(row(),/项目已暂停/);
+    assert.match(row(),/已暂停派发/);
+    data.agents[0].paused = false;
+    assert.doesNotMatch(row(),/绑定执行机/);
+    assert.match(row(),/上游已放弃/);
+    assert.match(row(),/row locked/);
+    """)
