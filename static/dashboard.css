@@ -833,6 +833,17 @@ button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
+.queueScope {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  background: var(--tint);
+  color: var(--brand);
+  border-radius: 8px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
 .queueSignals {
   display: flex;
   flex-wrap: wrap;

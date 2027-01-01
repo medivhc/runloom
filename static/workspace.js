@@ -329,6 +329,7 @@ function go(i, focusId = null, snapshot = null) {
   }
   page = i;
   $("search").value = "";
+  queueScope = null;
   render();
   if (page === 4 || page === 5 || state.run_page || state.audit_page ||
       (state.decision_page && !compactDecision) || (page === 0) !== !!state.history_page)
@@ -348,12 +349,42 @@ const phaseName = (p) =>
     done: "已完成",
     dropped: "已放弃",
   })[p] || esc(p);
+let queueScope = null;
+function toggleQueueSearch() {
+  if (!queueScope) return;
+  queueScope.textOnly = !queueScope.textOnly;
+  render();
+  $("queueSearchMode")?.focus?.({ preventScroll: true });
+}
+
 function queueMatcher() {
-  const query = $("search").value.trim().toLowerCase();
-  // Resolve against the full snapshot once. Even after a task leaves the queue,
-  // its ID must not select a different task that mentions it in the title.
-  const exact = query && state.tasks.find(t => String(t.id).toLowerCase() === query);
-  if (exact) return t => t.id === exact.id;
+  const input = $("search").value.trim(), query = input.toLowerCase();
+  if (queueScope && queueScope.input !== input) queueScope = null;
+  if (!query) return () => true;
+  // A known ID wins even if the task has already left the queue.
+  const exact = state.tasks.find(t => String(t.id).toLowerCase() === query);
+  if (exact) {
+    queueScope = null;
+    return t => t.id === exact.id;
+  }
+
+  const projects = state.projects ?? [];
+  if (!queueScope) {
+    const names = new Set(projects.map(p => p.worker)
+      .filter(name => name && name.toLowerCase() === query));
+    if (names.size) {
+      // Never combine distinct worker identities or guess between case variants.
+      const worker = names.has(input) ? input : names.size === 1 ? [...names][0] : null;
+      queueScope = { input, worker, textOnly: false };
+    }
+  }
+  // Refresh membership, but never fall back to title matches when a binding
+  // disappears while the owner is preparing a batch.
+  if (queueScope && !queueScope.textOnly) {
+    if (!queueScope.worker) return () => false;
+    const bound = new Set(projects.filter(p => p.worker === queueScope.worker).map(p => p.name));
+    return t => bound.has(t.project);
+  }
   return t => [t.title, t.project, t.run].join(" ").toLowerCase().includes(query);
 }
 

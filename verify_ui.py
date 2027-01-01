@@ -644,6 +644,21 @@ def dependency_alerts(browser, base, team, post, errors, parent, run):
     assert "已暂停派发" not in text and "项目已暂停" in text and "上游已放弃" in text
     print("Queue worker status passed: exact ID, independent holds and refresh")
 
+    search.fill("  WORKER  ")
+    assert "执行机全名" in search.get_attribute("aria-label")
+    page.evaluate("load(true)")
+    assert set(page.locator("#body .row code").all_text_contents()) == {first, indirect, second}
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert not page.get_by_role("button", name="批量放弃").count()
+    page.get_by_role("button", name="按文字搜索").tap()
+    page.get_by_role("button", name="按绑定执行机筛选").tap()
+    post("projects/save", "owner", name="dependent", worker=None, paused=True, version=2)
+    page.evaluate("load(true)")
+    assert not page.locator("#body .row code").count()
+    assert page.get_by_role("button", name="按文字搜索").is_visible()
+    print("Queue worker filter passed: full name, mode toggle and unbind refresh")
+
+
     search.fill("not-a-queue-task")
     assert "暂无匹配任务" in page.locator("#body").inner_text()
     search.fill("")
