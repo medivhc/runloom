@@ -210,7 +210,7 @@ def run_page(q, body):
         raise HTTPException(422, "搜索包含无效 Unicode 字符") from None
     needle = text.strip(JS_SPACE).lower()
     # SQLite lower()/LIKE are ASCII-only by default. Match the concatenated
-    # string as in matches(t), using rowid to break creation-time ties.
+    # string used by queue text searches, using rowid to break creation-time ties.
     fields = "t.id,t.title,t.project,t.run" if needle else "t.id"
     ids = [
         row[0]
