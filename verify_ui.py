@@ -256,6 +256,11 @@ def review_return(browser, base, team, post, errors):
                     if req.url in (resolve, receipt) else None)
             page.route(resolve, lambda route: held.append(route), times=1)
             page.once("dialog", lambda dialog: dialog.accept())
+            # Synchronize on the submission handler finishing even when no extra GET is due.
+            page.evaluate("""() => {
+                const submit = submitDecision;
+                submitDecision = (...args) => submit(...args).finally(() => window.submissionFinished = true);
+            }""")
             with page.expect_request(resolve):
                 action.tap()
             assert not row.locator("button:enabled").filter(has_text="退回修复").count()
@@ -280,15 +285,23 @@ def review_return(browser, base, team, post, errors):
             assert not row.count()
             page.get_by_role("button", name="核实结果").tap()
             status.filter(has_text="原决策已处理 · 退回修复").wait_for()
-            with page.expect_response(receipt):
+            assert page.evaluate("key => sessionStorage.getItem(key)", marker) is None
+            # The ledger already proved the terminal result. Losing the POST response
+            # must not invalidate that result, even if no further reads are possible.
+            page.context.set_offline(True)
+            with page.expect_event("requestfailed", predicate=lambda req: req.url == resolve):
                 held[0].abort()
+            page.wait_for_function("window.submissionFinished === true")
+            assert calls == [("POST", resolve)] + [("GET", receipt)] * 2
+            page.context.set_offline(False)
             done = status.filter(has_text="原决策已处理 · 退回修复")
             done.wait_for()
             assert "操作人" in status.inner_text()
+            assert "仅凭记录无法判断本次请求是否送达" in status.inner_text()
             with page.expect_response(receipt):
                 box.get_by_text("重新核实", exact=True).tap()
             done.wait_for()
-            assert calls == [("POST", resolve)] + [("GET", receipt)] * 4
+            assert calls == [("POST", resolve)] + [("GET", receipt)] * 3
             box.get_by_text("返回并同步", exact=True).tap()
             # The original row is already gone. Wait for the receipt entry to clear.
             page.get_by_role("button", name="核实结果").wait_for(state="detached")

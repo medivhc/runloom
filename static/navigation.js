@@ -152,6 +152,7 @@ async function submitDecision(button, choice) {
   let failure;
   try {
     const guard = await api(`decisions/${encodeURIComponent(key)}/reserve`, { run, choice, version });
+    if (submittingDecisions.get(key) !== pending) return;
     if (!validGuardVersion(guard?.version) || guard.actor !== actor || guard.choice !== choice || state.actor !== actor)
       throw Error("无法核实登记");
     pending.version = guard.version;
@@ -170,6 +171,8 @@ async function submitDecision(button, choice) {
       failure = unknownDecision;
     }
   }
+  // A matching ledger receipt may have settled this submission before its POST returned.
+  if (submittingDecisions.get(key) !== pending) return;
   if (pending.outcome !== "unknown") clearSubmission(key, pending);
   if (!owner || state.actor !== actor) return;
   if (pending.refresh?.(failure)) return;
@@ -261,13 +264,14 @@ function checkDecisionReceipt(key, pending, message) {
         return;
       }
       if (typeof data.choice !== "string" || !Object.hasOwn(labels, data.choice)) throw Error();
-      if (pending.outcome === "unknown" && submittingDecisions.get(key) === pending) {
+      const unconfirmed = pending.outcome === "waiting" || pending.outcome === "unknown";
+      if (unconfirmed && submittingDecisions.get(key) === pending) {
         clearSubmission(key, pending);
         notice.textContent = "已核实原决策的处理结果。";
       }
       const by = data.resolved_by ? "操作人 " + data.resolved_by : "无法核实操作人";
       status.textContent = `原决策已处理 · ${labels[data.choice]}。${by}。`
-        + (pending.outcome === "unknown" ? "仅凭记录无法判断本次请求是否送达。" : "");
+        + (unconfirmed ? "仅凭记录无法判断本次请求是否送达。" : "");
     } catch {
       if (current()) status.textContent = "暂时无法核实，请重试。重新核实只读取原决策。";
     } finally {
