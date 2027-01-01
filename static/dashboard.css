@@ -833,6 +833,16 @@ button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
+.queueSignals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+@media (max-width: 600px) {
+  .queueSignals {
+    width: 100%;
+  }
+}
 .row.locked {
   background: var(--bg);
   color: var(--sub);

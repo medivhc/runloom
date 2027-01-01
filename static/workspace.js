@@ -42,7 +42,7 @@ let syncTime,
   run = (t) => state.runs.find((r) => r.id === t.run),
   task = (id) => state.tasks.find((t) => t.id === id) ??
     state.run_page?.dependencies.find((t) => t.id === id),
-  wait = (t) => t.dep && task(t.dep)?.status !== "done";
+  wait = (t, parent = t.dep && task(t.dep)) => t.dep && parent?.status !== "done";
 async function api(path, b, signal) {
   let r = await fetch("/api/" + path, {
       method: b ? "POST" : "GET",
@@ -240,7 +240,29 @@ function row(t, q = false) {
       r?.started &&
       t.status == "running" &&
       Date.now() - Date.parse(r.started) > t.eta * 60000;
-  return `<div class="row ${wait(t) ? "locked" : ""}" ${q && owner ? "draggable=true ondragstart=\"drag='" + t.id + '\'" ondragend="drag=null" ondragover="event.preventDefault()" ondrop="moveTo(\'' + t.id + "')\"" : ""}><span class=tag>${q ? "⠿ " : ""}${t.grade}</span><div class=grow><strong>${esc(t.title)}</strong><br><small>${esc(t.project)}${page === 1 ? ` · 任务 <code>${esc(t.id)}</code>` : ""} · 预计 ${t.eta} 分钟 · ${fmt(t.created)}</small></div><span class="tag ${wait(t) || t.status == "awaiting_decision" ? "warn" : ""}">${wait(t) ? "🔒 等待 " + esc(task(t.dep)?.title || t.dep) : late ? "已超预估，需核查" : labels[t.status]}</span>${weakTag(r?.history)}${selfGrant(t)}${webGrant(t)}${q ? moveButtons(t) : ""}${r ? `<button onclick="details('${r.id}')">${phaseName(r.phase)} ↗</button>` : owner ? `<button onclick="act('queue/${t.id}/pin-next',{before:Q.map(t=>t.id)})">设为下一个</button>` : ""}</div>`;
+  const parent = t.dep && task(t.dep);
+  const waiting = wait(t, parent);
+  // Only a full queue snapshot can distinguish a missing parent from a partial read.
+  const fullQueue = q && page === 1 && t.status === "queued" &&
+    !state.history_page && !state.run_page && !state.decision_page && !state.audit_page;
+  const paused = fullQueue && state.projects.some(p => p.name === t.project && p.paused);
+  let upstream = "", problem = "", status = late ? "已超预估，需核查" : labels[t.status];
+  if (waiting && fullQueue) {
+    const source = parent ? `${esc(parent.project)} · ${esc(parent.title)}` : "未找到上游任务";
+    upstream = `<br><small>直接上游 · ${source} · ${esc(t.dep)}</small>`;
+    problem = dependencyProblem(parent?.status);
+    status = problem || dependencyWaits[parent?.status];
+  } else if (waiting) {
+    status = "🔒 等待 " + esc(parent?.title || t.dep);
+  }
+  const tone = problem ? "danger" : waiting || t.status === "awaiting_decision" ? "warn" : "";
+  const badge = `<span class="tag ${tone}">${status}</span>`;
+  const signals = fullQueue && (waiting || paused)
+    ? `<div class=queueSignals>${badge}${paused ? '<span class=tag>项目已暂停</span>' : ""}</div>`
+    : badge;
+  return `<div class="row ${waiting ? "locked" : ""}" ${q && owner ? "draggable=true ondragstart=\"drag='" + t.id + '\'" ondragend="drag=null" ondragover="event.preventDefault()" ondrop="moveTo(\'' + t.id + "')\"" : ""}><span class=tag>${q ? "⠿ " : ""}${t.grade}</span><div class=grow><strong>${esc(t.title)}</strong><br><small>${esc(t.project)}${page === 1 ? ` · 任务 <code>${esc(t.id)}</code>` : ""} · 预计 ${t.eta} 分钟 · ${fmt(t.created)}</small>${upstream}</div>
+    ${signals}
+    ${weakTag(r?.history)}${selfGrant(t)}${webGrant(t)}${q ? moveButtons(t) : ""}${r ? `<button onclick="details('${r.id}')">${phaseName(r.phase)} ↗</button>` : owner ? `<button onclick="act('queue/${t.id}/pin-next',{before:Q.map(t=>t.id)})">设为下一个</button>` : ""}</div>`;
 }
 function moveTo(id) {
   let before = Q.map((t) => t.id),
