@@ -83,3 +83,26 @@ def test_unverified_dependencies_stay_held_and_done_releases(api, tmp_path):
             assert sum(report["dependency_alerts"].values()) == int(
                 expected in ("failed", "unknown")
             )
+
+
+def test_alerts_count_direct_queue_rows_not_distinct_parents(api, tmp_path):
+    post, _, _ = api
+    parent = enqueue(post, "alpha")
+    first = enqueue(post, "beta", parent)
+    enqueue(post, "alpha", parent)
+    enqueue(post, "beta", first)
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("delete from queue_order where id=?", (parent,))
+        db.execute("update tasks set status='failed' where id=?", (parent,))
+        db.execute(
+            "insert into tasks values('other', 'unrelated', 'alpha', 'S', "
+            "1, null, 'dropped', '', null)"
+        )
+    report = post("agent/report", "coordinator")
+    assert report["dependency_alerts"] == {"dropped": 0, "failed": 2, "unknown": 0}
+    assert report["queue"] == 3 and report["next"] is None
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("update tasks set status='done' where id=?", (parent,))
+    report = post("agent/report", "coordinator")
+    assert report["dependency_alerts"] == {"dropped": 0, "failed": 0, "unknown": 0}
+    assert report["next"] == first
