@@ -486,6 +486,28 @@ def parallel_decision(browser, base, team, post, errors):
     second.once("dialog", lambda dialog: dialog.dismiss())
     cancel.tap()
     assert writes == [prefix + "reserve"]
+    box.get_by_text("返回并同步", exact=True).tap()
+
+    # The second tab has no session marker. The submitting tab has both sources.
+    for page in (second, first):
+        page.evaluate("go(0)")
+        page.wait_for_function("!!state?.history_page")
+        assert page.evaluate("key => D.some(d => d.id === key && d.guard?.actor === 'owner')", key)
+        panel = page.locator("#decisionRecovery")
+        assert panel.count() == 1, "Missing cross-tab receipt on overview"
+        assert "待核实的提交 · 1" in panel.inner_text() and run in panel.inner_text()
+        assert panel.locator(".row").count() == 1 and "owner 已登记" in panel.inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert second.evaluate("submittingDecisions.size") == 0
+    assert first.evaluate("submittingDecisions.size") == 1
+    preview = second.locator("section").filter(has_text="待我决策").filter(has_text=run)
+    assert "已登记" in preview.inner_text()
+    receipt = f"{base}/api/runs/{run}/decision-status/{key}"
+    with second.expect_request(receipt) as lookup:
+        second.locator(f'#decisionRecovery button[data-key="{key}"]').tap()
+    assert lookup.value.method == "GET"
+    box.locator("[role=status]").filter(has_text="owner 已登记「退回修复」").wait_for()
+    assert writes == [prefix + "reserve"]
     second.once("dialog", lambda dialog: dialog.accept())
     cancel.tap()
     box.get_by_text("原登记已撤销", exact=False).wait_for()
@@ -495,6 +517,10 @@ def parallel_decision(browser, base, team, post, errors):
     assert late.value.status == 409
     assert post(f"runs/{run}", "owner")["status"] == "awaiting_decision"
     box.get_by_text("返回并同步", exact=True).tap()
+    second.locator("#decisionRecovery").wait_for(state="detached")
+    assert "已登记" not in preview.inner_text()
+    second.evaluate("go(3)")
+    row.wait_for()
     second.once("dialog", lambda dialog: dialog.accept())
     # The server accepted a new reservation but the browser never got the reply.
     def lose_reply(route):
@@ -518,6 +544,7 @@ def parallel_decision(browser, base, team, post, errors):
     assert writes == [prefix + op for op in ("reserve", "cancel", "reserve", "cancel", "reserve", "resolve")]
     assert post(f"runs/{run}", "owner")["phase"] == "fix"
     context.close()
+    print("Overview receipts passed: remote registration, deduplication, exact read, cancellation cleanup at 320px")
     print("Two-tab reservation passed: stale conflict, cancel confirmation, late write rejected, lost registration reply, fresh decision accepted")
 
 
