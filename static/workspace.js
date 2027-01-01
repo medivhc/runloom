@@ -249,7 +249,7 @@ function row(t, q = false) {
     !state.history_page && !state.run_page && !state.decision_page && !state.audit_page;
   const project = fullQueue && state.projects.find(p => p.name === t.project);
   const paused = project?.paused;
-  const worker = project?.worker && boundWorkerNotice(project.worker);
+  const worker = project?.worker && boundWorkerNotice(project);
   const workerLine = worker ? `<br><small>${worker.html}</small>` : "";
   let upstream = "", problem = "", status = late ? "已超预估，需核查" : labels[t.status];
   if (waiting && fullQueue) {

@@ -56,19 +56,30 @@ function decisionRecovery() {
     </section>`;
 }
 
-function boundWorkerNotice(name) {
+function missingFromHeartbeat(agent, project) {
+  return Number.isFinite(agent?.age) && agent.age >= 0 &&
+    Array.isArray(agent.projects) && !agent.projects.includes(project);
+}
+
+function boundWorkerNotice(project) {
+  const name = project?.worker;
   if (!name) return null;
   const agent = state.agents.find(a => a.name === name);
-  if (agent?.online && !agent.paused && !agent.run) return null;
-  const status = !agent ? "状态未知" : agent.paused ? "已暂停派发" : agentStatus(agent);
+  const signals = [];
+  if (!agent) signals.push("状态未知");
+  else if (agent.paused) signals.push("已暂停派发");
+  else if (!agent.online || agent.run) signals.push(agentStatus(agent));
+  if (missingFromHeartbeat(agent, project.name)) signals.push("上次心跳未上报此项目");
+  if (!signals.length) return null;
+  const tags = signals.map(text => `<span class="tag warn">${text}</span>`).join(" ");
   return {
     known: !!agent,
-    html: `绑定执行机 <strong>${esc(name)}</strong> <span class="tag warn">${status}</span>`,
+    html: `绑定执行机 <strong>${esc(name)}</strong> ${tags}`,
   };
 }
 
 function candidateWorkerNotice(task) {
-  const notice = boundWorkerNotice(state.projects.find(p => p.name === task.project)?.worker);
+  const notice = boundWorkerNotice(state.projects.find(p => p.name === task.project));
   if (!notice) return "";
   const link = notice.known
     ? '<button class=link onclick="go(7)">Agent 中心 →</button>'
@@ -217,9 +228,8 @@ function agentQueueSummary() {
 function agentQueueLink(agent, summary) {
   if (!summary) return "<div class=row><small>暂无绑定项目</small></div>";
   const { projects, queued, running } = summary;
-  const reported = new Set(agent.projects);
   const items = projects.map((name) => {
-    const missing = agent.age != null && !reported.has(name);
+    const missing = missingFromHeartbeat(agent, name);
     return `<li class="tag${missing ? " warn" : ""}">${esc(name)}${missing ? " · 上次未上报" : ""}</li>`;
   });
   return `<div class="row flex"><div class="agentQueueInfo">

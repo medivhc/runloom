@@ -211,3 +211,40 @@ def test_queue_keeps_worker_project_and_dependency_reasons_separate(render):
     assert.match(row(),/上游已放弃/);
     assert.match(row(),/row locked/);
     """)
+
+
+def test_queue_heartbeat_mismatch_follows_the_exact_project_and_worker(render):
+    render("""
+    vm.runInContext(fs.readFileSync("static/overview.js","utf8"),ctx);
+    const task = {id:"delta",project:"delta",title:"same",status:"queued"};
+    const agent = {name:"worker",online:true,age:0,projects:["Delta","beta"]};
+    data.tasks = [task];
+    data.runs = [];
+    data.projects = [{name:"delta",worker:"worker"},{name:"beta",worker:"worker"}];
+    data.agents = [{name:"other",online:true,age:0,projects:["delta"]},agent];
+    vm.runInContext("page=1; owner=false; Q=state.tasks",ctx);
+    const row = () => ctx.row(task,true);
+    const warning = /上次心跳未上报此项目/;
+    assert.match(row(),warning);
+    assert.doesNotMatch(row(),/locked|<button|已暂停派发/);
+    assert.doesNotMatch(ctx.row({...task,project:"beta"},true),warning);
+    data.history_page={};
+    assert.doesNotMatch(row(),warning);
+    delete data.history_page;
+    agent.run="busy";
+    assert.match(row(),/执行中.*上次心跳未上报此项目/s);
+    agent.online=false;
+    assert.match(row(),/心跳超时.*上次心跳未上报此项目/s);
+    agent.age=null;
+    assert.doesNotMatch(row(),warning);
+    agent.age=0;
+    agent.online=true;
+    agent.run=null;
+    delete agent.projects;
+    assert.doesNotMatch(row(),warning);
+    agent.projects=["delta"];
+    assert.doesNotMatch(row(),warning);
+    agent.projects=["beta"];
+    data.projects[0].worker=null;
+    assert.doesNotMatch(row(),warning);
+    """)

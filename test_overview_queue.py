@@ -149,3 +149,26 @@ def test_retired_binding_points_to_project_settings(api, tmp_path):
     check_preview(
         post, candidate, "retired", "状态未知", "核对项目绑定", absent=["Agent 中心"]
     )
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node required for offline rendering")
+def test_bound_project_missing_from_last_heartbeat_is_advisory(api):
+    post, _, _ = api
+    candidate = post("tasks", title="verify", project="delta", grade="S", eta=1)
+    post("projects/save", name="delta", worker="worker", paused=False, version=0)
+    order = post("queue")
+    warning = "上次心跳未上报此项目"
+    check_preview(post, candidate, "未连接", absent=[warning])
+    routes = {"default": "demo"}
+    post("heartbeat", "worker", projects=["Delta"], routes=routes)
+    assert post("claim", "worker", projects=["Delta"]) is None
+    check_preview(post, candidate, "绑定执行机", "worker", warning, "Agent 中心")
+    post("agents/pause", name="worker", paused=True)
+    check_preview(post, candidate, "已暂停派发", warning)
+    post("agents/pause", name="worker", paused=False)
+    post("heartbeat", "worker", projects=["delta"], routes=routes)
+    check_preview(post, candidate, absent=[warning, "绑定执行机"])
+    post("heartbeat", "worker", projects=["other"], routes=routes)
+    post("projects/save", name="delta", worker=None, paused=False, version=1)
+    check_preview(post, candidate, absent=[warning, "绑定执行机"])
+    assert post("queue") == order
