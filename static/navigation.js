@@ -47,10 +47,76 @@ function decisionInbox() {
       rows, D.length ? "没有匹配的待办" : "暂无待处理决策");
 }
 
+const submittingDecisions = new Set();
+
+async function submitDecision(button, choice) {
+  const row = button.closest(".decisionRow");
+  if (!owner || !row?.isConnected) return;
+  const { key, run, path } = row.dataset, actor = state.actor;
+  if (submittingDecisions.has(key)) return;
+  submittingDecisions.add(key);
+  row.querySelectorAll("button").forEach(control => control.disabled = true);
+  try {
+    await api(path, { choice });
+  } catch (error) {
+    if (page === 3 && owner && state.actor === actor && !$("modal").open &&
+        (!decisionFocus || decisionFocus === key)) {
+      checkDecisionReceipt(key, run, actor, error.message);
+      return;
+    }
+  } finally {
+    submittingDecisions.delete(key);
+  }
+  if (page === 3 && state.actor === actor) await load();
+}
+
+function checkDecisionReceipt(key, run, actor, message) {
+  show(`<div id=decisionReceipt><h3>核实决策结果</h3>
+    <small>运行 <code>${esc(run)}</code> · 决策 <code>${esc(key)}</code></small>
+    <p>未收到成功确认，请勿重复提交。</p>
+    <small>${message === "Failed to fetch" ? "网络连接中断" : esc(message)}</small>
+    <p role=status></p><div class=flex style="flex-wrap:wrap">
+    <button class=main type=button>重新核实</button>
+    <button type=button onclick="modal.close()">返回并同步</button>
+    </div></div>`);
+  const dialog = $("modal"), box = $("decisionReceipt");
+  const status = box.querySelector("[role=status]"), retry = box.querySelector(".main");
+  const current = () => dialog.open && box.isConnected && owner && state.actor === actor;
+  dialog.addEventListener("close", () => {
+    if (page === 3 && state.actor === actor) load();
+  }, { once: true });
+  retry.onclick = async () => {
+    if (!current() || retry.disabled) return;
+    retry.disabled = true;
+    status.textContent = "正在只读核实原决策…";
+    try {
+      const data = await api(`runs/${encodeURIComponent(run)}/decision-status/${encodeURIComponent(key)}`);
+      if (!current()) return;
+      if (data.actor !== actor || data.id !== key || data.run !== run) {
+        status.textContent = "身份或原决策已变化，请返回并同步。";
+        return;
+      }
+      if (data.choice === null) {
+        status.textContent = "原决策仍待处理。原请求可能尚未到达或正在处理，请稍后重新核实。";
+        return;
+      }
+      const labels = { approve: "批准", drop: "放弃", request_fix: "退回修复" };
+      if (!Object.hasOwn(labels, data.choice)) throw Error();
+      const by = data.resolved_by ? "操作人 " + data.resolved_by : "无法核实操作人";
+      status.textContent = `原决策已处理 · ${labels[data.choice]}。 ${by}。仅凭记录无法判断本次请求是否送达。`;
+    } catch {
+      if (current()) status.textContent = "暂时无法核实，请重试。重新核实只读取原决策。";
+    } finally {
+      if (current()) retry.disabled = false;
+    }
+  };
+  retry.click();
+}
+
 function decisionRow(d, task, history) {
-  const path = "decisions/" + d.id + "/resolve";
+  const path = "decisions/" + encodeURIComponent(d.id) + "/resolve";
   const fix = owner && d.can_request_fix
-    ? `<button onclick="if(confirm('将开放项退回原执行机修复，完成后再次复验？'))act('${path}',{choice:'request_fix'})">退回修复</button>`
+    ? `<button onclick="if(confirm('将开放项退回原执行机修复，完成后再次复验？'))submitDecision(this,'request_fix')">退回修复</button>`
     : "";
   const last = history?.at(-1);
   const tip = d.can_request_fix
@@ -62,7 +128,7 @@ function decisionRow(d, task, history) {
         : last?.verdict === "PARTIAL" || last?.verdict === "FAIL"
           ? "核对未完成项和失败记录，再决定是否继续。"
           : "请核对阶段报告和审批范围。";
-  return `<div class="row decisionRow"><div class=grow>
+  return `<div class="row decisionRow" data-key="${esc(d.id)}" data-run="${esc(d.run)}" data-path="${esc(path)}"><div class=grow>
     <small>${esc(task?.project)} · 运行 <code>${esc(d.run)}</code> · 决策 <code>${esc(d.id)}</code></small>
     <p><strong>${esc(task?.title || d.run)}</strong> ${decisionWait(d.created)}</p>
     <div>${esc(d.reason)} ${weakTag(history)}</div>
@@ -70,9 +136,9 @@ function decisionRow(d, task, history) {
     <p class=decisionTip>${tip}</p></div>
     <div class=actions>
     <button onclick="details('${d.run}')">查看证据</button>
-    ${fix}
-    ${owner ? `<button onclick="if(confirm('确认放弃本次运行？'))act('${path}',{choice:'drop'})">放弃</button>
-      <button class=main onclick="act('${path}',{choice:'approve'})">批准 → ${d.target === "done" ? "归档" : phaseName(d.target)}</button>` : ""}</div></div>`;
+    ${submittingDecisions.has(d.id) ? "<span role=status>正在提交…</span>" : fix}
+    ${owner && !submittingDecisions.has(d.id) ? `<button onclick="if(confirm('确认放弃本次运行？'))submitDecision(this,'drop')">放弃</button>
+      <button class=main onclick="submitDecision(this,'approve')">批准 → ${d.target === "done" ? "归档" : phaseName(d.target)}</button>` : ""}</div></div>`;
 }
 
 function render() {

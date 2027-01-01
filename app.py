@@ -442,6 +442,26 @@ def pending_count(q):
     )
 
 
+def decision_receipt(q, actor, run_id, key):
+    """Report the ledger result, never acknowledge a specific HTTP request."""
+    row = q("select choice from decisions where id=? and run=?", (key, run_id)).fetchone()
+    check(row, "无法核实原决策", 404)
+    choice = row["choice"]
+    result = dict(actor=actor, id=key, run=run_id, choice=choice, resolved_by=None)
+    if choice is None:
+        return result
+    check(choice in ("approve", "drop", "request_fix"), "决策结果异常")
+    audit_rows = q(
+        "select actor,detail from audit where event=? limit 2",
+        (f"decisions/{key}/resolve",),
+    ).fetchall()
+    if len(audit_rows) == 1:
+        who, recorded = audit_rows[0]
+        if recorded == choice and isinstance(who, str) and who.split(":")[0] == "owner":
+            result["resolved_by"] = who
+    return result
+
+
 def proposal_decision_page(q, followup, key):
     """Use the task/run link just verified in this transaction. Never pick a successor."""
     page = dict(pending_count=pending_count(q), item=None)
@@ -532,7 +552,7 @@ def api(
     path = op.split("/")
     source_read = (
         len(path) == 4 and path[0] == "runs"
-        and path[2] in ("knowledge", "proposals", "proposal-status")
+        and path[2] in ("knowledge", "proposals", "proposal-status", "decision-status")
     )
     # Catch up an owner's stale decision inbox without expiring unrelated leases.
     snapshot = (
@@ -557,6 +577,9 @@ def api(
                 check(compare is None or reviewing, "请从待审提案对照历史知识", 422)
                 if path[2] == "knowledge":
                     result = evolution.knowledge_source(q, path[1], path[3])
+                elif path[2] == "decision-status":
+                    check(role == "owner", "仅负责人可核实运行决策", 403)
+                    result = decision_receipt(q, a, path[1], path[3])
                 elif path[2] == "proposal-status":
                     check(role == "owner", "仅负责人可核实提案状态", 403)
                     result = dict(actor=a, **evolution.proposal_status(q, path[1], path[3]))

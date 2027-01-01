@@ -242,8 +242,29 @@ def review_return(browser, base, team, post, errors):
             page.once("dialog", lambda dialog: dialog.dismiss())
             action.tap()
             assert post("runs/" + job["run"], "owner")["status"] == "awaiting_decision"
+            # The server commits the repair request but the browser loses the response.
+            resolve = base + f"/api/decisions/{decision_id}/resolve"
+            receipt = base + f"/api/runs/{job['run']}/decision-status/{decision_id}"
+            calls = []
+
+            def lose_reply(route):
+                assert route.fetch().status == 200
+                route.abort()
+
+            page.on("request", lambda req: calls.append((req.method, req.url))
+                    if req.url in (resolve, receipt) else None)
+            page.route(resolve, lose_reply, times=1)
             page.once("dialog", lambda dialog: dialog.accept())
             action.tap()
+            box = page.locator("#decisionReceipt")
+            status = box.locator("[role=status]").filter(has_text="原决策已处理 · 退回修复")
+            status.wait_for()
+            assert "操作人" in status.inner_text() and action.is_disabled()
+            with page.expect_response(receipt):
+                box.get_by_text("重新核实", exact=True).tap()
+            status.wait_for()
+            assert calls == [("POST", resolve), ("GET", receipt), ("GET", receipt)]
+            box.get_by_text("返回并同步", exact=True).tap()
             row.wait_for(state="detached")
             page.get_by_text("这条待办已不在待处理列表中").wait_for()
             assert decision_id in page.locator("#body").inner_text()
@@ -255,7 +276,7 @@ def review_return(browser, base, team, post, errors):
             assert any(e["event"] == "决策 · 退回修复" for e in run["events"])
         page.close()
     print("Decision search, scope, summary permissions and stale selection passed")
-    print("Review return passed at 320/390px: viewer excluded, owner cancel and confirm, same run and audit")
+    print("Review return passed at 320/390px: viewer excluded, owner cancel, lost reply, read-only retry, same run and audit")
 
 
 def check(base, team):
