@@ -442,6 +442,12 @@ def pending_count(q):
     )
 
 
+def require_decision(ok, detail="状态已变化，请刷新"):
+    """Only mark rejections known to precede any decision write."""
+    if not ok:
+        raise HTTPException(409, detail, headers={"X-Runloom-Decision": "rejected"})
+
+
 def decision_receipt(q, actor, run_id, key):
     """Report the ledger result, never acknowledge a specific HTTP request."""
     row = q("select choice from decisions where id=? and run=?", (key, run_id)).fetchone()
@@ -878,15 +884,18 @@ def api(
                 (op.split("/")[1],),
             ).fetchone()
             choice = b.get("choice")
-            check(d and choice in ("approve", "drop", "request_fix"))
+            require_decision(d and choice in ("approve", "drop", "request_fix"))
             target = d["target"]
             if choice == "request_fix":
-                check(d["id"] in submissions.fix_candidates(q, d["id"]), "当前决策不能退回修复")
+                require_decision(
+                    d["id"] in submissions.fix_candidates(q, d["id"]),
+                    "当前决策不能退回修复",
+                )
                 target = "fix"
             elif choice == "drop":
                 target = "dropped"
             if choice != "drop":
-                check(
+                require_decision(
                     supports_phase(q, d["run"], target),
                     "原执行机尚未声明目标阶段能力",
                 )

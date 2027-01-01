@@ -46,3 +46,29 @@ def test_receipt_never_guesses_who_resolved(pending_followup, tmp_path, damage):
         }[damage], (op,))
     receipt = post(f"runs/{run}/decision-status/{key}", method="GET")
     assert receipt["choice"] == "approve" and receipt["resolved_by"] is None
+
+
+def test_only_explicit_pre_write_rejection_marks_decision_as_rejected(
+    api, pending_followup
+):
+    post, _, key, run = pending_followup
+    _, client, team = api
+    url = f"/api/decisions/{key}/resolve"
+
+    def send(choice, actor="owner"):
+        return client.post(
+            url, json={"choice": choice},
+            headers={"Authorization": "Bearer " + team[actor]},
+        )
+
+    marker = "X-Runloom-Decision"
+    assert marker not in send("drop", "viewer").headers
+    for choice in ("invalid", "request_fix"):
+        denied = send(choice)
+        assert denied.status_code == 409 and denied.headers.get(marker) == "rejected"
+    assert post(f"runs/{run}/decision-status/{key}", method="GET")["choice"] is None
+    accepted = send("approve")
+    assert accepted.json() is True and marker not in accepted.headers
+    conflict = send("drop")
+    assert conflict.status_code == 409 and conflict.headers.get(marker) == "rejected"
+    assert post(f"runs/{run}/decision-status/{key}", method="GET")["choice"] == "approve"

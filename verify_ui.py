@@ -211,13 +211,18 @@ def check_inbox(page, role, run_id):
     return decision
 
 
-def review_return(browser, base, team, post, errors):
-    post("tasks", "owner", title="rework fixture", project="probe", grade="S", eta=1)
+def rework_run(post, project):
+    post("tasks", "owner", title="rework fixture", project=project, grade="S", eta=1)
     for phase, report in (("develop", "change"), ("review", "TRIAGE: open=1\n- [ ] regression")):
-        job = post("claim", "worker", projects=["probe"])
+        job = post("claim", "worker", projects=[project])
         assert job["phase"] == phase
         post("result", "worker", run=job["run"], lease=job["lease"], session=phase,
              model=job["model"], verdict="PASS", report=report)
+    return job
+
+
+def review_return(browser, base, team, post, errors):
+    job = rework_run(post, "probe")
     for role, width in (("viewer", 320), ("owner", 390)):
         page = browser.new_page(viewport={"width": width, "height": 844}, is_mobile=True, has_touch=True)
         page.set_default_timeout(7000)
@@ -298,6 +303,90 @@ def review_return(browser, base, team, post, errors):
     print("Review return passed at 320/390px: viewer excluded, owner cancel, delayed POST, lost reply, read-only retry, same run and audit")
 
 
+def unknown_decision(browser, base, team, post, errors):
+    run = rework_run(post, "receipt")["run"]
+    key = post(f"runs/{run}", "owner")["pending"][0]["id"]
+    resolve = f"{base}/api/decisions/{key}/resolve"
+    receipt = f"{base}/api/runs/{run}/decision-status/{key}"
+    page = browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True)
+    page.set_default_timeout(7000)
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.goto(base)
+    page.fill("#auth input", team["owner"])
+    page.tap("#auth button")
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(3)")
+    row = page.locator(f'.decisionRow[data-key="{key}"]')
+    action = row.get_by_text("退回修复", exact=True)
+    action.wait_for()
+    box = page.locator("#decisionReceipt")
+    status = box.locator("[role=status]")
+    lookup = row.get_by_text("核实结果", exact=True)
+
+    def sync_and_return():
+        with page.expect_response(base + "/api/state"):
+            box.get_by_text("返回并同步", exact=True).tap()
+        page.evaluate("load(true)")
+        page.evaluate("go(2); go(3)")
+        row.wait_for()
+        for label in ("放弃", "退回修复", "批准"):
+            assert not row.locator("button:enabled").filter(has_text=label).count(), label
+        assert lookup.is_visible() and "提交结果未知" in row.inner_text()
+
+    # A marked pre-write rejection is conclusive and must not strand the owner.
+    page.route(resolve, lambda route: route.continue_(
+        post_data=json.dumps({"choice": "invalid"})
+    ), times=1)
+    page.once("dialog", lambda dialog: dialog.accept())
+    action.tap()
+    box.locator("[data-notice]").filter(has_text="提交已被拒绝").wait_for()
+    status.filter(has_text="请返回并同步后再操作").wait_for()
+    box.get_by_text("返回并同步", exact=True).tap()
+    row.locator("button:enabled").filter(has_text="退回修复").wait_for()
+    assert not lookup.count()
+
+    # The transport buffers the exact POST for later delivery but reports failure now.
+    buffered, calls = [], []
+
+    def disconnect(route):
+        buffered.append(route.request)
+        route.abort("failed")
+
+    page.on("request", lambda r: calls.append((r.method, r.url))
+            if r.url in (resolve, receipt) else None)
+    page.route(resolve, disconnect, times=1)
+    page.once("dialog", lambda dialog: dialog.accept())
+    action.tap()
+    status.filter(has_text="原决策仍待处理").wait_for()
+    sync_and_return()
+    page.route(receipt, lambda route: route.abort(), times=1)
+    lookup.tap()
+    status.filter(has_text="暂时无法核实").wait_for()
+    sync_and_return()
+
+    # Do not let a hung lookup block manual verification or unlock the POST.
+    stalled = []
+    page.route(receipt, lambda route: stalled.append(route), times=1)
+    lookup.tap()
+    status.filter(has_text="核实超时").wait_for(timeout=16000)
+    stalled[0].abort()
+    box.get_by_text("重新核实", exact=True).tap()
+    status.filter(has_text="原决策仍待处理").wait_for()
+    sync_and_return()
+    assert post(f"runs/{run}", "owner")["status"] == "awaiting_decision"
+    assert len(buffered) == 1 and buffered[0].post_data_json == {"choice": "request_fix"}
+    assert page.request.fetch(buffered[0]).status == 200
+    lookup.tap()
+    status.filter(has_text="原决策已处理 · 退回修复").wait_for()
+    box.get_by_text("返回并同步", exact=True).tap()
+    row.wait_for(state="detached")
+    assert calls == [("POST", resolve)] + [("GET", receipt)] * 5, calls
+    assert not page.locator(f'button[data-key="{key}"]').count()
+    assert post(f"runs/{run}", "owner")["phase"] == "fix"
+    page.close()
+    print("Unknown decision passed: explicit rejection, pending, navigation, failed and timed-out reads, one buffered POST")
+
+
 def check(base, team):
     def post(op, actor, **data):
         response = httpx.post(
@@ -313,7 +402,7 @@ def check(base, team):
     post(
         "heartbeat",
         "worker",
-        projects=["nexus-next", "probe"],
+        projects=["nexus-next", "probe", "receipt"],
         routes={"default": "test-model", "review": "review-model"},
     )
     with sync_playwright() as p:
@@ -564,6 +653,7 @@ def check(base, team):
         assert "180 秒" in subtitle and "45 秒" not in subtitle, subtitle
         print("Agent center shows the server heartbeat timeout", subtitle)
         review_return(browser, base, team, post, errors)
+        unknown_decision(browser, base, team, post, errors)
         assert not errors, errors
         print(
             "Touch reorder, quota thresholds, freshness, weak review, decision age, reduced motion and Gantt lanes passed in Chromium emulation"

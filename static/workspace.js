@@ -43,9 +43,10 @@ let syncTime,
   task = (id) => state.tasks.find((t) => t.id === id) ??
     state.run_page?.dependencies.find((t) => t.id === id),
   wait = (t) => t.dep && task(t.dep)?.status !== "done";
-async function api(path, b) {
+async function api(path, b, signal) {
   let r = await fetch("/api/" + path, {
       method: b ? "POST" : "GET",
+      signal,
       headers: {
         Authorization: "Bearer " + token,
         "Content-Type": "application/json",
@@ -56,6 +57,7 @@ async function api(path, b) {
   if (!r.ok) {
     const error = Error(v.detail);
     error.conflict = r.headers.get("X-Runloom-Conflict");
+    error.decisionRejected = r.status === 409 && r.headers.get("X-Runloom-Decision") === "rejected";
     throw error;
   }
   return v;
@@ -130,7 +132,8 @@ async function load(background = false) {
     $("bad").textContent = $("err").textContent = "同步失败 · " + e.message;
     if (target === "decision") {
       state.decision_page.item = null;
-      $("body").innerHTML = '<section class="row"><button onclick="load()">重试</button><button onclick="go(3)">全部待办</button></section>';
+      $("body").innerHTML = '<section class="row"><button onclick="load()">重试</button><button onclick="go(3)">全部待办</button></section>'
+        + removedSubmission(decisionFocus);
     }
     if (target === "audit")
       $("body").innerHTML = '<section class="row"><button onclick="load()">重试</button></section>';
