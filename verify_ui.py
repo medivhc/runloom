@@ -810,7 +810,25 @@ def check(base, team):
         page.keyboard.press("Escape")
         page.locator("nav button").nth(2).click()
         page.wait_for_selector(".track .waiting")
+        # All queued tasks belong to the project paused above. Its live
+        # history stays visible, but only resuming can restore predictions.
+        paused_label = page.get_by_text("项目已暂停，恢复后再预估", exact=True)
+        paused_label.first.wait_for()
+        assert paused_label.count() == len(post("queue", "owner"))
+        assert page.locator(".track .future").count() == 0
+
+        def set_gantt_pause(paused):
+            page.locator("nav button").nth(4).click()
+            project = page.locator("#body section").filter(has_text="nexus-next")
+            project.get_by_text("派发设置", exact=True).click()
+            page.select_option("#projectForm select[name=paused]", "yes" if paused else "no")
+            page.click("#projectForm button")
+            project.get_by_text("已暂停" if paused else "允许派发", exact=True).wait_for()
+            page.locator("nav button").nth(2).click()
+
+        set_gantt_pause(False)
         page.wait_for_selector(".track .future")
+        assert paused_label.count() == 0
         # The first two queued rows are independent. Reordering must move the forecast.
         first = page.locator("[data-track]:has(.future)").first
         initial = first.get_attribute("data-track")
@@ -827,6 +845,10 @@ def check(base, team):
         page.locator(".chartBody > button").first.click()
         page.get_by_text("按队列排列", exact=True).click()
         page.get_by_text("时", exact=True).click()
+        set_gantt_pause(True)
+        paused_label.first.wait_for()
+        assert page.locator(".track .future").count() == 0
+        print("Gantt pause, resume, reorder and pause again passed")
         page.locator(".track[role=button]").first.click()
         page.wait_for_selector("dialog details[open] pre")
         assert "SHA-256" in page.locator("dialog").text_content()

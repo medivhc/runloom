@@ -29,6 +29,31 @@ function connectTasks() {
 }
 window.addEventListener("resize", connectTasks);
 let spanHours = 168;
+
+// Only queued work loses its forecast. Completed and live runs in a paused
+// project still provide real history and reserve their actual execution time.
+function pauseReasons(tasks, projects) {
+  const paused = new Set(projects.filter(p => p.paused).map(p => p.name));
+  const reasons = new Map();
+  if (!paused.size) return reasons;
+  const children = new Map();
+  for (const t of tasks) {
+    if (t.status !== "queued") continue;
+    if (paused.has(t.project)) reasons.set(t.id, "项目已暂停，恢复后再预估");
+    else if (t.dep) {
+      if (!children.has(t.dep)) children.set(t.dep, []);
+      children.get(t.dep).push(t.id);
+    }
+  }
+  // Map iteration visits newly added descendants, even for reversed queues.
+  for (const id of reasons.keys()) {
+    for (const child of children.get(id) || []) {
+      if (!reasons.has(child)) reasons.set(child, "上游项目暂停，开始时间未定");
+    }
+  }
+  return reasons;
+}
+
 /**
  * @param {number} now wall time (ms)
  * @param {object} data summary returned by state
@@ -58,6 +83,7 @@ function schedule(now, data) {
     ends.set(t.id, end);
     cursor = Math.max(cursor, end);
   }
+  const holds = pauseReasons(data.tasks, data.projects);
   const pending = [];
   for (const t of data.tasks) {
     const r = runs.get(t.run);
@@ -74,7 +100,7 @@ function schedule(now, data) {
         lanes.set(key, Math.max(lanes.get(key) || now, end));
       }
     }
-    if (t.status === "queued") pending.push(t);
+    if (t.status === "queued" && !holds.has(t.id)) pending.push(t);
   }
   while (pending.length) {
     const i = pending.findIndex((t) => !t.dep || ends.has(t.dep));
@@ -86,12 +112,12 @@ function schedule(now, data) {
     reserve(t, end);
     forecast.set(t.id, [start, end]);
   }
-  return { forecast, ends, cursor, lane };
+  return { forecast, ends, cursor, lane, holds };
 }
 function gantt() {
   const now = Date.now(),
     start = now - spanHours * 3600000;
-  const { cursor, forecast, lane } = schedule(now, state);
+  const { cursor, forecast, lane, holds } = schedule(now, state);
   const scale = 100 / (cursor - start),
     pos = (t) => Math.max(0, Math.min(100, (t - start) * scale));
   const colors = {
@@ -173,7 +199,7 @@ function gantt() {
       dep +
       (reason ? `<small>${reason}</small>` : "") +
       (t.status === "queued" && !forecast.has(t.id)
-        ? "<small>前置任务完成时间未定</small>"
+        ? `<div><small>${holds.get(t.id) || "前置任务完成时间未定"}</small></div>`
         : "") +
       `<div class=track data-track="${esc(t.id)}" ${r ? `role="button" tabindex="0" onclick="details('${r.id}')" onkeydown="if(event.key==='Enter')this.click()"` : ""}>${bars.join("")}<i style="position:absolute;left:calc(${pos(now)}% - 1px);height:100%;border-left:2px solid coral;pointer-events:none"></i></div>`
     );
