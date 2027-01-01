@@ -1038,14 +1038,22 @@ def inbox(q, ts, *, automatic=False, backfill=False, seen=None):
         for t in ts
         if t["status"] == "queued"
     ]
-    done = {t["id"] for t in ts if t["status"] == "done"}
+    statuses = {t["id"]: t["status"] for t in ts}
+    allowed = {
+        "queued", "running", "blocked", "awaiting_decision", "done", "failed", "dropped"
+    }
     paused = {r["name"] for r in q("select name from projects where paused=1")}
     for t in queue:
+        dep = t["dep"]
+        status = statuses.get(dep)
+        if dep and status not in allowed:
+            status = "unknown"
+        t["dependency_status"] = status if dep else None
         t["held"] = (
             "paused"
             if t["project"] in paused
             else "dependency"
-            if t["dep"] and t["dep"] not in done
+            if dep and status != "done"
             else None
         )
         if not clean(t["title"], 2000):
@@ -1158,6 +1166,10 @@ def handle(q, actor, op, b, ts):
                     repeats.setdefault(k, set()).add(item["run"])
         project = b.get("go_project")
         summary = dict(
+            dependency_alerts={
+                status: sum(t["dependency_status"] == status for t in data["queue"])
+                for status in ("dropped", "failed", "unknown")
+            },
             go_project=project if clean(project, 80) else None,
             escalations=[
                 dict(project=k[0], phase=k[1], signal=k[2], count=len(ids))

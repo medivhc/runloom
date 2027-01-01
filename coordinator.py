@@ -419,7 +419,7 @@ TOOLS = {
     ),
     "inbox": (
         "agent/inbox",
-        "Read ordered tasks, goal tracking, holds, active runs, decisions, evidence indices and proposals. Only the owner can accept completed goals or replace stopped steps.",
+        "Read ordered tasks, goal tracking, holds, active runs, decisions, evidence indices and proposals. Queue dependency_status describes the direct prerequisite. Review dropped, failed or unknown with the owner. Only the owner can accept completed goals or replace stopped steps.",
         {},
     ),
     "context": (
