@@ -480,7 +480,8 @@ def followup_view(browser, base, team, data):
         box.get_by_text("待决策项已变化", exact=False).wait_for()
         assert not jump.count() and page.evaluate("page === 8 && !state.history_page && state.runs.length >= 1000")
         refresh.tap()
-        snapshot_url = base + "/api/state?limit=10&readonly=1"
+        status_url = base + f"/api/runs/r0001/proposal-status/{entry}"
+        snapshot_url = status_url + "?pending=next50"
 
         def switched_identity(route):
             response = route.fetch()
@@ -488,7 +489,7 @@ def followup_view(browser, base, team, data):
 
         page.route(snapshot_url, switched_identity, times=1)
         jump.tap()
-        box.get_by_text("身份或待办列表已变化", exact=False).wait_for()
+        box.get_by_text("身份或提案内容已变化", exact=False).wait_for()
         assert page.evaluate("page === 8 && state.actor === 'owner' && !state.history_page")
         refresh.tap()
         jump.tap()
@@ -498,13 +499,28 @@ def followup_view(browser, base, team, data):
         assert page.evaluate("decisionFocus === 'next50' && page === 3")
         assert before == list(db.iterdump())
         assert all(method == "GET" and url in (
-            base + "/api/state?limit=10&readonly=1", base + f"/api/runs/r0001/proposal-status/{entry}"
+            status_url, snapshot_url, status_url + "?pending=first50"
         ) for method, url in requests)
-        assert page.evaluate("state.history_page.selected_ids.length === 10 && state.runs.length < 100")
-        assert requests.count(("GET", snapshot_url)) == 3
+        assert page.evaluate("state.decision_page.item.id === 'next50' && !state.runs")
+        requests.clear()
+        page.evaluate("load(true)")
+        assert requests == [("GET", snapshot_url)]
+        assert row.count() == 1 and "next50" in row.inner_text()
+        page.route(snapshot_url, lambda route: route.abort(), times=1)
+        page.evaluate("load(true)")
+        assert not row.count()
+        page.locator("#body").get_by_text("重试", exact=True).tap()
+        row.wait_for()
+        assert "next50" in row.inner_text()
+        assert before == list(db.iterdump())
+        db.execute("update decisions set choice='approve' where id='next50'")
+        db.commit()
+        page.evaluate("load(true)")
+        assert not row.count() and not page.locator("#body button.main").count()
+        assert "已不在待处理列表中" in page.locator("#body").inner_text()
         page.locator("#decisionBack").tap()
-        page.wait_for_function("() => page===3 && !decisionFocus && !state.history_page && state.runs.length >= 1000")
-        print("Pending decision passed at 320px: stale target rejected, compact GET, full inbox restored")
+        page.wait_for_function("() => page===3 && !decisionFocus && !state.decision_page && !state.history_page && state.runs.length >= 1000")
+        print("Pending decision passed at 320px: single GET, actor and replacement guards, refresh and full inbox return")
     page.close()
     print("Proposal follow-up passed at 320px: queued, refreshed, opened exact run, GET only")
 

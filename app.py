@@ -434,13 +434,35 @@ def pending_count(q):
     return (
         q("select count(*) from decisions where choice is null").fetchone()[0]
         + q("select count(*) from proposals where status='pending'").fetchone()[0]
+        + q("select count(*) from goals where status='pending'").fetchone()[0]
         + sum(
-            1 for goal in goal_tracking.tracked(q)
-            if goal["status"] == "pending"
-            or goal.get("progress", {}).get("can_accept")
-            or goal.get("progress", {}).get("can_replan")
+            1 for goal in goal_tracking.tracked(q, active_only=True)
+            if goal["progress"]["can_accept"] or goal["progress"]["can_replan"]
         )
     )
+
+
+def proposal_decision_page(q, followup, key):
+    """Use the task/run link just verified in this transaction. Never pick a successor."""
+    page = dict(pending_count=pending_count(q), item=None)
+    if not followup or not key or followup.get("pending_id") != key:
+        return page
+    row = q(
+        """select d.id,d.run,d.reason,d.target,d.created,r.history
+           from decisions d join runs r on r.id=d.run
+           where d.id=? and d.run=? and d.choice is null""",
+        (key, followup["run"]),
+    ).fetchone()
+    if row:
+        item = dict(row)
+        history = json.loads(item.pop("history"))
+        page["history"] = [
+            dict(phase=h.get("phase"), verdict=h.get("verdict"), weak=bool(h.get("weak")))
+            for h in history
+        ]
+        item["can_request_fix"] = key in submissions.fix_candidates(q, key)
+        page["item"] = item
+    return page
 
 
 def live_run(q, run_id: str) -> dict:
@@ -538,6 +560,12 @@ def api(
                 elif path[2] == "proposal-status":
                     check(role == "owner", "仅负责人可核实提案状态", 403)
                     result = dict(actor=a, **evolution.proposal_status(q, path[1], path[3]))
+                    pending = request.query_params.getlist("pending")
+                    if pending:
+                        check(len(pending) == 1 and pending[0], "请指定唯一待决策项", 422)
+                        result["decision_page"] = proposal_decision_page(
+                            q, result.get("followup"), pending[0]
+                        )
                 elif reviewing:
                     check(role == "owner", "仅负责人可核查待审提案", 403)
                     result = evolution.pending_review(q, path[1], path[3], compare=compare)

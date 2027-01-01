@@ -1,4 +1,4 @@
-let decisionType = "all", decisionFocus = null, compactDecision = false;
+let decisionType = "all", decisionFocus = null, compactDecision = null;
 
 function changeDecisionType(type) {
   decisionType = type;
@@ -7,17 +7,21 @@ function changeDecisionType(type) {
 }
 
 function decisionInbox() {
-  const tasks = new Map(state.tasks.map((task) => [task.run, task]));
-  const history = new Map(state.runs.map((run) => [run.id, run.history]));
-  const runRow = (d) => decisionRow(d, tasks.get(d.run), history.get(d.run));
   // A later approval on the same run is a different decision.
   if (decisionFocus) {
-    const item = D.find((d) => d.run && d.id === decisionFocus);
+    const summary = state.decision_page;
+    const item = summary ? summary.item : D.find(d => d.run && d.id === decisionFocus);
     const back = '<button class=link id=decisionBack onclick="go(3)">← 全部待办</button>';
-    return group(back + " · 决策 " + esc(decisionFocus), item ? [runRow(item)] : [],
+    const task = summary ? { title: state.review.summary, project: state.review.project }
+      : state.tasks.find(t => t.run === item?.run);
+    const history = summary ? summary.history : state.runs.find(r => r.id === item?.run)?.history;
+    return group(back + " · 决策 " + esc(decisionFocus), item ? [decisionRow(item, task, history)] : [],
       "这条待办已不在待处理列表中");
   }
 
+  const tasks = new Map(state.tasks.map((task) => [task.run, task]));
+  const history = new Map(state.runs.map((run) => [run.id, run.history]));
+  const runRow = (d) => decisionRow(d, tasks.get(d.run), history.get(d.run));
   const query = $("search").value.trim().toLowerCase();
   const counts = { all: 0, run: 0, goal: 0, proposal: 0 };
   const rows = [];
@@ -73,7 +77,7 @@ function decisionRow(d, task, history) {
 
 function render() {
   owner = state.actor.split(":")[0] === "owner";
-  const panel = state.run_page ?? state.audit_page;
+  const panel = state.run_page ?? state.audit_page ?? state.decision_page;
   Q = (state.tasks ?? []).filter((t) => t.status == "queued");
   R = (state.tasks ?? []).filter((t) => t.status == "running");
   D = panel ? [] : [
@@ -143,7 +147,7 @@ function render() {
     $("body").innerHTML = '<div class=empty role=status>正在读取审计日志…</div>';
     return;
   }
-  if ((state.history_page && dataView() !== "overview") || (state.run_page && page !== 4) ||
+  if ((state.decision_page && !compactDecision) || (state.history_page && page !== 0) || (state.run_page && page !== 4) ||
       (state.audit_page && page !== 5)) {
     $("body").innerHTML = '<div class=empty role=status>正在读取完整视图…</div>';
     return;

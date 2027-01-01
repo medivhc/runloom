@@ -1,6 +1,6 @@
 async function createTask() {
   let options = state;
-  if (state.history_page || state.run_page || state.audit_page) {
+  if (state.history_page || state.run_page || state.audit_page || state.decision_page) {
     try {
       // Selecting a dependency must still offer all historical tasks.
       options = await api("state");
