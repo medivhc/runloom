@@ -953,3 +953,15 @@ button:disabled {
     padding: 8px 5px;
   }
 }
+
+.dependencyAlerts {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--gold);
+  border-radius: 6px;
+  background: var(--cream);
+  line-height: 1.6;
+}
+.dependencyAlerts .link {
+  margin-top: 4px;
+}

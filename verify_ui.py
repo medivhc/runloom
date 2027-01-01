@@ -575,6 +575,44 @@ def parallel_decision(browser, base, team, post, errors):
     print("Two-tab reservation passed: stale conflict, cancel confirmation, late write rejected, lost registration reply, fresh decision accepted")
 
 
+def dependency_alerts(browser, base, team, post, errors, parent, run):
+    # Reuse the earlier blocked run only after the decision tests have finished.
+    def enqueue(dep):
+        return post("tasks", "owner", title="same title", project="dependent", grade="S", eta=1, dep=dep)
+
+    first = enqueue(parent)
+    indirect = enqueue(first)
+    key = post(f"runs/{run}", "owner")["pending"][0]["id"]
+    post(f"decisions/{key}/resolve", "owner", choice="drop")
+    post("projects/save", "owner", name="dependent", worker=None, paused=True, version=0)
+    post("agent/report", "coordinator")
+    second = enqueue(parent)  # The synchronized queue is newer than the report.
+    page = browser.new_page(viewport={"width": 320, "height": 844}, has_touch=True)
+    page.set_default_timeout(7000)
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    writes = []
+    page.on("request", lambda req: writes.append(req.method) if req.method != "GET" else None)
+    page.goto(base)
+    page.fill("#auth input", team["viewer"])
+    page.tap("#auth button")
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(7)")
+    alert = page.locator(".dependencyAlerts")
+    assert "上游已放弃 1 条" in alert.inner_text()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    alert.get_by_role("button", name="查看受影响任务").tap()
+    modal = page.locator("#modal")
+    text = modal.inner_text()
+    assert "受影响任务 · 2" in text and text.count("下游项目已暂停") == 2
+    assert first in text and second in text and indirect not in text
+    assert text.count(parent) == 2 and "isolated test fault" not in text
+    assert modal.evaluate("el => el.scrollWidth <= el.clientWidth")
+    modal.get_by_role("button", name="关闭").tap()
+    assert not writes, writes
+    page.close()
+    print("Dependency alerts passed: viewer, old scan, two direct tasks, pause, no writes")
+
+
 def check(base, team):
     def post(op, actor, **data):
         response = httpx.post(
@@ -780,7 +818,7 @@ def check(base, team):
                 assert page.evaluate(
                     "document.documentElement.scrollWidth <= innerWidth"
                 )
-        post(
+        fault_id = post(
             "tasks", "member", title="isolated fault", project="probe", grade="S", eta=1
         )
         page.set_viewport_size({"width": 1366, "height": 844})
@@ -843,6 +881,7 @@ def check(base, team):
         review_return(browser, base, team, post, errors)
         unknown_decision(browser, base, team, post, errors)
         parallel_decision(browser, base, team, post, errors)
+        dependency_alerts(browser, base, team, post, errors, fault_id, fault["run"])
         assert not errors, errors
         print(
             "Touch reorder, quota thresholds, freshness, weak review, decision age, reduced motion and Gantt lanes passed in Chromium emulation"

@@ -29,6 +29,53 @@ const rate = (items) =>
 function statusTag(s) {
   return `<span class="tag ${["active", "retained", "accepted"].includes(s) ? "ok" : ["pending", "stale", "open", "waiting", "blocked", "approval"].includes(s) ? "warn" : ""}">${stages[s] || esc(s)}</span>`;
 }
+const dependencyReasons = {
+  dropped: "上游已放弃",
+  failed: "上游失败",
+  unknown: "上游状态不明",
+};
+function dependencyAlerts(brief) {
+  const counts = brief.dependency_alerts;
+  if (!counts) return "";
+  const reasons = Object.keys(dependencyReasons);
+  if (reasons.some(k => !Number.isSafeInteger(counts[k]) || counts[k] < 0)) return "";
+  const total = reasons.reduce((sum, k) => sum + counts[k], 0);
+  if (!total || !Number.isSafeInteger(brief.queue) || total > brief.queue) return "";
+  const breakdown = reasons.filter(k => counts[k])
+    .map(k => `${dependencyReasons[k]} ${counts[k]} 条`).join(" · ");
+  return `<div class="dependencyAlerts">
+    <b>上次巡检 · ${total} 条排队任务需核对依赖</b>
+    <div>${breakdown}</div>
+    <small>按直接下游任务计，含暂停项目</small><br>
+    <button class=link onclick="showDependencyAlerts()">查看受影响任务 →</button>
+  </div>`;
+}
+
+function showDependencyAlerts() {
+  // The report only stores counts. Resolve IDs against the last full sync on demand.
+  const tasks = new Map(state.tasks.map(t => [t.id, t]));
+  const paused = new Set(state.projects.filter(p => p.paused).map(p => p.name));
+  const items = [];
+  for (const t of state.tasks) {
+    if (t.status !== "queued" || !t.dep) continue;
+    const parent = tasks.get(t.dep);
+    const status = parent?.status;
+    if (["queued", "running", "blocked", "awaiting_decision", "done"].includes(status)) continue;
+    const reason = dependencyReasons[status === "dropped" || status === "failed" ? status : "unknown"];
+    const upstream = parent ? `${esc(parent.project)} · ${esc(parent.title)}` : "未找到上游任务";
+    items.push(`<li>
+      <span class="tag warn">${reason}</span>
+      ${paused.has(t.project) ? '<span class=tag>下游项目已暂停</span>' : ""}
+      <div><strong>${esc(t.project)} · ${esc(t.title)}</strong> <code>${esc(t.id)}</code></div>
+      <div>直接上游 · ${upstream} <code>${esc(t.dep)}</code></div>
+    </li>`);
+  }
+  show(`<h3>受影响任务 · ${items.length}</h3>
+    <small>最近同步 ${fmt(syncTime)} · 队列可能已在上次巡检后变化。</small>
+    ${items.length ? `<div class="knowledgeImpact queuePreview"><ol>${items.join("")}</ol></div>`
+      : "<p>最近同步的队列中未发现受影响的排队任务。</p>"}`);
+}
+
 function operatorCard() {
   const ops = state.evolution.operators;
   return panel(
@@ -37,7 +84,9 @@ function operatorCard() {
       .map((op) => {
         const recent = Date.now() - Date.parse(op.seen) < 145000;
         const brief = JSON.parse(op.summary);
-        return `<div class=row><span class=symbol>${icon(7)}</span><div class=grow><b>${esc(op.name)}</b> <span class="tag ${recent ? "ok" : "warn"}">${recent ? "巡检中" : "巡检超时"}</span><br><small>${brief.go_project ? "OpenCode Go 已配置 · " + esc(brief.go_project) : "规则规划"} · 最近巡检 ${fmt(op.seen)} · 队列 ${brief.queue} · 执行中 ${brief.running} · 运行决策 ${brief.decisions} · 改进提案 ${brief.suggested}</small>${(brief.escalations || []).map((x) => `<p class="tag warn">${esc(x.project)} · ${phaseName(x.phase)} · ${esc(x.signal)} 已在 ${x.count} 个运行中出现，请人工复核</p>`).join("")}</div></div>`;
+        return `<div class=row><span class=symbol>${icon(7)}</span><div class=grow><b>${esc(op.name)}</b> <span class="tag ${recent ? "ok" : "warn"}">${recent ? "巡检中" : "巡检超时"}</span><br><small>${brief.go_project ? "OpenCode Go 已配置 · " + esc(brief.go_project) : "规则规划"} · 最近巡检 ${fmt(op.seen)} · 队列 ${brief.queue} · 执行中 ${brief.running} · 运行决策 ${brief.decisions} · 改进提案 ${brief.suggested}</small>
+          ${dependencyAlerts(brief)}
+          ${(brief.escalations || []).map((x) => `<p class="tag warn">${esc(x.project)} · ${phaseName(x.phase)} · ${esc(x.signal)} 已在 ${x.count} 个运行中出现，请人工复核</p>`).join("")}</div></div>`;
       })
       .join("") || "<div class=row>尚未收到协调 Agent 巡检结果</div>",
     page === 8 ? null : 8,
