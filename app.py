@@ -204,13 +204,13 @@ def audit(q, a, e, d):
 
 
 def tasks(q, *, inbox=False) -> list[dict]:
-    # Only completed direct dependencies can release a queued task. Keep the
-    # same order as the full queue without loading unrelated archived tasks.
+    # The coordinator needs the status of each direct prerequisite, including
+    # stopped ones. Do not follow the chain or load unrelated archived tasks.
     where = ""
     if inbox:
-        where = """where t.status='queued' or (t.status='done' and t.id in (
+        where = """where t.status='queued' or t.id in (
             select dep from tasks where status='queued' and dep is not null
-        ))"""
+        )"""
     return rows(
         q,
         "select t.* from tasks t left join queue_order o using(id) "
