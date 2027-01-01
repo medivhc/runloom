@@ -33,6 +33,10 @@ def test_agent_queue_links_use_bindings_not_reported_projects():
     const [primary,backup,spare]=ctx.agents().split("</section>");
     assert.match(primary,/绑定 2 个项目.*排队 2.*执行中 1/s);
     assert.match(primary,/data-worker="worker"/);
+    const badges=card=>Array.from(card.matchAll(/<li [^>]*>(.*?)<\/li>/gs),m=>m[1]);
+    assert.deepEqual(badges(primary),["a · 上次未上报","c · 上次未上报"]);
+    assert.deepEqual(badges(backup),["b"]);
+    assert.deepEqual(badges(spare),[]);
     assert.match(backup,/绑定 1 个项目.*排队 1.*执行中 0/s);
     assert.match(backup,/data-worker="worker:backup"/);
     assert.match(spare,/暂无绑定项目/);
@@ -44,6 +48,16 @@ def test_agent_queue_links_use_bindings_not_reported_projects():
     assert.equal(JSON.stringify(data),before);
     ctx.go(1);
     assert.equal(search.value,"");
+    data.projects.push({name:'idle <&>"',worker:"worker"});
+    data.agents[0].projects=["a","shared"];
+    const refreshed=()=>badges(ctx.agents().split("</section>")[0]);
+    const idle="idle &lt;&amp;&gt;&quot;";
+    assert.deepEqual(refreshed(),["a","c · 上次未上报",idle+" · 上次未上报"]);
+    data.agents[0].age=null;
+    data.agents[0].projects=[];
+    assert.deepEqual(refreshed(),["a","c",idle]);
+    data.projects.at(-1).worker=null;
+    assert.deepEqual(refreshed(),["a","c"]);
     data.agents[1].name=data.projects[1].worker='worker:"<test>';
     assert.match(ctx.agents(),/data-worker="worker:&quot;&lt;test&gt;"/);
     """

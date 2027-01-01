@@ -202,9 +202,9 @@ function agentQueueSummary() {
   const totals = new Map(), bindings = new Map();
   for (const { name, worker } of state.projects) {
     if (!worker) continue;
-    if (!totals.has(worker)) totals.set(worker, { projects: 0, queued: 0, running: 0 });
+    if (!totals.has(worker)) totals.set(worker, { projects: [], queued: 0, running: 0 });
     const count = totals.get(worker);
-    count.projects++;
+    count.projects.push(name);
     bindings.set(name, count);
   }
   for (const t of state.tasks) {
@@ -214,10 +214,18 @@ function agentQueueSummary() {
   return totals;
 }
 
-function agentQueueLink(name, count) {
-  if (!count) return "<div class=row><small>暂无绑定项目</small></div>";
-  return `<div class="row flex"><small>绑定 ${count.projects} 个项目 · 排队 ${count.queued} · 执行中 ${count.running}</small>
-    <button class=link data-worker="${esc(name)}" onclick="go(1, this.dataset.worker)">查看绑定任务 →</button></div>`;
+function agentQueueLink(agent, summary) {
+  if (!summary) return "<div class=row><small>暂无绑定项目</small></div>";
+  const { projects, queued, running } = summary;
+  const reported = new Set(agent.projects);
+  const items = projects.map((name) => {
+    const missing = agent.age != null && !reported.has(name);
+    return `<li class="tag${missing ? " warn" : ""}">${esc(name)}${missing ? " · 上次未上报" : ""}</li>`;
+  });
+  return `<div class="row flex"><div class="agentQueueInfo">
+    <small>绑定 ${projects.length} 个项目 · 排队 ${queued} · 执行中 ${running}</small>
+    <ul aria-label="绑定项目">${items.join("")}</ul></div>
+    <button class=link data-worker="${esc(agent.name)}" onclick="go(1, this.dataset.worker)">查看绑定任务 →</button></div>`;
 }
 
 function agents() {
@@ -245,7 +253,7 @@ function agents() {
         return (
           "<section>" +
           title +
-          agentQueueLink(a.name, totals.get(a.name)) +
+          agentQueueLink(a, totals.get(a.name)) +
           (a.metrics
             ? `<div class=row><small>上次采样 · 磁盘可用 ${(a.metrics.disk_free_mb / 1024).toFixed(1)} / ${(a.metrics.disk_total_mb / 1024).toFixed(1)} GiB · 每核一分钟负载 ${a.metrics.load_pct}%</small>${a.metrics.disk_free_mb * 10 < a.metrics.disk_total_mb ? '<span class="tag warn">磁盘不足 10%</span>' : ""}</div>`
             : "") +

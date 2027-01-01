@@ -647,12 +647,15 @@ def dependency_alerts(browser, base, team, post, errors, parent, run):
     page.evaluate("go(7)")
     bound = page.locator('button[data-worker="worker"]')
     assert "排队 3" in bound.locator("..").inner_text()
+    bindings = bound.locator("..").get_by_role("list", name="绑定项目")
+    assert bindings.get_by_role("listitem").all_text_contents() == ["dependent · 上次未上报"]
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     queue_mode = page.locator("#queueSearchMode")
     bound.tap()
     queue_mode.wait_for()
     assert search.input_value() == "worker"
     assert set(page.locator("#body .row code").all_text_contents()) == {first, indirect, second}
-    print("Agent queue link passed: bound count, viewer navigation and exact scope")
+    print("Agent queue link passed: bound names, heartbeat mismatch, viewer navigation and exact scope")
     search.fill("  WORKER  ")
     assert "执行机全名" in search.get_attribute("aria-label")
     page.evaluate("load(true)")
@@ -668,6 +671,7 @@ def dependency_alerts(browser, base, team, post, errors, parent, run):
     print("Queue worker filter passed: full name, mode toggle and unbind refresh")
     page.evaluate("go(7)")
     assert not bound.count()
+    assert not page.get_by_role("list", name="绑定项目").count()
     page.evaluate("go(1)")
     assert search.input_value() == ""
 
