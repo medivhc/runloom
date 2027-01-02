@@ -530,3 +530,12 @@ python self_worker.py /absolute/self-workspace --evidence-grant < /private/appro
 
 产品 API 同样服从项目级角色：已受限成员只可发现、读取和提议其 member/owner 项目；项目 owner 才可修改、审批；撤销后不可再列出或读取该项目。未配置项目角色的全局 viewer 仍不可读取产品文档。
 产品提议批准生成的目标不会继承外部规划授权，即使项目已设置 Go 默认；如需外部模型规划，须走既有明确授权流程。纯文档项目也可配置项目角色，无需先创建派发设置或任务。
+
+
+### 项目群协调（program/*）
+
+`program.py` 提供跨子项目共享愿景的控制面；全部接口为 `POST /api/program/...`，写入仅限负责人，协调者与团队成员可只读，受限成员只看到授权子项目。`program/save` 创建/更新父目标与约束；`program/project` 登记子项目接口/验收要求、当前能力、预期价值（0–100）、预估成本与优先级；`program/dependency` 维护 `from_project` 依赖 `to_project` 的 DAG（拒绝环），`status=met` 必须提供本项目群已登记的 `evidence_id`；`program/evidence` 登记集成/测试/评审/决策证据；`program/resource` 设置共享资源容量与各子项目分配；`program/view` 返回阻塞传播、阻塞项排序、共享资源超配、依赖证据和可修订 ROI 估计排序（只是估计，不是已验证收益）。协调者 MCP 提供只读 `program_list`、`program_view`。离线验收：`python -m pytest -q test_program.py`。
+
+### 自研闭环（loop/*）
+
+`self_loop.py` 提供可审计自研循环，全部接口为 `POST /api/loop/...`。`loop/open` 需项目已有产品意图版本；`loop/link` 记录 `gap`（阶段证据 `run:n` 或已有提案）、`proposal`、`decision`（必须引用已批准提案）、`goal`、`knowledge`、`next`；`loop/close` 仅项目负责人可调用，`outcome=delivered` 时重新核对总目标验收、各步骤最终报告摘要与匹配账本捕获、项目独立评审门禁，再记录人工干预、返工阶段、耗时、评审数、费用与缺报等指标。协调者 MCP 提供只读 `loop_view`。完整链路离线演练：`python verify_vision.py`；回归：`python -m pytest -q test_self_loop.py`。
