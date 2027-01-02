@@ -1048,6 +1048,62 @@ def batch_lookup(browser, base, team, task, errors):
     page.close()
 
 
+def hidden_queue_moves(browser, base, team, post, errors):
+    ids = [post("tasks", "owner", title="same", project=name, grade="S", eta=1)
+           for name in ("order-a", "order-b", "order-c")]
+
+    def order():
+        return [item["id"] for item in post("queue", "owner")]
+
+    before = order()
+    assert before[-3:] == ids
+    page = browser.new_page(viewport={"width": 320, "height": 850}, has_touch=True)
+    page.set_default_timeout(7000)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    writes = []
+    page.on("request", lambda req: writes.append(req.url) if req.method != "GET" else None)
+    page.goto(base)
+    page.fill("#auth input", team["owner"])
+    page.tap("#auth button")
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(1)")
+    page.wait_for_function("!state.history_page")
+    page.fill("#search", ids[1])
+    assert page.locator("#body .row code").all_text_contents() == [ids[1]]
+    modal = page.locator("#modal")
+    page.get_by_role("button", name="上移").tap()
+    assert modal.locator("code").all_text_contents() == [ids[1], ids[0]]
+    assert "后移一位" in modal.inner_text() and "order-a" in modal.inner_text()
+    assert modal.evaluate("el => el.scrollWidth <= el.clientWidth")
+    modal.get_by_role("button", name="关闭").tap()
+    page.get_by_role("button", name="设为下一个").tap()
+    assert modal.locator(".loglines code").all_text_contents() == before[:-2]
+    modal.get_by_role("button", name="关闭").tap()
+    assert not writes and order() == before
+    down = page.get_by_role("button", name="下移")
+    down.tap()
+    assert modal.locator("code").all_text_contents() == [ids[1], ids[2]]
+    assert "前移一位" in modal.inner_text()
+    other = post("tasks", "owner", title="concurrent", project="order-d", grade="S", eta=1)
+    endpoint = base + "/api/queue/order"
+    with page.expect_response(endpoint) as conflict:
+        page.tap("#confirmMove")
+    assert conflict.value.status == 409 and conflict.value.request.post_data_json["before"] == before
+    assert "本次未调整" in modal.get_by_role("alert").inner_text()
+    assert order() == before + [other]
+    modal.get_by_role("button", name="刷新队列").tap()
+    page.wait_for_function("id => Q.at(-1)?.id === id", arg=other)
+    assert page.input_value("#search") == ids[1]
+    down.tap()
+    with page.expect_response(endpoint) as success:
+        page.tap("#confirmMove")
+    assert success.value.status == 200 and writes == [endpoint, endpoint]
+    assert order() == before[:-2] + [ids[2], ids[1], other]
+    modal.wait_for(state="hidden")
+    print("Filtered reorder passed: cancel, global pin preview, stale order, refresh, explicit move")
+    page.close()
+
+
 def check(base, team):
     def post(op, actor, **data):
         response = httpx.post(
@@ -1351,6 +1407,7 @@ def check(base, team):
         batch_binding_change(browser, base, team, post, errors)
         late_batch_preview(browser, base, team, post, errors)
         batch_receipt(browser, base, team, post, errors)
+        hidden_queue_moves(browser, base, team, post, errors)
         assert not errors, errors
         print(
             "Touch reorder, quota thresholds, freshness, weak review, decision age, reduced motion and Gantt lanes passed in Chromium emulation"

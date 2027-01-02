@@ -186,7 +186,7 @@ function showBatchHistory() {
   form.onsubmit = async e => {
     e.preventDefault();
     const task = input.value.trim().toLowerCase(), request = ++serial;
-    const active = () => request === serial && batchDialogActive(box) && state.actor === actor;
+    const active = () => request === serial && queueDialogActive(box) && state.actor === actor;
     if (!valid(task)) {
       box.textContent = "请输入完整的 12 位任务编号。";
       return;
@@ -246,32 +246,32 @@ function batchConflict(message) {
 }
 
 // All dialogs share one element. A later show() replaces the original button.
-function batchDialogActive(button) {
+function queueDialogActive(button) {
   return button.isConnected && $("modal").open;
 }
 
 async function previewBatch(button, worker, scope) {
-  if (button.disabled || !batchDialogActive(button)) return;
+  if (button.disabled || !queueDialogActive(button)) return;
   const options = Array.from($("modal").querySelectorAll("[name=dropItem]"));
   const ids = options.filter(x => x.checked).map(x => x.value);
   button.disabled = true;
   for (const option of options) option.disabled = true;
   try {
     const reply = await api("batch/preview", { ids, worker });
-    if (!batchDialogActive(button)) return;
+    if (!queueDialogActive(button)) return;
     if (reply.worker !== worker) return batchConflict("无法核实执行机范围，请刷新后重试。");
     show(
       `<h3>确认放弃 ${reply.items.length} 项任务</h3>${scope}${reply.items.map((t) => `<p>${esc(t.id)} · ${esc(t.project)} · ${esc(t.title)}</p>`).join("")}<p>确认后将从队列移除，清单 5 分钟内有效。</p><button disabled id=confirmBatch>请等待 10 秒</button>`,
     );
     const confirm = $("confirmBatch");
     setTimeout(() => {
-      if (!batchDialogActive(confirm)) return;
+      if (!queueDialogActive(confirm)) return;
       confirm.disabled = false;
       confirm.textContent = "确认放弃清单内全部任务";
     }, 10000);
     confirm.onclick = () => confirmBatchDrop(confirm, reply.ticket);
   } catch (err) {
-    if (!batchDialogActive(button)) return;
+    if (!queueDialogActive(button)) return;
     if (err.conflict === "batch-worker") return batchConflict(err.message);
     button.disabled = false;
     for (const option of options) option.disabled = false;
@@ -296,7 +296,7 @@ function clearBatch(actor, ticket) {
 }
 
 async function confirmBatchDrop(button, ticket) {
-  if (button.disabled || !batchDialogActive(button) || pendingBatch()) return;
+  if (button.disabled || !queueDialogActive(button) || pendingBatch()) return;
   const actor = state.actor;
   try {
     sessionStorage.setItem(batchKey(actor), ticket);
@@ -313,14 +313,14 @@ async function confirmBatchDrop(button, ticket) {
     if (state.actor !== actor || pendingBatch() !== ticket) return;
     if (err.conflict === "batch-worker") {
       clearBatch(actor, ticket);
-      if (batchDialogActive(button)) batchConflict(err.message);
-    } else if (batchDialogActive(button)) {
+      if (queueDialogActive(button)) batchConflict(err.message);
+    } else if (queueDialogActive(button)) {
       checkBatchReceipt(err.status === 409 ? err.message : "");
     }
     return;
   }
   if (state.actor !== actor) return;
-  if (batchDialogActive(button)) {
+  if (queueDialogActive(button)) {
     clearBatch(actor, ticket);
     $("modal").close();
   }
@@ -332,7 +332,7 @@ async function checkBatchReceipt(reason = "") {
   if (!ticket) return;
   show("<h3>核对批量放弃结果</h3><div id=batchResult role=status>正在查询原清单…</div>");
   const box = $("batchResult");
-  const active = () => batchDialogActive(box) && state.actor === actor && pendingBatch() === ticket;
+  const active = () => queueDialogActive(box) && state.actor === actor && pendingBatch() === ticket;
   let message = "无法核实结果，原请求仍可能生效。";
   try {
     const result = await api("batch/status", undefined, AbortSignal.timeout(10000),
@@ -446,15 +446,63 @@ function row(t, q = false) {
     : badge;
   return `<div class="row ${waiting ? "locked" : ""}" ${q && owner ? "draggable=true ondragstart=\"drag='" + t.id + '\'" ondragend="drag=null" ondragover="event.preventDefault()" ondrop="moveTo(\'' + t.id + "')\"" : ""}><span class=tag>${q ? "⠿ " : ""}${t.grade}</span><div class=grow><strong>${esc(t.title)}</strong><br><small>${esc(t.project)}${page === 1 ? ` · 任务 <code>${esc(t.id)}</code>` : ""} · 预计 ${t.eta} 分钟 · ${fmt(t.created)}</small>${upstream}${workerLine}</div>
     ${signals}
-    ${weakTag(r?.history)}${selfGrant(t)}${webGrant(t)}${q ? moveButtons(t) : ""}${r ? `<button onclick="details('${r.id}')">${phaseName(r.phase)} ↗</button>` : owner ? `<button onclick="act('queue/${t.id}/pin-next',{before:Q.map(t=>t.id)})">设为下一个</button>` : ""}</div>`;
+    ${weakTag(r?.history)}${selfGrant(t)}${webGrant(t)}${q ? moveButtons(t) : ""}${r ? `<button onclick="details('${r.id}')">${phaseName(r.phase)} ↗</button>` : owner ? `<button onclick="pinNext('${t.id}')">设为下一个</button>` : ""}</div>`;
 }
+function pinNext(id) {
+  requestQueueMove(Q.findIndex(t => t.id === id), 0, true);
+}
+
 function moveTo(id) {
-  let before = Q.map((t) => t.id),
-    ids = before.filter((i) => i !== drag);
-  if (!drag) return;
-  ids.splice(before.indexOf(id), 0, drag);
+  const from = Q.findIndex(t => t.id === drag);
   drag = null;
-  act("queue/order", { before, task_ids: ids });
+  requestQueueMove(from, Q.findIndex(t => t.id === id));
+}
+
+function requestQueueMove(from, to, pin = false) {
+  if (!owner || !Q[from] || !Q[to] || from === to) return;
+  const before = Q.map(t => t.id);
+  const path = pin ? "queue/" + before[from] + "/pin-next" : "queue/order";
+  const body = { before };
+  if (!pin) {
+    const ids = before.slice();
+    ids.splice(from, 1);
+    ids.splice(to, 0, before[from]);
+    body.task_ids = ids;
+  }
+
+  // The server always orders the full queue. Warn only if a row hidden by
+  // this filter would actually change position, including on drag and pin.
+  const matches = page === 1 ? queueMatcher() : () => true;
+  const crossed = from < to ? Q.slice(from + 1, to + 1) : Q.slice(to, from);
+  const hidden = crossed.filter(t => !matches(t));
+  if (!hidden.length) return act(path, body);
+
+  const describe = t => `${esc(t.project)} · ${esc(t.title)} <code>${esc(t.id)}</code>`;
+  const step = from < to ? "前移" : "后移";
+  show(`<h3>核对队列顺序</h3>
+    <p>${describe(Q[from])}</p>
+    <p>完整队列中，第 ${from + 1} 位 → 第 ${to + 1} 位。</p>
+    <p class=notice>筛选隐藏了以下 ${hidden.length} 项，确认后会各${step}一位。</p>
+    <div class=loglines>${hidden.map(t => `<div>${describe(t)}</div>`).join("")}</div>
+    <button id=confirmMove class=main>确认调整顺序</button>`);
+  const button = $("confirmMove");
+  button.onclick = async () => {
+    if (button.disabled || !queueDialogActive(button)) return;
+    button.disabled = true;
+    try {
+      // Keep the reviewed order. A concurrent change must fail the server's before check.
+      await api(path, body, AbortSignal.timeout(15000));
+      if (queueDialogActive(button)) $("modal").close();
+    } catch (err) {
+      if (queueDialogActive(button)) {
+        const reason = err.status === 409 ? "队列已变化，本次未调整。" : "无法确认结果。";
+        show(`<h3>请重新核对队列</h3><p role=alert>${reason}请刷新后查看最新顺序。</p>
+          <button class=main onclick="modal.close(); load()">刷新队列</button>`);
+        return;
+      }
+    }
+    await load(true);
+  };
 }
 const paths = [
   "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
@@ -595,12 +643,7 @@ function moveButtons(t) {
   </span>`;
 }
 function shiftTask(i, offset) {
-  const before = Q.map((t) => t.id);
-  const ids = before.slice();
-  const j = i + offset;
-  if (!ids[i] || !ids[j]) return;
-  [ids[i], ids[j]] = [ids[j], ids[i]];
-  act("queue/order", { before, task_ids: ids });
+  requestQueueMove(i, i + offset);
 }
 function weakTag(history) {
   return history?.some((h) => h.weak)
