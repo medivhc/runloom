@@ -852,9 +852,10 @@ def check(base, team):
         page.locator("nav button").last.click()
         page.get_by_text("review-model").wait_for()
         page.on("dialog", lambda d: d.accept())
-        page.get_by_text("暂停派发", exact=True).click()
-        page.get_by_text("恢复派发", exact=True).click()
-        page.get_by_text("暂停派发", exact=True).wait_for()
+        worker_card = page.locator("#body section").filter(has=page.get_by_text("worker", exact=True))
+        worker_card.get_by_role("button", name="暂停派发", exact=True).click()
+        worker_card.get_by_role("button", name="恢复派发", exact=True).click()
+        worker_card.get_by_role("button", name="暂停派发", exact=True).wait_for()
         page.locator("nav button").nth(7).click()
         page.locator("#body button.main").click()
         page.fill("#goalform textarea", "登录页面；回归测试")
@@ -1039,7 +1040,7 @@ def check(base, team):
         assert post("state", "owner")["issues"][0]["goal"]
         print("Paused plan progress and GitHub intake passed")
         page.click('nav [onclick="go(7)"]')
-        page.get_by_text("暂停派发", exact=True).first.wait_for()
+        worker_card.get_by_role("button", name="暂停派发", exact=True).wait_for()
         subtitle = page.inner_text("#subtitle")
         assert "180 秒" in subtitle and "45 秒" not in subtitle, subtitle
         print("Agent center shows the server heartbeat timeout", subtitle)
