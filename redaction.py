@@ -31,10 +31,15 @@ RULES = (
         re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"),
         "[邮箱已脱敏]",
     ),
-    (
-        re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"),
-        "[手机号已脱敏]",
-    ),
+)
+
+
+# Match exact SHA-1/SHA-256 hex identifiers before phone-like substrings.
+# The earlier credential rules still redact explicitly labelled secrets and
+# recognized credential formats, even when their value looks like a digest.
+PHONE_OR_DIGEST = re.compile(
+    r"(?<![0-9a-fA-F])(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{40})(?![0-9a-fA-F])"
+    r"|(?<!\d)1[3-9]\d{9}(?!\d)"
 )
 
 
@@ -45,4 +50,7 @@ def redact(text):
     result = text
     for pattern, replacement in RULES:
         result = pattern.sub(replacement, result)
-    return result
+    return PHONE_OR_DIGEST.sub(
+        lambda match: "[手机号已脱敏]" if len(match.group()) == 11 else match.group(),
+        result,
+    )

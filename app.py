@@ -980,6 +980,7 @@ def api(
                 and (
                     q("select 1 from projects where name=?", (project,)).fetchone()
                     or q("select 1 from tasks where project=? limit 1", (project,)).fetchone()
+                    or q("select 1 from product_heads where project=?", (project,)).fetchone()
                 ),
                 "项目不存在",
                 422,

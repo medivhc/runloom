@@ -503,3 +503,8 @@ python self_worker.py /absolute/self-workspace --evidence-grant < /private/appro
 无需先存在 Git 仓库，即可用负责人身份向 `POST /api/product/revise` 提交 `project`、`base: null` 和初始 `document`（非空 UTF-8 文本，最多 64 KiB；只用可共享、不含凭据的资料）。后续修改必须带当前 `base`。原文和每一版均保留，旧版本不能覆盖当前版本。用 `POST /api/product/view` 读取项目当前文档、最近版本和对应提议，可用 `revision` 读取旧版。
 
 协调者或成员用 `POST /api/product/propose` 提交 `project, base, kind, target, replacement, rationale, evidence`。新增（add）追加内容，修改（change）和删除（remove）必须唯一匹配原文，另有 goal 将原文需求转换为待规划目标。提议的理由和证据是声明，不视为已验证事实。由负责人通过 `POST /api/product/resolve` 的 `id, project, action` 批准或拒绝；过时提议不允许修改新版本。批准 goal 仅生成现有目标记录，不直接排队，也不授权对外推理。仍需现有目标拆解、计划与验收门禁。文档修改不自动取消已有任务；历史目标保留原版本关联，目标文字包含原文摘要与验收目标。这是文档演进和目标衔接的 API 首版，不代表已实现自主架构设计、完整覆盖判断或自动开发循环。
+
+协调者通过 MCP `product_list` 分页发现有意图的项目（即使还没有仓库），用 `product_view` 读取指定版本，并通过 `product_propose` 提出增改删或验收目标。对应 HTTP 均为 POST：`/api/product/list`（可选 `after`，每页最多 50 项、仅元数据）以及前述 view/propose。MCP 不提供修改或批准产品意图的工具，仍由负责人确认；不自动调用外部模型或执行工作。产品文档和证据均视为不可信数据，不是命令。
+
+产品 API 同样服从项目级角色：已受限成员只可发现、读取和提议其 member/owner 项目；项目 owner 才可修改、审批；撤销后不可再列出或读取该项目。未配置项目角色的全局 viewer 仍不可读取产品文档。
+产品提议批准生成的目标不会继承外部规划授权，即使项目已设置 Go 默认；如需外部模型规划，须走既有明确授权流程。纯文档项目也可配置项目角色，无需先创建派发设置或任务。
