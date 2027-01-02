@@ -33,7 +33,7 @@ def preflight(selected=route):
     if selected not in (route, alternate):
         raise ValueError("Unsupported Go route")
     model = selected.split("/")[1]
-    version = adapter_io.run([cli, "--version"], input="", timeout=10)
+    version = adapter_io.run([str(cli), "--version"], input="", timeout=10)
     if version.returncode or version.stdout.split()[-1:] != ["v2.6.7"]:
         raise ValueError("Run npm ci for the pinned OpenCode version")
     with urllib.request.urlopen(
@@ -125,7 +125,7 @@ def run(prompt, key, selected=route):
         )
         result = adapter_io.run(
             [
-                cli,
+                str(cli),
                 "run",
                 "--standalone",
                 "--log-level",
@@ -290,7 +290,7 @@ def subscription_preflight(model, cli_path, version):
     executable = subscription_endpoint(model, cli_path, version)
     env = subscription_environment(model)
     with tempfile.TemporaryDirectory() as work:
-        installed = adapter_io.run([executable, "--version"], cwd=work, input="",
+        installed = adapter_io.run([str(executable), "--version"], cwd=work, input="",
                                    env=env, timeout=10)
         if installed.returncode or installed.stdout.split()[-1:] != [version]:
             raise ValueError("OpenCode subscription CLI version mismatch")
@@ -306,7 +306,7 @@ def subscription_text(model, prompt, cli_path, version):
     executable, env = subscription_preflight(model, cli_path, version)
     with tempfile.TemporaryDirectory() as work:
         result = adapter_io.run(
-            [executable, "run", "--standalone", "--archived", "--agent", "plan",
+            [str(executable), "run", "--standalone", "--archived", "--agent", "plan",
              "--model", model, "--format", "json", "--title", "Runloom subscription review"],
             cwd=work,
             input="Use only supplied public material. Never use tools. Return strict JSON.\n" + prompt,
