@@ -56,3 +56,5 @@
 - 新增 `self_loop.py`：自研循环绑定产品意图版本，串联缺口、提案、批准、目标与知识；交付关闭时重算目标验收、最终报告 SHA-256 与账本捕获一致性及独立评审门禁，并记录人工干预/返工/耗时/评审/费用缺报指标；`test_self_loop.py` 覆盖缺独立评审时交付关闭失败、未批准提案不能作为决策环节等。
 - `verify_vision.py` 在隔离临时数据目录跑通“产品意图 → 项目群依赖/资源/证据 → 独立评审目标 → 闭环交付”全链路并输出 JSON 回执；`Dockerfile`/`.dockerignore` 已纳入新模块。
 - 保持现场边界：真实 Codex 路由、真实外部评审模型、真实多主机与生产 TLS/连续 24-72 小时观测仍需现场验收，不以离线演练冒充真实运营效果。
+
+- Self-loop delivery now requires the approved product goal proposal, its exact intent revision and derived goal to match; unrelated accepted goals and ambiguous multiple goals cannot count as delivery. Gap links must include the approved proposal; additional evidence may be linked separately.

@@ -229,25 +229,37 @@ def chain_state(q, loop):
         missing.append("缺少有证据的缺口")
     if not kinds.get("proposal"):
         missing.append("缺少改进提案")
-    approved = False
-    for ref in kinds.get("decision", []):
-        prop = _proposal(q, ref)
-        if not prop:
-            continue
-        if q("select 1 from proposals where id=?", (ref,)).fetchone():
-            approved = approved or prop["status"] in APPROVED_PROPOSAL
-        else:
-            approved = approved or prop["status"] == "approved"
-    if not approved:
-        missing.append("缺少负责人批准记录")
+    # A delivered cycle must prove a causal path, not just contain four
+    # unrelated records from the same project. The immutable product proposal
+    # stores both its originating revision and the goal created by approval.
+    # Other proposals may be useful context, but cannot certify this linkage.
+    proposals = set(kinds.get("proposal", []))
+    decisions = set(kinds.get("decision", []))
+    goals = set(kinds.get("goal", []))
     goal = None
-    for ref in kinds.get("goal", []):
-        row = q("select * from goals where id=?", (ref,)).fetchone()
-        if row and row["project"] == loop["project"]:
+    chain = None
+    if len(goals) != 1:
+        missing.append("交付需要且仅需要一个目标")
+    else:
+        row = q("select * from goals where id=? and project=?",
+                (next(iter(goals)), loop["project"])).fetchone()
+        if row:
             goal = dict(row)
+    for ref in sorted(proposals & decisions):
+        prop = q(
+            """select id,base,result,reviewer from product_proposals
+               where id=? and project=? and kind='goal' and status='approved'
+               and reviewer is not null and resolved is not null""",
+            (ref, loop["project"]),
+        ).fetchone()
+        if (prop and goal and prop["base"] == loop["product_revision"]
+                and prop["result"] == goal["id"]
+                and ref in kinds.get("gap", [])):
+            chain = dict(proposal=ref, goal=goal["id"],
+                         revision=prop["base"], reviewer=prop["reviewer"])
             break
-    if not kinds.get("goal"):
-        missing.append("缺少目标")
+    if not chain:
+        missing.append("缺少同一产品版本、缺口、批准提案和其派生目标的关联")
     metrics = None
     if loop["status"] == "closed" and loop.get("metrics"):
         try:
@@ -274,6 +286,7 @@ def chain_state(q, loop):
             "stale": bool(revision and current and revision["id"] != current),
         },
         goal=dict(id=goal["id"], status=goal["status"]) if goal else None,
+        chain=chain,
         metrics=metrics,
         missing=missing,
         ready_to_close=ready,
