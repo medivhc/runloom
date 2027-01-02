@@ -108,6 +108,14 @@ def run():
             progress = next(g for g in post("agent/inbox", "coordinator")["tracking"]
                             if g["id"] == goal)
             post("goals/accept", id=goal, revision=progress["revision"])
+            covered = post("product/coverage", "coordinator", project="alpha")
+            assert covered["summary"]["accepted"] == 1
+            linked_req = next(
+                r for r in covered["requirements"]
+                if r["text"] == "离线可验收"
+            )
+            assert linked_req["state"] == "accepted"
+            assert linked_req["links"][0]["goal"]["verified"] == 1
             loop = post("loop/open", project="alpha", name="首轮自研",
                         objective="把产品意图转化为可核验交付")["id"]
             for kind, ref in (
@@ -132,6 +140,13 @@ def run():
                     overcommitted=before["resources"][0]["overcommitted"],
                     after_ready=after["ranking"][0]["project"],
                     dependencies_met=sum(d["status"] == "met" for d in after["dependencies"]),
+                ),
+                coverage=dict(
+                    summary=covered["summary"],
+                    requirement=dict(
+                        key=linked_req["key"], state=linked_req["state"],
+                        verified=linked_req["links"][0]["goal"]["verified"],
+                    ),
                 ),
                 loop=dict(
                     id=loop, final_run=final, goal=goal,
