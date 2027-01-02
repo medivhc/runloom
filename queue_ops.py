@@ -1,5 +1,6 @@
 """Queue operations run in the caller's transaction after role authorization."""
 
+import hashlib
 import json
 import re
 import time
@@ -11,6 +12,12 @@ from evolution import check, now, uid
 
 
 BATCH_TTL = 300
+
+
+def init(q: Callable) -> None:
+    q("""create table if not exists task_submissions(
+        actor text not null, request_id text not null, digest text not null,
+        task text not null, primary key(actor,request_id))""")
 
 
 def batch_status(q: Callable, actor: str, ticket: str | None) -> dict:
@@ -164,7 +171,6 @@ def batch(
 
 def create(q: Callable, a: str, b: dict, ts: list[dict], audit: Callable) -> str:
     op = "tasks"
-    i = uid()
     check(
         isinstance(b.get("title"), str)
         and evolution.clean(b["title"], 2000)
@@ -178,7 +184,29 @@ def create(q: Callable, a: str, b: dict, ts: list[dict], audit: Callable) -> str
         422,
     )
     dep = b.get("dep") or None
+    request_id = b.get("request_id")
+    if "request_id" in b:
+        check(
+            isinstance(request_id, str)
+            and re.fullmatch(r"[a-zA-Z0-9._:-]{16,128}", request_id),
+            "请求编号须为 16 至 128 位 ASCII 字符",
+            422,
+        )
+        # Compare only the effective creation fields, not subsequent task
+        # state or unrecognized metadata. The actor comes from authentication.
+        data = [b["title"], b["project"], b["grade"], b["eta"], dep]
+        digest = hashlib.sha256(
+            json.dumps(data, ensure_ascii=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        receipt = q(
+            "select digest,task from task_submissions where actor=? and request_id=?",
+            (a, request_id),
+        ).fetchone()
+        if receipt:
+            check(receipt["digest"] == digest, "请求编号已用于不同任务", 409)
+            return receipt["task"]
     check(not dep or any(t["id"] == dep for t in ts), "依赖不存在")
+    i = uid()
     q(
         "insert into tasks values(?,?,?,?,?,?,?,?,null)",
         (
@@ -196,6 +224,11 @@ def create(q: Callable, a: str, b: dict, ts: list[dict], audit: Callable) -> str
         "insert into queue_order values(?,(select coalesce(max(pos),0)+1 from queue_order))",
         (i,),
     )
+    if request_id is not None:
+        q(
+            "insert into task_submissions values(?,?,?,?)",
+            (a, request_id, digest, i),
+        )
     audit(q, a, op, i)
     return i
 

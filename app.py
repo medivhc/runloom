@@ -154,6 +154,7 @@ with db() as q:
         "create table if not exists tasks(id primary key,title,project,grade,eta,dep,status,created,run)"
     )
     q("create table if not exists queue_order(id primary key,pos)")
+    queue_ops.init(q)
     q(
         "create table if not exists runs(id primary key,task,phase,worker,lease,started,history)"
     )
