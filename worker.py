@@ -19,6 +19,7 @@ from verdicts import ACCEPTED, requires_triage, triage_open, valid
 import adapter_io
 import monitoring
 import delivery
+import review_scorecard
 from board_http import open_board
 
 
@@ -221,6 +222,8 @@ def execute(job, cfg, base):
             + "\n"
             + diff
         )
+        if p in review_scorecard.PHASES and route.get("adapter") in (None, "go-review"):
+            prompt += review_scorecard.prompt()
         if route.get("adapter") == "go-review" and t["project"] in cfg.get(
             "public_review_projects", []
         ):
@@ -426,6 +429,19 @@ def execute(job, cfg, base):
             )
             (folder / f"{n}.lessons.md").write_text(lesson)
             (folder / "lessons.md").write_text(lesson)
+        if "review_scores" in data and p in review_scorecard.PHASES:
+            # Scores are advisory. Preserve the independently valid report;
+            # a malformed scorecard cannot become a score or a new pass gate.
+            from evolution import clean
+
+            try:
+                card = review_scorecard.validate(data["review_scores"])
+                if not review_scorecard.safe_text(card, clean):
+                    raise ValueError("Invalid review scorecard")
+            except ValueError:
+                out["review_score_status"] = "invalid"
+            else:
+                out["review_scores"] = card
         out.update(verdict=data["verdict"], report=data["report"])
     except Exception as e:
         detail = str(e) if type(e) is ValueError else ""

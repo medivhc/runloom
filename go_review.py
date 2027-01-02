@@ -234,4 +234,7 @@ def review(phase, model, prompt, key):
         or not valid(obj.get("verdict"))
     ):
         raise ValueError("Invalid Go report")
-    return {"report": obj["report"], "verdict": obj["verdict"]}, session
+    result = {"report": obj["report"], "verdict": obj["verdict"]}
+    if "review_scores" in obj:
+        result["review_scores"] = obj["review_scores"]
+    return result, session

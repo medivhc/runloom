@@ -2,6 +2,7 @@
 
 import hashlib
 import diagnostics
+import review_scorecard
 import goal_tracking
 from verdicts import ACCEPTED, gate_summary_only, triage_open
 import json
@@ -1074,6 +1075,7 @@ def inbox(q, ts, *, automatic=False, backfill=False, seen=None):
             "select t.project,r.id,r.phase,r.started from runs r join tasks t on r.id=t.run where t.status='running'",
         ),
         captures=signals(q, automatic=automatic, backfill=backfill, seen=seen),
+        review_gaps=review_scorecard.gaps(q, clean),
         proposals=proposal_refs(q, automatic),
         rules=RULES,
     )
