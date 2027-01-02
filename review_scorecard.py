@@ -135,3 +135,60 @@ def gaps(q, clean):
                 if len(result) >= 20:
                     return result
     return result
+
+LABELS = dict(goal="目标满足度", correctness="功能正确性",
+              maintainability="架构维护性", safety="安全可靠性",
+              performance="性能资源", evidence="证据充分性")
+
+
+def followups(q, clean, recent=None):
+    """One conservative review-derived draft per finished run, never a task."""
+    result = []
+    seen = set()
+    for gap in gaps(q, clean) if recent is None else recent:
+        run = gap["run"]
+        if run in seen or gap["weak"]:
+            continue
+        row = q("""select r.history,r.phase,t.status from runs r join tasks t
+                   on t.run=r.id and t.id=r.task where r.id=?""", (run,)).fetchone()
+        if not row or row["phase"] != "done" or row["status"] != "done":
+            continue
+        try:
+            history = json.loads(row["history"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(history, list) or any(not isinstance(h, dict) for h in history):
+            continue
+        latest = next((n for n in range(len(history), 0, -1)
+                       if history[n - 1].get("phase") in PHASES), None)
+        if latest != gap["n"]:
+            continue
+        h = history[latest - 1]
+        card = verified(h.get("review_scores"), h.get("review_scores_digest"))
+        if card is None:
+            continue
+        # A low rating is only a hypothesis. Prefer explicit critical
+        # shortfalls, then missing evidence, then other incomplete evidence.
+        # The later owner decision still weighs value, cost and risk.
+        priority = ("safety", "goal", "correctness", "evidence", "maintainability", "performance")
+
+        def rank(item):
+            score = item["score"]
+            return (0 if score in (0, 1) else 1 if score is None else 2,
+                    priority.index(item["dimension"]))
+
+        item = min(gap["findings"], key=rank)
+        dimension = item["dimension"]
+        label = LABELS[dimension]
+        grade = "未验证" if item["score"] is None else f'{item["score"]}/4'
+        summary = (
+            f"评审评分 v1：{label}（{grade}）。核查原评审证据与建议，"
+            "先独立验证差距，再评估最小改进；不以提高分数为唯一目标。"
+        )
+        result.append(dict(project=gap["project"], run=run, n=latest,
+                           kind="task", scope="*", summary=summary,
+                           automatic_score=dict(version=VERSION, dimension=dimension,
+                               card_digest=h["review_scores_digest"],
+                               report_digest=gap["report_digest"])))
+        seen.add(run)
+    return result
