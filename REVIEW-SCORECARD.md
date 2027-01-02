@@ -34,3 +34,5 @@
 真实的合成评审调用：OpenCode Go 订阅 `opencode-go/deepseek-v4.1-flash`（CLI v2.5.1），严格回复 CHANGES_REQUESTED、TRIAGE open=1；目标/正确性 1，证据 2，维护性/安全/性能未知。输出有明确建议、无工具事件。真实回复的结构化内容用于 API 回放（不在 CI 调用模型）。既有真实模型回执与模拟/API/浏览器验证分开，完整 Linux worker 实时链、Codex 实时模型、真实产品改进效果仍待验证。
 
 复验：`python -m pytest -q test_review_scorecard.py test_score_followup.py test_submissions.py`、`ruff check .`，并运行主线独立集成及真实 Chromium 回归。形式有效不等于真实质量达到标准。
+
+已做进一步真实混合 worker 测试：DeepSeek 产生的公开合成项目代码经独立断网容器实测，免费独立评审模型返回 goal/correctness/maintainability/safety 3、evidence 2、performance null；证据阶段即使返回 PASS，服务仍因 NOT_RUN 进入待核查证据状态。保留原验收门禁，详见 [PRODUCT-LOG](PRODUCT-LOG.md)。该试验是 WSL worker/Windows 已登录 CLI 测试桥接，非正式原生 Linux 订阅部署。

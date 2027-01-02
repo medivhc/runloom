@@ -290,3 +290,34 @@ def test_subscription_text_uses_existing_cli_without_api_key(tmp_path, monkeypat
     with pytest.raises(ValueError):
         g.subscription_text("other/model", "Public synthetic code", str(cli), "v2.5.1")
     assert len(calls) == 2
+
+
+def test_subscription_executes_through_real_linux_command_policy(tmp_path):
+    import adapter_io
+    import command_policy
+
+    cli = tmp_path / "opencode-fixture"
+    cli.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys,json,os\n"
+        "if sys.argv[1:] == ['--version']:\n"
+        " print('opencode v2.5.1'); sys.exit(0)\n"
+        "assert json.loads(os.environ['OPENCODE_CONFIG_CONTENT'])['permission']=='deny'\n"
+        "assert sys.argv[sys.argv.index('--model')+1]=='opencode-go/deepseek-v4.1-flash'\n"
+        "assert sys.stdin.read()\n"
+        "print(json.dumps(dict(type='text',sessionID='fixture',part={'text':json.dumps(dict(report='ok',verdict='PASS'))})))\n"
+    )
+    cli.chmod(0o700)
+    developer = "opencode-go/deepseek-v4.1-flash"
+    reviewer = "opencode-go/iceman-contributor-free"
+    subscription = dict(cli=str(cli), version="v2.5.1", developer=developer, reviewer=reviewer)
+    try:
+        command_policy.install({
+            "project_subscriptions": {"demo": subscription},
+            "routes": {"default": {"adapter": "opencode-project-subscription", "model": developer}},
+        })
+        answer, session = g.subscription_text(developer, "Synthetic public fixture", str(cli), "v2.5.1")
+        assert json.loads(answer) == {"report": "ok", "verdict": "PASS"}
+        assert session == "fixture"
+    finally:
+        adapter_io.set_policy(None)

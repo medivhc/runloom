@@ -85,3 +85,17 @@ Run python -m pytest -q test_model_evolution.py (or python verify_model_evolutio
 - 独立模型 `opencode-go/iceman-contributor-free` 审阅固定合成代码的六项真实本地检查（非该模型生成代码）。首次报告格式拒绝，明确原 verdict 枚举后，真实回执 SHA-256 `386653ae992d49cdbc7f61c7bc8eeeebaa4a59336808d027cdeb61a5a5492b18`，APPROVED_WITH_NOTES；goal/correctness/maintainability/evidence 2/4，safety/performance null（证据不足），输入1232/输出881，56.73 秒，工具事件0，报告 USD 0。评分严格验证通过，不擅自视为真实产品质量或验收成功。完整 Linux worker 实时订阅执行仍待现场验收；不部署、不增购额度。
 
 - 首轮正式 CI 候选 #98：991 项通过，镜像依赖清单 1 项失败（公共 command_policy 不应导入 worker 专属 project_edit）；独立 Chromium 通过。将订阅路由校验移入原已打包的 go_review，保持现有镜像清单与门禁，不把 worker 专属模块塞进服务镜像。修复须重新进行精准候选验收。
+
+
+## 2027-01-03 · 真实 worker 订阅链的验证与边界
+
+- #98 修正镜像依赖后正式候选及主线均 992 项通过、Ruff 与独立 Chromium 通过。随后真实 Linux worker 的命令白名单预检发现 `pathlib.Path` 作为执行参数会被正确拒绝；此前模拟传输掩盖了参数问题。本次只在 OpenCode CLI 入口将已校验路径转换为字符串，不放宽白名单（旧 Go 入口同样规范）。新的真实 Linux 进程/命令策略回归基线失败，修复后项目/模型/命令/镜像闭包共 83 项通过。
+- 混合现场验收：实际 WSL Linux worker、真实临时 API 账本、已登录 Windows OpenCode Go CLI v2.5.1 的测试专用受限桥接、固定已有 Python 容器镜像（sha256:e77f21686f0b6267e49062c42fdf37aa9b87006eb07f402ba0acea8bed38ac06）。模型只收到公开合成 invoice 任务；每阶段实际断网只读容器执行独立回归与验收脚本，两个源码文件哈希始终一致。Windows 桥接只是现场测试适配，不代表原生 Linux 订阅部署，不复制凭据。
+
+| 阶段 | 真实订阅模型及结论 | 实测与回执（SHA-256） |
+| --- | --- | --- |
+| develop | DeepSeek Flash 4.1，PASS | 11.09s，602/144 token，报告 USD0，实际生成代码通过双套测试；报告摘要 0a90d1077807aeeee311452d915b0f608e9e219e43465fddc245b65537c7cb25 |
+| review | 免费 iceman-contributor-free，APPROVED | 66.34s，2002/1323 token，报告 USD0；双套测试；goal/correctness/maintainability/safety 3，performance null，evidence 2；报告摘要 47dd93b25b0e4a0420c938e2eabb26d5dbff8e4b88cd39b80f15a49115235263 |
+| evidence | 免费 iceman-contributor-free，PASS | 48.69s，3231/1295 token，报告 USD0；再次实际双套测试，报告摘要 3e785537649834615cbad7450b63bfb738c4d3761fcc3cec168740bffe5b3763 |
+
+- 三轮真实 API 交卷均成功，两个文件摘要分别为 f7775ef90704579188829e697ac38e5362475924413f276a657c7beb7e4c835e 与 9ae6daae7d49e20abf0725d7c6b02338f52563ff550554b431efd79fc51e5430；独立回归脚本摘要 6fcf7593b47331134cb54dc6a1d80154e7bb91ef3b6a0f2d8441fb52419e855c、验收脚本摘要 b85bd76331b6cbbc6fafa2a7e7faf5b06fe07641307c30574b162cbdc9222cdf，每次实际日志摘要 77922b2b266b2d0e028c2b742bdae5d44affad57a8ec326e2feb7b76c29a9e81。未收到工具事件，原项目未修改。最终虽模型 PASS，真实服务仍检测到 NOT_RUN 信号（“存在未验证项，要求重新核查”），目标证据阶段待核查，而非 done，测试总断言因此失败；没有强制批准、跳过或改门禁。未保留原报告正文，不推断该 NOT_RUN 为误判。临时目录自动回收，无新增运行中容器。后续明确要求级证据和不足项，保留不合格结果。本次实际证明了订阅/执行/评审/证据链通信和保护边界，不是无人值守产品交付或已证实自主进化。
