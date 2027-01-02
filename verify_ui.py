@@ -1173,6 +1173,70 @@ def hidden_queue_moves(browser, base, team, post, errors):
     page.wait_for_function("!activeQueueMove()")
     assert writes == [endpoint] * 4 and reads == ["GET"] * 7
     print("Direct order recovery passed: one write despite duplicate click, reopened read-only check")
+
+    # Persist before the request returns. Reload and authenticate as another
+    # actor before returning to the owner: neither may replay the POST.
+    marker = "runloom.queue-order.v1/owner"
+    assert page.evaluate("key => sessionStorage.getItem(key)", marker) is None
+    previous = order()
+    held.clear()
+    page.route(endpoint, lambda route: held.append((route, route.fetch())), times=1)
+    row = page.locator("#body [draggable=true]").filter(has=page.locator("code", has_text=extra))
+    with page.expect_request(endpoint):
+        row.get_by_role("button", name="下移").tap()
+    page.wait_for_function("!!activeQueueMove()")
+    record = page.evaluate("key => JSON.parse(sessionStorage.getItem(key))", marker)
+    assert record == {"actor": "owner", "before": previous,
+                      "expected": previous[:-2] + [previous[-1], extra], "to": len(previous)-1}
+    route, reply = held[0]
+    assert reply.status == 200
+    route.abort()
+    page.reload()
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(1)")
+    page.wait_for_function("!state.history_page")
+    page.get_by_role("button", name="核对顺序").wait_for()
+    page.evaluate("(value) => { token = sessionStorage.token = value; load(); }", team["viewer"])
+    page.wait_for_function("state.actor === 'viewer'")
+    assert not page.get_by_role("button", name="核对顺序").count()
+    assert not page.locator("#moveStatus").count()
+    page.evaluate("(value) => { token = sessionStorage.token = value; load(); }", team["owner"])
+    page.wait_for_function("state.actor === 'owner'")
+    page.get_by_role("button", name="核对顺序").tap()
+    status.get_by_text("当前队序与目标一致", exact=False).wait_for()
+    assert order() == record["expected"] and writes == [endpoint] * 5
+    modal.get_by_role("button", name="刷新队列").tap()
+    page.wait_for_function("!activeQueueMove()")
+    assert page.evaluate("key => sessionStorage.getItem(key)", marker) is None
+
+    # Malformed or foreign-actor markers fail closed and never reveal data.
+    page.evaluate("key => sessionStorage.setItem(key, JSON.stringify({actor:'other',before:['secret']}))", marker)
+    page.reload()
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(1)")
+    page.wait_for_function("!state.history_page")
+    page.get_by_role("alert").filter(has_text="无法读取排序核对记录").wait_for()
+    assert "secret" not in page.locator("#body").inner_text()
+    row = page.locator("#body [draggable=true]").filter(has=page.locator("code", has_text=extra))
+    row.get_by_role("button", name="上移").tap()
+    assert writes == [endpoint] * 5
+    page.evaluate("key => sessionStorage.removeItem(key)", marker)
+    page.reload()
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(1)")
+    page.wait_for_function("!state.history_page")
+    page.evaluate("""key => {
+        const original = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(name, value) {
+            if (name === key) throw Error("storage unavailable");
+            return original.call(this, name, value);
+        }
+    }""", marker)
+    row = page.locator("#body [draggable=true]").filter(has=page.locator("code", has_text=extra))
+    row.get_by_role("button", name="上移").tap()
+    page.get_by_role("alert").filter(has_text="本次未提交").wait_for()
+    assert writes == [endpoint] * 5 and order() == record["expected"]
+    print("Queue order reload recovery passed: actor scope, no replay, corrupt marker and storage failure")
     page.close()
 
 
