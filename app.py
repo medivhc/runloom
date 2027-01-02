@@ -8,6 +8,7 @@ import uuid
 import subprocess
 import sys
 import evolution
+import product_model
 import goal_tracking
 import api_policy
 import dashboard_history
@@ -195,6 +196,7 @@ with db() as q:
     route_policy.init(q, trusted_routes)
     release_admission.init(q)
     evolution.init(q)
+    product_model.init(q)
     evolution.backfill(q)
 
 
@@ -654,6 +656,9 @@ def api(
                 return JSONResponse(result, headers={"Cache-Control": "no-store"})
             return live_run(q, op[5:])
         issue_intake.guard(q, op, b)
+        if op.startswith("product/"):
+            check(request.method == "POST", "需要 POST", 405)
+            return JSONResponse(product_model.handle(q, a, op, b), headers={"Cache-Control": "no-store"})
         if op == "issues/reconfirm":
             return issue_intake.reconfirm(q, a, b)
         if op.startswith("issues/"):
