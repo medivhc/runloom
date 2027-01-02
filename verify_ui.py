@@ -1101,6 +1101,50 @@ def hidden_queue_moves(browser, base, team, post, errors):
     assert order() == before[:-2] + [ids[2], ids[1], other]
     modal.wait_for(state="hidden")
     print("Filtered reorder passed: cancel, global pin preview, stale order, refresh, explicit move")
+
+    # A lost write response must be resolved via the full order, not the
+    # one visible task. An unrelated insertion later changes that verdict.
+    page.wait_for_function("id => Q.at(-2).id === id", arg=ids[1])
+    assert f"完整队列第 {len(before)} 位" in page.locator("#body [draggable=true]").inner_text()
+    snapshot = base + "/api/state?readonly=1&limit=1"
+    reads, committed = [], []
+
+    def lose_reply(route):
+        committed.append(route.fetch().status)
+        route.abort()
+
+    page.on("request", lambda req: reads.append(req.method) if req.url == snapshot else None)
+    page.route(endpoint, lose_reply, times=1)
+    page.route(snapshot, lambda route: route.abort(), times=1)
+    page.get_by_role("button", name="上移").tap()
+    page.tap("#confirmMove")
+    status = page.locator("#moveStatus")
+    status.get_by_text("暂时无法核对", exact=False).wait_for()
+    assert committed == [200] and not page.locator("#confirmMove").count()
+    # Missing or inconsistent queue totals must never imply the task left.
+    for partial in (
+        {"actor": "owner", "tasks": [], "history_page": {"totals": {}}},
+        {"actor": "owner", "tasks": [], "history_page": {"totals": {"queued": len(before)}}},
+    ):
+        page.route(snapshot, lambda route: route.fulfill(json=partial), times=1)
+        with page.expect_response(snapshot):
+            page.tap("#readOrder")
+        status.get_by_text("暂时无法核对", exact=False).wait_for()
+    page.tap("#readOrder")
+    status.get_by_text("当前队序与目标一致", exact=False).wait_for()
+    assert f"当前第 {len(before)-1} 位" in status.inner_text()
+    assert modal.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert order() == before + [other]
+    extra = post("tasks", "owner", title="later", project="order-e", grade="S", eta=1)
+    page.tap("#readOrder")
+    status.get_by_text("其他变化", exact=False).wait_for()
+    assert f"当前第 {len(before)-1} 位" in status.inner_text()
+    assert reads == ["GET"] * 5 and writes == [endpoint] * 3
+    modal.get_by_role("button", name="刷新队列").tap()
+    page.wait_for_function("id => Q.at(-1)?.id === id", arg=extra)
+    assert page.input_value("#search") == ids[1]
+    assert f"完整队列第 {len(before)-1} 位" in page.locator("#body [draggable=true]").inner_text()
+    print("Filtered order recovery passed: one write, failed read, exact match and later divergence")
     page.close()
 
 
