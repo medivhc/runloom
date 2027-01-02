@@ -38,16 +38,20 @@ def batch_history(q: Callable, actor: str, task: str) -> dict:
     task = task.lower()
     # The confirmed list can be older than later abandoned previews. Do not
     # expose usable tickets or unrelated task details in this recovery view.
+    # Skip JSON parsing for obvious misses. An escaped ID is possible in
+    # older JSON, so keep the exact per-item check for any Unicode escape.
     rows = q(
-        """select substr(b.id,-6) as suffix, b.created, b.confirmed,
+        r"""select substr(b.id,-6) as suffix, b.created, b.confirmed,
                   json_array_length(b.items) as size
            from batches b
-           where b.actor=? and exists (
+           where b.actor=?
+             and (instr(b.items, ?) > 0 or instr(b.items, '\u') > 0)
+             and exists (
                select 1 from json_each(b.items) item
                where json_extract(item.value,'$.id')=?
            )
            order by b.confirmed is not null desc, b.rowid desc limit 11""",
-        (actor, task),
+        (actor, task, task),
     ).fetchall()
     at = time.time()
     items = [
