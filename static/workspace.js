@@ -413,7 +413,7 @@ function toggleWebGrant(id, retry) {
   )
     act("web/grant", { id, allow, retry, policy: state.web_policy.key });
 }
-function row(t, q = false) {
+function row(t, q = false, position) {
   let r = run(t),
     late =
       r?.started &&
@@ -426,6 +426,7 @@ function row(t, q = false) {
     !state.history_page && !state.run_page && !state.decision_page && !state.audit_page;
   const project = fullQueue && state.projects.find(p => p.name === t.project);
   const paused = project?.paused;
+  const rank = position ? `<br><small>完整队列第 ${position} 位，共 ${Q.length} 项</small>` : "";
   const worker = project?.worker && boundWorkerNotice(project);
   const inspect = worker?.known
     ? `<button class=link data-task-id="${esc(t.id)}" data-worker="${workerValue(project.worker)}" onclick="inspectQueueAgent(this.dataset)">核对执行机</button>` : "";
@@ -444,7 +445,7 @@ function row(t, q = false) {
   const signals = fullQueue && (waiting || paused)
     ? `<div class=queueSignals>${badge}${paused ? '<span class=tag>项目已暂停</span>' : ""}</div>`
     : badge;
-  return `<div class="row ${waiting ? "locked" : ""}" ${q && owner ? "draggable=true ondragstart=\"drag='" + t.id + '\'" ondragend="drag=null" ondragover="event.preventDefault()" ondrop="moveTo(\'' + t.id + "')\"" : ""}><span class=tag>${q ? "⠿ " : ""}${t.grade}</span><div class=grow><strong>${esc(t.title)}</strong><br><small>${esc(t.project)}${page === 1 ? ` · 任务 <code>${esc(t.id)}</code>` : ""} · 预计 ${t.eta} 分钟 · ${fmt(t.created)}</small>${upstream}${workerLine}</div>
+  return `<div class="row ${waiting ? "locked" : ""}" ${q && owner ? "draggable=true ondragstart=\"drag='" + t.id + '\'" ondragend="drag=null" ondragover="event.preventDefault()" ondrop="moveTo(\'' + t.id + "')\"" : ""}><span class=tag>${q ? "⠿ " : ""}${t.grade}</span><div class=grow><strong>${esc(t.title)}</strong><br><small>${esc(t.project)}${page === 1 ? ` · 任务 <code>${esc(t.id)}</code>` : ""} · 预计 ${t.eta} 分钟 · ${fmt(t.created)}</small>${rank}${upstream}${workerLine}</div>
     ${signals}
     ${weakTag(r?.history)}${selfGrant(t)}${webGrant(t)}${q ? moveButtons(t) : ""}${r ? `<button onclick="details('${r.id}')">${phaseName(r.phase)} ↗</button>` : owner ? `<button onclick="pinNext('${t.id}')">设为下一个</button>` : ""}</div>`;
 }
@@ -462,13 +463,10 @@ function requestQueueMove(from, to, pin = false) {
   if (!owner || !Q[from] || !Q[to] || from === to) return;
   const before = Q.map(t => t.id);
   const path = pin ? "queue/" + before[from] + "/pin-next" : "queue/order";
-  const body = { before };
-  if (!pin) {
-    const ids = before.slice();
-    ids.splice(from, 1);
-    ids.splice(to, 0, before[from]);
-    body.task_ids = ids;
-  }
+  const expected = before.slice();
+  expected.splice(from, 1);
+  expected.splice(to, 0, before[from]);
+  const body = pin ? { before } : { before, task_ids: expected };
 
   // The server always orders the full queue. Warn only if a row hidden by
   // this filter would actually change position, including on drag and pin.
@@ -485,18 +483,19 @@ function requestQueueMove(from, to, pin = false) {
     <p class=notice>筛选隐藏了以下 ${hidden.length} 项，确认后会各${step}一位。</p>
     <div class=loglines>${hidden.map(t => `<div>${describe(t)}</div>`).join("")}</div>
     <button id=confirmMove class=main>确认调整顺序</button>`);
-  const button = $("confirmMove");
+  const button = $("confirmMove"), actor = state.actor;
   button.onclick = async () => {
-    if (button.disabled || !queueDialogActive(button)) return;
+    if (button.disabled || !owner || !queueDialogActive(button) || state.actor !== actor) return;
     button.disabled = true;
     try {
       // Keep the reviewed order. A concurrent change must fail the server's before check.
-      await api(path, body, AbortSignal.timeout(15000));
-      if (queueDialogActive(button)) $("modal").close();
+      if (await api(path, body, AbortSignal.timeout(15000)) !== true) throw Error();
+      if (queueDialogActive(button) && state.actor === actor) $("modal").close();
     } catch (err) {
       if (queueDialogActive(button)) {
-        const reason = err.status === 409 ? "队列已变化，本次未调整。" : "无法确认结果。";
-        show(`<h3>请重新核对队列</h3><p role=alert>${reason}请刷新后查看最新顺序。</p>
+        if (state.actor !== actor || !owner) return;
+        if (err.status !== 409) return checkQueueMove(actor, before, expected, to);
+        show(`<h3>请重新核对队列</h3><p role=alert>队列已变化，本次未调整。请刷新后查看最新顺序。</p>
           <button class=main onclick="modal.close(); load()">刷新队列</button>`);
         return;
       }
@@ -504,6 +503,52 @@ function requestQueueMove(from, to, pin = false) {
     await load(true);
   };
 }
+
+// This is a live comparison, not a receipt for the lost response. A second
+// owner or a worker can change the queue before the snapshot reaches us.
+function checkQueueMove(actor, before, expected, to) {
+  const id = expected[to];
+  show(`<h3>核对当前顺序</h3>
+    <p>任务 <code>${esc(id)}</code> · 目标第 ${to + 1} 位</p>
+    <p id=moveStatus role=status></p>
+    <button id=readOrder>重新核对</button>
+    <button class=main onclick="modal.close(); load()">刷新队列</button>`);
+  const box = $("moveStatus"), read = $("readOrder");
+  const active = () => queueDialogActive(read) && owner && state.actor === actor;
+  read.onclick = async () => {
+    if (read.disabled || !active()) return;
+    read.disabled = true;
+    box.textContent = "未收到确认，正在只读核对完整队列…";
+    try {
+      // History pagination retains all queued tasks, even outside the current filter.
+      const snapshot = await api("state?readonly=1&limit=1", undefined, AbortSignal.timeout(10000),
+        { "Cache-Control": "no-cache" });
+      if (!active()) return;
+      const totals = snapshot.history_page?.totals;
+      if (snapshot.actor !== actor || !Array.isArray(snapshot.tasks) ||
+          !Number.isSafeInteger(totals?.queued) || totals.queued < 0) throw Error();
+      const ids = snapshot.tasks.filter(t => t.status === "queued").map(t => t.id);
+      if (ids.length !== totals.queued || new Set(ids).size !== ids.length ||
+          ids.some(key => typeof key !== "string" || !key)) throw Error();
+      const matches = list => ids.length === list.length && ids.every((key, i) => key === list[i]);
+      const index = ids.indexOf(id);
+      if (index < 0) {
+        box.textContent = "任务已不在待派发队列中，无法据此判断调整是否生效。";
+      } else {
+        const description = matches(expected) ? "当前队序与目标一致。"
+          : matches(before) ? "队序仍与调整前一致，原请求可能尚在处理。"
+          : "队序已发生其他变化，无法确认本次调整结果。";
+        box.textContent = `当前第 ${index + 1} 位，共 ${ids.length} 项。${description}`;
+      }
+    } catch {
+      if (active()) box.textContent = "暂时无法核对。请稍后重查，勿重复提交。";
+    } finally {
+      if (active()) read.disabled = false;
+    }
+  };
+  read.click();
+}
+
 const paths = [
   "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   "M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1",
