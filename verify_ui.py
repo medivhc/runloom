@@ -832,6 +832,162 @@ def control_worker_batches(browser, base, team, post, errors):
     print("Control worker identities passed: CR, LF, CRLF, NUL and replacement character, owner previews and project saves")
 
 
+def batch_binding_change(browser, base, team, post, errors):
+    worker = "worker:alpha "
+    ids = [post("tasks", "owner", project=name, grade="S", eta=1, title="scope check")
+           for name in ("batch-bound", "batch-other")]
+    post("projects/save", "owner", name="batch-bound", worker=worker, paused=False, version=0)
+    order = post("queue", "owner")
+    page = browser.new_page(viewport={"width": 320, "height": 900}, has_touch=True)
+    page.set_default_timeout(7000)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(base)
+    page.fill("#auth input", team["owner"])
+    page.tap("#auth button")
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(7)")
+    page.wait_for_function("!state.history_page")
+    page.locator("""button[data-worker='"worker:alpha "']""").tap()
+    batch = page.get_by_role("button", name="批量放弃")
+    modal = page.locator("#modal")
+    preview = modal.get_by_role("button", name="核对清单")
+    option = modal.locator("[name=dropItem]")
+    endpoint = base + "/api/batch/preview"
+    batch.tap()
+    assert option.evaluate_all("els=>els.map(el=>el.value)") == ids[:1]
+    assert "worker:alpha␠" in modal.inner_text()
+    option.check()
+    with page.expect_response(endpoint) as response:
+        preview.tap()
+    assert response.value.request.post_data_json["worker"] == worker
+    assert response.value.json()["worker"] == worker
+    confirm = page.locator("#confirmBatch")
+    confirm.wait_for()
+    assert confirm.is_disabled() and "worker:alpha␠" in modal.inner_text()
+    assert modal.evaluate("el => el.scrollWidth <= el.clientWidth")
+    post("projects/save", "owner", name="batch-bound", worker=worker.strip(), paused=False, version=1)
+    with page.expect_response(base + "/api/batch/confirm", timeout=18000) as conflict:
+        confirm.tap(timeout=16000)
+    assert conflict.value.status == 409
+    assert "未放弃任何任务" in modal.get_by_role("alert").inner_text()
+    assert not confirm.count()
+    modal.get_by_role("button", name="刷新队列").tap()
+    page.wait_for_function("!document.querySelector('#body .row code')")
+    assert not batch.count() and "worker:alpha␠" in page.locator(".queueScope").inner_text()
+    assert post("queue", "owner") == order
+    print("Batch binding passed: exact worker, real wait, changed assignment, conflict and scoped refresh")
+    page.close()
+
+
+def late_batch_preview(browser, base, team, post, errors):
+    ids = [post("tasks", "owner", project="preview-delay", grade="S", eta=1, title=title)
+           for title in ("first preview", "second preview")]
+    before = post("queue", "owner")
+    page = browser.new_page()
+    page.set_default_timeout(7000)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(base)
+    page.fill("#auth input", team["owner"])
+    page.click("#auth button")
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(1)")
+    page.wait_for_function("!state.history_page")
+    endpoint = base + "/api/batch/preview"
+    held = []
+    page.route(endpoint, lambda route: held.append((route, route.fetch())), times=1)
+    button = page.get_by_role("button", name="核对清单")
+    option = page.locator("#modal [name=dropItem]")
+
+    def select(task):
+        page.fill("#search", task)
+        page.get_by_role("button", name="批量放弃").click()
+        assert option.input_value() == task
+        option.check()
+
+    select(ids[0])
+    with page.expect_request(endpoint) as request:
+        button.click()
+    assert request.value.post_data_json == {"ids": ids[:1]}
+    assert button.is_disabled() and option.is_disabled()
+    page.keyboard.press("Escape")
+    select(ids[1])
+    route, reply = held.pop()
+    with page.expect_response(endpoint) as delayed:
+        route.fulfill(response=reply)
+    assert [item["id"] for item in delayed.value.json()["items"]] == ids[:1]
+    page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    assert option.input_value() == ids[1] and option.is_checked()
+    assert button.is_enabled() and not page.locator("#confirmBatch").count()
+    with page.expect_response(endpoint) as current:
+        button.click()
+    assert current.value.request.post_data_json == {"ids": ids[1:]}
+    page.locator("#confirmBatch").wait_for()
+    assert ids[1] in page.locator("#modal").inner_text() and ids[0] not in page.locator("#modal").inner_text()
+    page.keyboard.press("Escape")
+    assert post("queue", "owner") == before
+    page.close()
+    print("Late batch preview passed: old reply ignored, second selection and queue preserved")
+
+
+def batch_receipt(browser, base, team, post, errors):
+    post("tasks", "owner", title="保留", project="receipt", grade="S", eta=1)
+    task = post("tasks", "owner", title="核对订单", project="receipt", grade="S", eta=1)
+    before = post("queue", "owner")
+    page = browser.new_page(viewport={"width": 390, "height": 900}, has_touch=True)
+    page.set_default_timeout(7000)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    writes, reads, committed = [], [], []
+    confirm = base + "/api/batch/confirm"
+    status = base + "/api/batch/status"
+
+    def track(request):
+        if request.url == confirm:
+            writes.append(request.method)
+        if request.url.startswith(status):
+            assert request.url == status
+            reads.append(request.method)
+
+    def lose_response(route):
+        committed.append(route.fetch().status)
+        route.abort()
+
+    page.on("request", track)
+    page.route(confirm, lose_response, times=1)
+    page.route(status, lambda route: route.abort(), times=1)
+    page.goto(base)
+    page.fill("#auth input", team["owner"])
+    page.tap("#auth button")
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(1)")
+    page.wait_for_function("!state.history_page")
+    page.fill("#search", task)
+    page.get_by_role("button", name="批量放弃").tap()
+    page.locator("[name=dropItem]").check()
+    page.get_by_role("button", name="核对清单").tap()
+    page.locator("#confirmBatch").tap(timeout=17000)
+    modal = page.locator("#modal")
+    modal.get_by_role("button", name="重新核对").wait_for()
+    assert "无法核实" in modal.inner_text() and not page.locator("#confirmBatch").count()
+    assert modal.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert committed == [200]
+    page.reload()
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(1)")
+    page.wait_for_function("!state.history_page")
+    assert not page.get_by_role("button", name="批量放弃").count()
+    page.get_by_role("button", name="核对结果").tap()
+    modal.get_by_text("已放弃 1 项任务", exact=False).wait_for()
+    assert task in modal.inner_text()
+    modal.get_by_role("button", name="关闭").tap()
+    assert not page.get_by_role("button", name="核对结果").count()
+    assert page.get_by_role("button", name="批量放弃").is_visible()
+    assert page.evaluate("pendingBatch()") is None
+    assert writes == ["POST"] and reads == ["GET", "GET"]
+    assert [t["id"] for t in post("queue", "owner")] == [t["id"] for t in before if t["id"] != task]
+    print("Batch receipt passed: committed once, lost response, offline lookup, reload, GET recovery")
+    page.close()
+
+
 def check(base, team):
     def post(op, actor, **data):
         response = httpx.post(
@@ -1132,6 +1288,9 @@ def check(base, team):
         dependency_alerts(browser, base, team, post, errors, fault_id, fault["run"])
         exact_worker_batch(browser, base, team, post, errors)
         control_worker_batches(browser, base, team, post, errors)
+        batch_binding_change(browser, base, team, post, errors)
+        late_batch_preview(browser, base, team, post, errors)
+        batch_receipt(browser, base, team, post, errors)
         assert not errors, errors
         print(
             "Touch reorder, quota thresholds, freshness, weak review, decision age, reduced motion and Gantt lanes passed in Chromium emulation"
