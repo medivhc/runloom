@@ -50,7 +50,7 @@ python worker.py worker.json
 
 执行机启动时由 `command_policy.install(cfg)` 安装本地命令策略，适用于经 `adapter_io.py` 启动的普通适配器命令和 OpenCode 订阅/Go 评审 CLI；所有拒绝都发生在子进程启动前，阶段记录为 `BLOCKED`，诊断不包含被拒绝的命令参数。
 
-- **命令白名单**：worker.json 可配置 `command_allowlist`（可执行文件绝对路径或文件名，最多 64 项）。未配置时自动使用各 route 的 `command[0]`、`cli` 以及固定的 OpenCode CLI（`node_modules/.bin/opencode2`）。不在白名单内的命令不会启动。显式白名单需要列出全部会用到的可执行文件；配置了 `opencode-subscription` 等自定义 CLI 时请一并加入。
+- **命令白名单**：worker.json 可配置 `command_allowlist`（可执行文件绝对路径或文件名，最多 64 项）。未配置时自动使用各 route 的 `command[0]`、`cli` 以及固定的 OpenCode CLI（`node_modules/.bin/opencode2`）。不在白名单内的命令不会启动。显式白名单需要列出全部会用到的可执行文件；自动白名单还识别 `project_subscriptions` 的固定 CLI；显式白名单仍需一并加入 `opencode-subscription` / `opencode-project-subscription` CLI 路径。
 - **高风险拦截**：禁止 `sudo`、`su`、`doas`、`pkexec` 权限提升；禁止 `sh`/`bash`/`dash`/`zsh`/`ksh`/`ash`/`cmd`/`powershell`/`pwsh` 的 `-c`、`-lc`、`/c`、`-Command` 包装；拦截递归删除 `/`、`/*`、`~`、`$HOME`，`mkfs`/`dd` 写裸设备，`chmod 777 /`，`curl`/`wget` 管道执行，Fork 炸弹及关机/重启主机等参数模式。
 - **资源限额**：`command_limits` 支持 `cpu_seconds`（未设置时为调用超时 + 30 秒）、`memory_mb`（RLIMIT_AS）、`file_size_mb`（默认 512）、`open_files`（默认 8192）、`processes`（RLIMIT_NPROC）与 `core`（默认 `true` 关闭核心转储）。由 `policy_exec.py` 在 `exec` 前设置，整个适配器子进程树继承；宿主已有更严格的硬限时取较小值，实际墙钟超时和输出上限继续生效。
 - **边界**：只约束执行机拉起的适配器进程及其继承的资源上限，不解析模型 CLI 在自身沙箱内发起的命令，也不替代容器、独立系统用户、文件系统或网络隔离。非 Linux 主机不支持 `resource` 限额。受控执行不能替代负责人审批。
@@ -427,7 +427,32 @@ Agent 中心显示执行机上报的磁盘余量、一分钟负载、执行阶�
 
 ### 多文件执行
 
-参考 verify_project.py 的 setup 配置。将项目置于 public_review_projects 并在 project_edits 配置同名策略，限定完整 revision、files 允许列表、已安装的 Docker 镜像 sha256 ID 和仓库外的 regression 与 acceptance 脚本。脚本须独立，成功时最后一行输出 ACCEPTANCE_OK。相关阶段都选 go-project 适配器。仅允许同一语言的现有 Python 文件或 JS/MJS 文件，每轮每个文件至多一次局部替换。在断网只读容器中执行验证，生成证明摘要。禁止发送私有项目、敏感文件或凭据。脚本固定和容器限制不能代替源码审查。
+参考 verify_project.py 的 setup 配置。将项目置于 public_review_projects 并在 project_edits 配置同名策略，限定完整 revision、files 允许列表、已安装的 Docker 镜像 sha256 ID 和仓库外的 regression 与 acceptance 脚本。脚本须独立，成功时最后一行输出 ACCEPTANCE_OK。旧版独立 API 路线的相关阶段选 go-project 适配器；已有订阅可用下方新路线。仅允许同一语言的现有 Python 文件或 JS/MJS 文件，每轮每个文件至多一次局部替换。在断网只读容器中执行验证，生成证明摘要。禁止发送私有项目、敏感文件或凭据。脚本固定和容器限制不能代替源码审查。
+
+对于已有 OpenCode Go 订阅、希望避免独立 API 密钥的公开测试项目，改用以下显式配置（路径与版本须与可信执行机实际安装一致）：
+
+```json
+{
+  "project_subscriptions": {
+    "demo": {
+      "cli": "/absolute/path/to/opencode",
+      "version": "v2.5.1",
+      "developer": "opencode-go/deepseek-v4.1-flash",
+      "reviewer": "opencode-go/iceman-contributor-free"
+    }
+  },
+  "routes": {
+    "default": {"adapter": "opencode-project-subscription", "model": "opencode-go/deepseek-v4.1-flash"},
+    "review": {"adapter": "opencode-project-subscription", "model": "opencode-go/iceman-contributor-free"},
+    "re-verify": {"adapter": "opencode-project-subscription", "model": "opencode-go/iceman-contributor-free"},
+    "contract-review": {"adapter": "opencode-project-subscription", "model": "opencode-go/iceman-contributor-free"},
+    "product-review": {"adapter": "opencode-project-subscription", "model": "opencode-go/iceman-contributor-free"},
+    "evidence": {"adapter": "opencode-project-subscription", "model": "opencode-go/iceman-contributor-free"}
+  }
+}
+```
+
+上述只是路由示例，仍需完整的 `projects`、`project_edits`、`public_review_projects` 等现有配置。开发模型只能返回候选补丁，评审、复验与证据使用不同的订阅模型；同一受控项目的原有固定版本、可写文件范围、断网容器双套验收和审批不变。每次调用使用现成登录状态、精确 CLI 版本和模型标签，拒绝工具事件、敏感内容与 API key 回退；运行中变更订阅指纹或将老运行切换为新后端会阻塞。订阅调用可能消耗现有额度；不自动切换提供商。
 
 执行 `python verify_project.py --image sha256:完整镜像ID` 用临时项目和替身模型检查接线。仅在允许向外部模型发送公开示例时加 `--live`，由 OpenCode Go 执行价格预检与异构评审。示例项目测试不代表真实业务上线验收。
 
@@ -467,7 +492,7 @@ python verify_self_worker.py --image "$PYTHON_IMAGE_ID"
 
 1. 在服务端为 `worker:runloom` 配置独立令牌，重启使用相同版本的 API。项目设置里把 Runloom 指派给该身份。
 2. 准备独立目录，包含 `repo/` 完整克隆和 `policy.json`。下方示例里的提交、镜像、脚本和文件名需换成已核准的值。两个外部脚本必须不同，均按多文件执行约定检查。自研模式不接受公开脚本配置。
-3. 用进程管理器启动 `python self_worker.py /absolute/self-workspace`。同一目录只能有一个进程。首次启动需要空的或尚不存在的 `runs/`，之后使用同一路径恢复交付。进程退出后由管理器负责重启。
+3. 独立 API 的旧配置用进程管理器启动 `python self_worker.py /absolute/self-workspace`；已有 OpenCode Go 订阅建议显式添加 `--opencode-subscription /private/subscription-route.json`，文件仅含上方 `cli`、`version`、`developer`、`reviewer` 四项（不含凭据），由现成登录状态调用，不会回退独立 API。同一目录只能有一个进程。首次启动需要空的或尚不存在的 `runs/`，之后使用同一路径恢复交付。进程退出后由管理器负责重启。
 4. 在面板逐项核对任务、完整版本、文件和策略摘要，再点击“授权自研任务”。授权覆盖该任务的后续阶段，可能向 Go 发送源码、任务、知识、差异、报告及测试结果摘要。撤回会停止后续领取，已领取的阶段仍可交卷。阶段审批、归档、合并和发布各自独立。
 5. 策略变化后重启执行器以重新登记，旧授权失效。在途任务需要恢复原策略并由负责人重新授权。待交付结果不应手工清空。若更换项目或服务实例，使用新的空工作目录。
 

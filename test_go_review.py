@@ -255,3 +255,38 @@ def test_reject_ambiguous_nested_fields(text, monkeypatch):
     monkeypatch.setattr(g, "run", lambda *args: (text, "s1"))
     with pytest.raises(ValueError, match="Invalid Go report"):
         g.review("review", g.route, "", "")
+
+
+def test_subscription_text_uses_existing_cli_without_api_key(tmp_path, monkeypatch):
+    cli = tmp_path / "opencode"
+    cli.write_text("fixture")
+    model = "opencode-go/deepseek-v4.1-flash"
+    monkeypatch.setenv("RUNLOOM_GO_KEY", "fixture-not-forwarded")
+    monkeypatch.setenv("OPENCODE_GO", "fixture-not-forwarded")
+    monkeypatch.setattr(g, "credential", lambda: pytest.fail("API credential read"))
+    calls = []
+
+    def invoke(args, *, cwd, input, env, timeout):
+        calls.append((args, input))
+        assert cwd and timeout > 0
+        assert "RUNLOOM_GO_KEY" not in env and "OPENCODE_GO" not in env
+        assert json.loads(env["OPENCODE_CONFIG_CONTENT"]) == dict(
+            permission="deny", model=model, small_model=model
+        )
+        if args[-1] == "--version":
+            return SimpleNamespace(returncode=0, stdout="opencode v2.5.1")
+        assert "--standalone" in args and "--archived" in args
+        assert args[args.index("--agent") + 1] == "plan"
+        assert args[args.index("--model") + 1] == model
+        return SimpleNamespace(returncode=0, stdout=event('{"report":"ok","verdict":"PASS"}'))
+
+    monkeypatch.setattr(g.adapter_io, "run", invoke)
+    answer, session = g.subscription_text(model, "Public synthetic code", str(cli), "v2.5.1")
+    assert json.loads(answer)["verdict"] == "PASS" and session == "s1"
+    assert len(calls) == 2
+    with pytest.raises(ValueError, match="Unsafe subscription input"):
+        g.subscription_text(model, "token: fixture", str(cli), "v2.5.1")
+    assert len(calls) == 2
+    with pytest.raises(ValueError):
+        g.subscription_text("other/model", "Public synthetic code", str(cli), "v2.5.1")
+    assert len(calls) == 2

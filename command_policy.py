@@ -166,6 +166,14 @@ def install(config):
             cli = route.get("cli")
             if isinstance(cli, str) and cli:
                 discovered.add(cli)
+        subscriptions = config.get("project_subscriptions", {})
+        if not isinstance(subscriptions, dict):
+            raise ValueError("Invalid project subscription configuration")
+        if subscriptions:
+            from project_edit import subscription_configuration
+            for subscription in subscriptions.values():
+                pinned = subscription_configuration(subscription)
+                discovered.add(pinned["cli"])
         # The pinned OpenCode CLI is code-owned and used by go-review/subscription.
         import go_review
 

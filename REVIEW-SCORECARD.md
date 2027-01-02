@@ -1,6 +1,6 @@
 # 多维评审评分与改进反馈（协议 v1）
 
-依据 [产品愿景 v0.4](VISION.md)。评分是诊断信息与优化候选来源，不替代 `verdict`、TRIAGE、模型独立性、证据验收或负责人决策。以下是 #82/#83 已合入的源码接口，不表示已部署到试点。
+依据 [产品愿景 v0.4](VISION.md)。评分是诊断信息与优化候选来源，不替代 `verdict`、TRIAGE、模型独立性、证据验收或负责人决策。基础 #82/#83 已合入源码；本协议与项目订阅路由均不表示已部署到试点。
 
 ## 评分规范
 
@@ -19,7 +19,7 @@
 
 ## 接入现有流程
 
-- `review_scorecard.prompt()` 为通用命令、OpenCode 只读和已配置订阅评审路由提供同一字段说明。支持 contract-review、review、re-verify、product-review；适配器未返回评分时沿用原报告，而非补造评分。
+- `review_scorecard.prompt()` 为通用命令、OpenCode 只读、已配置订阅评审和 `opencode-project-subscription` 项目评审路由提供同一字段说明。支持 contract-review、review、re-verify、product-review；适配器未返回评分时沿用原报告，而非补造评分。
 - `POST /api/result` 可附 `review_scores: {version: 1, dimensions: {...}}`。服务端验证全部六维和证据字段，原报告、评分及其摘要与交卷记录同一事务保存。不合法直接 API 字段拒绝；模型的无效评分标记未计分，保留有效原 verdict。旧客户端可继续交卷。
 - 运行详情在已获授权的报告区显示分数、依据、原测量引用和下一步，未报告、无效、未知和不适用分开；弱评审标识保留。历史报告/分数摘要不一致时不提供有问题的评分。
 - `agent/inbox.review_gaps` 提供最多 20 条近期有效、按运行和评审阶段定位的低分或未验证线索，含评审者、模型、弱评审、评分标准版本、原报告摘要和具体建议。只读取有限的近期运行，损坏历史不阻塞巡检。
@@ -29,7 +29,7 @@
 
 ## 模型与验收边界
 
-现有 OpenCode Go 免费适配器保留原免费校验。订阅适配器 `opencode-subscription` 指定已登录的 OpenCode CLI、精确 CLI version、服务端已授权的 OpenCode Go model；不传新 API Key、不自动切换模型或购买服务，在临时目录使用 deny 权限并拒绝工具事件。仅限受授权的公开评审材料。Codex 通用命令路由保留同一评分协议，实际模型仍由授权路由决定。
+现有 OpenCode Go 免费适配器保留原免费校验。订阅适配器 `opencode-subscription` 指定已登录的 OpenCode CLI、精确 CLI version、服务端已授权的 OpenCode Go model；不传新 API Key、不自动切换模型或购买服务，在临时目录使用 deny 权限并拒绝工具事件。仅限受授权的公开评审材料。新增显式 `opencode-project-subscription` 路由让受控项目开发和独立评审复用同一现成订阅；开发与评审模型必须不同，固定住 CLI/版本/模型指纹，不得在一条运行中回退独立 API。生成候选补丁和独立执行机测试仍走原工作区/文件/容器门禁。评分只纳入四种原评审阶段，不用量化分数代替验收。Codex 通用命令路由保留同一评分协议，实际模型仍由授权路由决定。
 
 真实的合成评审调用：OpenCode Go 订阅 `opencode-go/deepseek-v4.1-flash`（CLI v2.5.1），严格回复 CHANGES_REQUESTED、TRIAGE open=1；目标/正确性 1，证据 2，维护性/安全/性能未知。输出有明确建议、无工具事件。真实回复的结构化内容用于 API 回放（不在 CI 调用模型）。既有真实模型回执与模拟/API/浏览器验证分开，完整 Linux worker 实时链、Codex 实时模型、真实产品改进效果仍待验证。
 
