@@ -1164,8 +1164,15 @@ def hidden_queue_moves(browser, base, team, post, errors):
     with page.expect_request(endpoint):
         row.get_by_role("button", name="上移").tap()
     page.wait_for_function("!!activeQueueMove()")
+    # The request event and the browser pending marker precede the Python
+    # interceptor's route.fetch() completion. Keep the response held, but
+    # wait for the actual server commit before exercising duplicate input.
+    deadline = time.monotonic() + 7
+    while not held and time.monotonic() < deadline:
+        page.wait_for_timeout(20)
+    assert len(held) == 1, (len(held), writes)
     row.get_by_role("button", name="上移").tap()
-    assert len(held) == 1 and writes == [endpoint] * 4
+    assert len(held) == 1 and writes == [endpoint] * 4, (len(held), writes)
     route, reply = held[0]
     assert reply.status == 200
     route.abort()
