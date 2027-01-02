@@ -23,6 +23,8 @@ def init(q):
         unique(base,fingerprint))""")
     q("create index if not exists product_revisions_project on product_revisions(project)")
     q("create index if not exists product_proposals_project_base on product_proposals(project,base)")
+    q("""create index if not exists product_proposals_project_result
+         on product_proposals(project,kind,status,result)""")
     q("""create table if not exists product_requirements(
         project text not null, key text not null, text text not null,
         active integer not null, source_revision text,
@@ -32,6 +34,9 @@ def init(q):
         project text not null, requirement text not null, kind text not null,
         ref text not null, actor text not null, created text not null,
         primary key(project,requirement,kind,ref))""")
+    q("""create table if not exists product_requirement_history_migrations(
+        project text primary key, status text not null, updated text not null)""")
+    backfill_requirement_history(q)
 
 
 def text_ok(value, limit):
@@ -90,6 +95,102 @@ def requirement_key(text):
     return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()[:12]
 
 
+HISTORY_REVISION_LIMIT = 2048
+HISTORY_ANCHOR_LIMIT = 100_000
+
+
+def _history_snapshot(q, project, current):
+    """Recover only anchors and uniquely approved goals in the verified lineage."""
+    approved_count = q(
+        """select count(*) from product_proposals
+           where project=? and kind='goal' and status='approved'""", (project,),
+    ).fetchone()[0]
+    if approved_count > HISTORY_ANCHOR_LIMIT:
+        return "history_limit", {}, []
+    proposals = q(
+        """with unique_goals as (
+               select result from product_proposals
+               where project=? and kind='goal' and status='approved'
+               group by result having count(*)=1
+           )
+           select p.base,p.target,p.result,p.reviewer,p.resolved
+           from product_proposals p join unique_goals u on u.result=p.result
+             join goals g on g.id=p.result and g.project=p.project
+           where p.project=? and p.kind='goal' and p.status='approved'
+             and p.reviewer is not null and p.resolved is not null""",
+        (project, project),
+    ).fetchall()
+    by_revision = {}
+    for proposal in proposals:
+        by_revision.setdefault(proposal["base"], []).append(proposal)
+    rows, links, seen = {}, [], set()
+    revision_id = current
+    while revision_id is not None:
+        if revision_id in seen:
+            return "invalid_history", {}, []
+        if len(seen) >= HISTORY_REVISION_LIMIT:
+            return "history_limit", {}, []
+        seen.add(revision_id)
+        row = q(
+            """select id,parent,document,digest,created from product_revisions
+               where project=? and id=?""", (project, revision_id),
+        ).fetchone()
+        if not row or not text_ok(row["document"], 65536):
+            return "invalid_history", {}, []
+        try:
+            digest = hashlib.sha256(row["document"].encode()).hexdigest()
+        except UnicodeError:
+            return "invalid_history", {}, []
+        if digest != row["digest"]:
+            return "invalid_history", {}, []
+        anchors = dict(extract_requirements(row["document"]))
+        for key, text in anchors.items():
+            if key not in rows:
+                if len(rows) >= HISTORY_ANCHOR_LIMIT:
+                    return "history_limit", {}, []
+                rows[key] = [
+                    project, key, text, int(revision_id == current),
+                    revision_id, row["created"], row["created"],
+                ]
+            elif rows[key][2] != text:
+                return "invalid_history", {}, []
+            else:
+                # Traversing backward retains the latest exact source revision,
+                # and recovers the earliest known creation time.
+                rows[key][5] = row["created"]
+        for proposal in by_revision.get(revision_id, ()):
+            target = proposal["target"]
+            if not isinstance(target, str) or not proposal["reviewer"] or not proposal["resolved"]:
+                continue
+            key = requirement_key(target)
+            if anchors.get(key) == " ".join(target.split()):
+                links.append((project, key, "goal", proposal["result"],
+                              proposal["reviewer"], proposal["resolved"]))
+        revision_id = row["parent"]
+    return "complete", rows, links
+
+
+def backfill_requirement_history(q):
+    """One transaction at startup; no writes during coverage queries."""
+    heads = q(
+        """select h.project,h.revision from product_heads h
+           left join product_requirement_history_migrations m
+             on m.project=h.project
+           where m.status is null or m.status!='complete'"""
+    ).fetchall()
+    for head_row in heads:
+        project = head_row["project"]
+        status, rows, links = _history_snapshot(q, project, head_row["revision"])
+        if status == "complete":
+            for row in rows.values():
+                q("insert or ignore into product_requirements values(?,?,?,?,?,?,?)", row)
+            for link in links:
+                q("insert or ignore into product_requirement_links values(?,?,?,?,?,?)", link)
+        q("""insert into product_requirement_history_migrations values(?,?,?)
+             on conflict(project) do update set status=excluded.status,updated=excluded.updated""",
+          (project, status, now()))
+
+
 def _sync_requirements(q, project, revision, doc):
     stamp = now()
     current = dict(extract_requirements(doc))
@@ -142,6 +243,9 @@ def revise(q, actor, project, base, doc):
     q("insert into product_heads values(?,?) on conflict(project) do update set revision=excluded.revision",
       (project, key))
     _sync_requirements(q, project, key, doc)
+    if base is None:
+        q("insert or ignore into product_requirement_history_migrations values(?,?,?)",
+          (project, "complete", now()))
     audit(q, actor, "产品文档版本", key)
     return key
 
@@ -249,13 +353,15 @@ def coverage(q, project, actor):
                     # A manual link is context, not proof that a different
                     # approved goal delivered this exact requirement.
                     approved = q(
-                        """select target from product_proposals where project=?
-                           and kind='goal' and status='approved' and result=?
-                           and reviewer is not null and resolved is not null""",
+                        """select target,reviewer,resolved from product_proposals where project=?
+                           and kind='goal' and status='approved' and result=?""",
                         (project, goal["id"]),
                     ).fetchall()
-                    item["binding"] = "approved_proposal" if any(
-                        requirement_key(p["target"]) == row["key"] for p in approved
+                    item["binding"] = "approved_proposal" if (
+                        len(approved) == 1 and approved[0]["reviewer"] and approved[0]["resolved"]
+                        and isinstance(approved[0]["target"], str)
+                        and requirement_key(approved[0]["target"]) == row["key"]
+                        and " ".join(approved[0]["target"].split()) == row["text"]
                     ) else "manual_reference"
                     if (
                         not active
@@ -292,8 +398,12 @@ def coverage(q, project, actor):
             key=row["key"], text=row["text"], active=active,
             state=state, links=links,
         ))
+    migration = q(
+        "select status from product_requirement_history_migrations where project=?", (project,)
+    ).fetchone()
     return dict(
         project=project, revision=current,
+        history_status=migration["status"] if migration else "not_initialized",
         summary=summary, requirements=requirements,
         stale_tasks=list(stale_tasks.values()),
         stale_goals=list(stale_goals.values()),
