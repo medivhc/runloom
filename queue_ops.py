@@ -1,12 +1,33 @@
-"""Queue writes run in the caller's transaction after role authorization."""
+"""Queue operations run in the caller's transaction after role authorization."""
 
 import json
+import re
 import time
 from typing import Callable
 from fastapi import HTTPException
 
 import evolution
 from evolution import check, now, uid
+
+
+BATCH_TTL = 300
+
+
+def batch_status(q: Callable, actor: str, ticket: str | None) -> dict:
+    check(re.fullmatch("[0-9a-f]{24}", ticket or ""), "需要有效清单编号", 422)
+    order = q(
+        "select created,confirmed,items from batches where id=? and actor=?",
+        (ticket, actor),
+    ).fetchone()
+    check(order, "找不到该清单", 404)
+    # A task may have been dropped by another batch. Only this transaction counts.
+    status = "unconfirmed"
+    if order["confirmed"]:
+        status = "confirmed"
+    elif time.time() - order["created"] > BATCH_TTL:
+        status = "expired"
+    return dict(actor=actor, ticket=ticket, status=status, confirmed_at=order["confirmed"],
+                ids=[t["id"] for t in json.loads(order["items"])])
 
 
 def batch(
@@ -82,7 +103,7 @@ def batch(
     ).fetchone()
     check(order, "清单无效或已使用")
     check(
-        10 <= time.time() - order["created"] <= 300,
+        10 <= time.time() - order["created"] <= BATCH_TTL,
         "请等待 10 秒，超过 5 分钟需要重新预览",
     )
     items = json.loads(order["items"])

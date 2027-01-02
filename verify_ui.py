@@ -915,6 +915,65 @@ def late_batch_preview(browser, base, team, post, errors):
     print("Late batch preview passed: old reply ignored, second selection and queue preserved")
 
 
+def batch_receipt(browser, base, team, post, errors):
+    post("tasks", "owner", title="保留", project="receipt", grade="S", eta=1)
+    task = post("tasks", "owner", title="核对订单", project="receipt", grade="S", eta=1)
+    before = post("queue", "owner")
+    page = browser.new_page(viewport={"width": 390, "height": 900}, has_touch=True)
+    page.set_default_timeout(7000)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    writes, reads, committed = [], [], []
+    confirm = base + "/api/batch/confirm"
+    status = base + "/api/batch/status"
+
+    def track(request):
+        if request.url == confirm:
+            writes.append(request.method)
+        if request.url.startswith(status):
+            assert request.url == status
+            reads.append(request.method)
+
+    def lose_response(route):
+        committed.append(route.fetch().status)
+        route.abort()
+
+    page.on("request", track)
+    page.route(confirm, lose_response, times=1)
+    page.route(status, lambda route: route.abort(), times=1)
+    page.goto(base)
+    page.fill("#auth input", team["owner"])
+    page.tap("#auth button")
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(1)")
+    page.wait_for_function("!state.history_page")
+    page.fill("#search", task)
+    page.get_by_role("button", name="批量放弃").tap()
+    page.locator("[name=dropItem]").check()
+    page.get_by_role("button", name="核对清单").tap()
+    page.locator("#confirmBatch").tap(timeout=17000)
+    modal = page.locator("#modal")
+    modal.get_by_role("button", name="重新核对").wait_for()
+    assert "无法核实" in modal.inner_text() and not page.locator("#confirmBatch").count()
+    assert modal.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert committed == [200]
+    page.reload()
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(1)")
+    page.wait_for_function("!state.history_page")
+    assert not page.get_by_role("button", name="批量放弃").count()
+    page.get_by_role("button", name="核对结果").tap()
+    modal.get_by_text("已放弃 1 项任务", exact=False).wait_for()
+    assert task in modal.inner_text()
+    modal.get_by_role("button", name="关闭").tap()
+    assert not page.get_by_role("button", name="核对结果").count()
+    assert page.get_by_role("button", name="批量放弃").is_visible()
+    assert page.evaluate("pendingBatch()") is None
+    assert writes == ["POST"] and reads == ["GET", "GET"]
+    assert [t["id"] for t in post("queue", "owner")] == [t["id"] for t in before if t["id"] != task]
+    print("Batch receipt passed: committed once, lost response, offline lookup, reload, GET recovery")
+    page.close()
+
+
 def check(base, team):
     def post(op, actor, **data):
         response = httpx.post(
@@ -1217,6 +1276,7 @@ def check(base, team):
         control_worker_batches(browser, base, team, post, errors)
         batch_binding_change(browser, base, team, post, errors)
         late_batch_preview(browser, base, team, post, errors)
+        batch_receipt(browser, base, team, post, errors)
         assert not errors, errors
         print(
             "Touch reorder, quota thresholds, freshness, weak review, decision age, reduced motion and Gantt lanes passed in Chromium emulation"
