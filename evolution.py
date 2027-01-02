@@ -36,7 +36,12 @@ def now():
 
 
 def uid():
-    return uuid.uuid4().hex[:12]
+    # clean() rejects 11+ digit runs as phone numbers, so an all-numeric
+    # 12-character hex ID would be unusable everywhere it is validated.
+    while True:
+        key = uuid.uuid4().hex[:12]
+        if not key.isdigit():
+            return key
 
 
 def check(ok, detail="状态已变化，请刷新", code=409):

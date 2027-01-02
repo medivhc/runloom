@@ -58,3 +58,9 @@
 - 保持现场边界：真实 Codex 路由、真实外部评审模型、真实多主机与生产 TLS/连续 24-72 小时观测仍需现场验收，不以离线演练冒充真实运营效果。
 
 - Self-loop delivery now requires the approved product goal proposal, its exact intent revision and derived goal to match; unrelated accepted goals and ambiguous multiple goals cannot count as delivery. Gap links must include the approved proposal; additional evidence may be linked separately.
+
+## 2027-01-03 · 产品需求覆盖与过时任务视图
+
+- `product_model.py` 增加稳定需求锚点（按归一化内容哈希）、需求-目标关联表与 `product/coverage`：返回当前版本每条需求的覆盖状态、关联目标/任务完成数/已核验最终证据数，以及 `accepted`/`in_progress`/`uncovered`/`stale`/`retired` 汇总和文档变更后遗留的过时目标/任务。
+- 批准 `goal` 提议自动关联需求；负责人或成员可用 `product/link` 为已有目标补链。文档修改不自动取消既有任务，过时项留给负责人按现有决策流程核查；协调者 MCP 增加只读 `product_coverage`，可发现缺口后通过 `product_propose` 提议。
+- 新增 `test_product_coverage.py` 覆盖需求提取、目标审批自动关联、任务排队、文档修订后过时目标/任务识别与权限；`verify_vision.py` 全链路增加覆盖断言（已验收需求 `verified=1`）。README、VISION、GOAL-TRACKING 同步；真实项目覆盖效果仍需现场运行证据，离线视图不代表自动架构设计或已验证 ROI。

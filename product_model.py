@@ -23,6 +23,15 @@ def init(q):
         unique(base,fingerprint))""")
     q("create index if not exists product_revisions_project on product_revisions(project)")
     q("create index if not exists product_proposals_project_base on product_proposals(project,base)")
+    q("""create table if not exists product_requirements(
+        project text not null, key text not null, text text not null,
+        active integer not null, source_revision text,
+        created text not null, updated text not null,
+        primary key(project,key))""")
+    q("""create table if not exists product_requirement_links(
+        project text not null, requirement text not null, kind text not null,
+        ref text not null, actor text not null, created text not null,
+        primary key(project,requirement,kind,ref))""")
 
 
 def text_ok(value, limit):
@@ -32,6 +41,66 @@ def text_ok(value, limit):
         and all(c.isprintable() or c in ("\n", "\t", "\r") for c in value)
         and not SENSITIVE.search(value)
     )
+
+
+def extract_requirements(doc):
+    """Extract stable requirement anchors from bullet or plain body lines.
+
+    Keys are content hashes of whitespace-normalized text, so rewording
+    creates a new requirement while unrelated document edits keep old links.
+    """
+    items, seen = [], set()
+    for raw in doc.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("```"):
+            continue
+        if line[:2] in ("- ", "* ", "+ "):
+            line = line[2:].strip()
+        elif len(line) > 2 and line[0].isdigit() and line[1:2] in (".", ")"):
+            line = line[2:].strip()
+        text = " ".join(line.split())
+        if not text:
+            continue
+        key = hashlib.sha256(text.encode()).hexdigest()[:12]
+        if key in seen:
+            continue
+        seen.add(key)
+        items.append((key, text))
+    return items
+
+
+def requirement_key(text):
+    return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()[:12]
+
+
+def _sync_requirements(q, project, revision, doc):
+    stamp = now()
+    current = dict(extract_requirements(doc))
+    for key, text in current.items():
+        row = q(
+            "select key from product_requirements where project=? and key=?",
+            (project, key),
+        ).fetchone()
+        if row:
+            q(
+                """update product_requirements set text=?,active=1,
+                   source_revision=?,updated=? where project=? and key=?""",
+                (text, revision, stamp, project, key),
+            )
+        else:
+            q(
+                "insert into product_requirements values(?,?,?,?,?,?,?)",
+                (project, key, text, 1, revision, stamp, stamp),
+            )
+    for row in q(
+        "select key from product_requirements where project=? and active=1",
+        (project,),
+    ).fetchall():
+        if row["key"] not in current:
+            q(
+                "update product_requirements set active=0,updated=? where project=? and key=?",
+                (stamp, project, row["key"]),
+            )
 
 
 def head(q, project):
@@ -55,6 +124,7 @@ def revise(q, actor, project, base, doc):
       (key, project, base, hashlib.sha256(doc.encode()).hexdigest(), doc, actor, now()))
     q("insert into product_heads values(?,?) on conflict(project) do update set revision=excluded.revision",
       (project, key))
+    _sync_requirements(q, project, key, doc)
     audit(q, actor, "产品文档版本", key)
     return key
 
@@ -72,6 +142,145 @@ def patched(doc, kind, target, replacement):
     else:
         check(text_ok(replacement, 8192) and target != replacement, "新内容无效", 422)
     return doc.replace(target, replacement, 1)
+
+
+def _goal_evidence(q, goal):
+    plan = json.loads(goal["plan"] or "[]")
+    tasks = []
+    done = verified = 0
+    for step in plan:
+        task_id = step.get("task")
+        if not task_id:
+            continue
+        task = q(
+            "select id,title,status,run from tasks where id=?", (task_id,)
+        ).fetchone()
+        if not task:
+            continue
+        tasks.append(dict(
+            id=task["id"], title=task["title"], status=task["status"],
+        ))
+        if task["status"] == "done" and task["run"]:
+            done += 1
+            run = q("select history from runs where id=?", (task["run"],)).fetchone()
+            history = json.loads(run["history"] or "[]") if run else []
+            if history:
+                last = history[-1]
+                capture = q(
+                    "select phase,signal,digest from captures where run=? and n=?",
+                    (task["run"], len(history)),
+                ).fetchone()
+                if (
+                    capture and capture["phase"] == "evidence"
+                    and last.get("phase") == "evidence"
+                    and capture["signal"] in ("PASS", "LESSON")
+                    and hashlib.sha256(last.get("report", "").encode()).hexdigest()
+                    == capture["digest"]
+                ):
+                    verified += 1
+    return dict(
+        status=goal["status"], tasks=tasks, total=len(tasks), done=done,
+        verified=verified,
+        accepted=goal["status"] == "accepted"
+        and bool(plan) and len(tasks) == len(plan) == done == verified
+        and bool(q("select 1 from goal_acceptance where goal=?", (goal["id"],)).fetchone()),
+    )
+
+
+def coverage(q, project, actor):
+    role = project_access.role(q, actor, project)
+    check(role in ("owner", "member", "coordinator"), "无权访问该项目", 403)
+    current = head(q, project)
+    doc = revision(q, project, current)["document"] if current else ""
+    extracted = dict(extract_requirements(doc))
+    rows = [dict(r) for r in q(
+        "select * from product_requirements where project=? order by rowid",
+        (project,),
+    )]
+    known = {r["key"] for r in rows}
+    for key, text in extracted.items():
+        if key not in known:
+            rows.append(dict(
+                project=project, key=key, text=text, active=1,
+                source_revision=current, created=None, updated=None,
+            ))
+    requirements = []
+    stale_goals, stale_tasks = {}, {}
+    summary = dict(
+        total=0, active=0, accepted=0, in_progress=0,
+        uncovered=0, stale=0, retired=0,
+    )
+    for row in rows:
+        active = row["active"] == 1 and row["key"] in extracted
+        links = []
+        for link in q(
+            """select kind,ref from product_requirement_links
+               where project=? and requirement=? order by rowid""",
+            (project, row["key"]),
+        ):
+            item = dict(kind=link["kind"], ref=link["ref"])
+            if link["kind"] == "goal":
+                goal = q(
+                    """select id,project,goal,status,plan,created from goals
+                       where id=?""",
+                    (link["ref"],),
+                ).fetchone()
+                if goal and goal["project"] == project:
+                    summary_goal = _goal_evidence(q, goal)
+                    item["goal"] = summary_goal
+                    item["status"] = goal["status"]
+                    # A manual link is context, not proof that a different
+                    # approved goal delivered this exact requirement.
+                    approved = q(
+                        """select target from product_proposals where project=?
+                           and kind='goal' and status='approved' and result=?
+                           and reviewer is not null and resolved is not null""",
+                        (project, goal["id"]),
+                    ).fetchall()
+                    item["binding"] = "approved_proposal" if any(
+                        requirement_key(p["target"]) == row["key"] for p in approved
+                    ) else "manual_reference"
+                    if (
+                        not active
+                        and goal["status"] not in ("accepted", "rejected", "dropped")
+                    ):
+                        stale_goals[goal["id"]] = dict(
+                            id=goal["id"], goal=goal["goal"], status=goal["status"],
+                            requirement=row["key"], text=row["text"],
+                        )
+                    for task in summary_goal["tasks"]:
+                        if not active and task["status"] not in ("done", "dropped"):
+                            stale_tasks[task["id"]] = dict(
+                                id=task["id"], title=task["title"],
+                                status=task["status"], goal=goal["id"],
+                                requirement=row["key"], text=row["text"],
+                            )
+            links.append(item)
+        goals = [x["goal"] for x in links if x.get("goal")]
+        if not active:
+            state = "stale" if goals else "retired"
+        elif any(x["goal"]["accepted"] for x in links
+                 if x.get("binding") == "approved_proposal"):
+            state = "accepted"
+        elif any(x["goal"]["status"] not in ("rejected", "dropped", "accepted")
+                 for x in links if x.get("binding") == "approved_proposal"):
+            state = "in_progress"
+        else:
+            state = "uncovered"
+        summary["total"] += 1
+        if active:
+            summary["active"] += 1
+        summary[state] += 1
+        requirements.append(dict(
+            key=row["key"], text=row["text"], active=active,
+            state=state, links=links,
+        ))
+    return dict(
+        project=project, revision=current,
+        summary=summary, requirements=requirements,
+        stale_tasks=list(stale_tasks.values()),
+        stale_goals=list(stale_goals.values()),
+    )
 
 
 def handle(q, actor, op, b):
@@ -120,6 +329,38 @@ def handle(q, actor, op, b):
                where p.project=? and p.base=? order by p.rowid desc limit 100""",
             (project, key))]
         return dict(current=current, revision=doc, history=history, proposals=proposals)
+    if op == "product/coverage":
+        check(set(b) <= {"project"}, "覆盖查询不接受额外字段", 422)
+        return coverage(q, project, actor)
+    if op == "product/link":
+        check(role in ("owner", "member"), "仅负责人或成员可关联目标", 403)
+        req, goal_id = b.get("requirement"), b.get("goal")
+        check(isinstance(req, str) and isinstance(goal_id, str), "关联参数无效", 422)
+        req_row = q(
+            "select key from product_requirements where project=? and key=?",
+            (project, req),
+        ).fetchone()
+        if not req_row and current:
+            doc = revision(q, project, current)["document"]
+            matched = next(
+                ((k, t) for k, t in extract_requirements(doc) if k == req), None
+            )
+            if matched:
+                stamp = now()
+                q(
+                    "insert or ignore into product_requirements values(?,?,?,?,?,?,?)",
+                    (project, req, matched[1], 1, current, stamp, stamp),
+                )
+                req_row = req
+        check(req_row, "需求锚点不存在", 422)
+        goal = q("select id,project from goals where id=?", (goal_id,)).fetchone()
+        check(goal and goal["project"] == project, "目标不属于该项目", 409)
+        q(
+            "insert or ignore into product_requirement_links values(?,?,?,?,?,?)",
+            (project, req, "goal", goal_id, actor, now()),
+        )
+        audit(q, actor, "关联需求与目标", req + "/" + goal_id)
+        return True
     if op == "product/revise":
         check(role == "owner", "仅负责人可修改产品意图", 403)
         check("base" in b and (b["base"] is None or isinstance(b["base"], str)), "须指定基础版本", 422)
@@ -168,6 +409,30 @@ def handle(q, actor, op, b):
                     external=False,
                     goal=f"产品版本 {current} · 原文：{source} · 验收目标：{row['replacement']}",
                 ))
+                req_key = requirement_key(row["target"])
+                text = " ".join(row["target"].split())
+                active = int(any(k == req_key for k, _ in extract_requirements(doc)))
+                stamp = now()
+                known_req = q(
+                    "select key from product_requirements where project=? and key=?",
+                    (project, req_key),
+                ).fetchone()
+                if known_req:
+                    q(
+                        """update product_requirements set active=?,updated=?
+                           where project=? and key=?""",
+                        (active, stamp, project, req_key),
+                    )
+                else:
+                    q(
+                        "insert into product_requirements values(?,?,?,?,?,?,?)",
+                        (project, req_key, text, active, current, stamp, stamp),
+                    )
+                q(
+                    """insert or ignore into product_requirement_links
+                       values(?,?,?,?,?,?)""",
+                    (project, req_key, "goal", result, actor, stamp),
+                )
             else:
                 result = revise(q, actor, project, current, new)
         q("update product_proposals set status=?,result=?,reviewer=?,resolved=? where id=?",
