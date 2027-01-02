@@ -62,7 +62,7 @@ def digest(body):
     ).hexdigest()
 
 
-def send(path, url, files, call):
+def send(path, url, files, call, *, on_pending=None):
     packet = json.loads(path.read_bytes())
     body = packet["body"]
     if (
@@ -71,6 +71,12 @@ def send(path, url, files, call):
         or packet["phase"] not in files
     ):
         raise ValueError("Pending result scope mismatch")
+    if on_pending is not None:
+        # Restart recovery may renew only an explicitly scoped original lease.
+        run, lease = body.get("run"), body.get("lease")
+        if run != path.parent.name or not isinstance(lease, str) or not lease:
+            raise ValueError("Pending result lease missing or invalid")
+        on_pending(dict(run=run, lease=lease))
     for delay in (1, 2, 4, 8, None):
         try:
             ack = call("result", body)

@@ -478,13 +478,17 @@ def capabilities(config):
     )
 
 
+def heartbeat_once(payload, lease):
+    try:
+        call("heartbeat", dict(payload, metrics=monitoring.snapshot(), **lease))
+    except (OSError, ValueError) as exc:
+        print("heartbeat failed:", type(exc).__name__, file=sys.stderr, flush=True)
+
+
 def monitor(stop, payload, active):
     interval = max(1, int(os.getenv("RUNLOOM_HEARTBEAT_INTERVAL", "10")))
     while not stop.wait(interval):
-        try:
-            call("heartbeat", dict(payload, metrics=monitoring.snapshot(), **active[0]))
-        except (OSError, ValueError) as exc:
-            print("heartbeat failed:", type(exc).__name__, file=sys.stderr, flush=True)
+        heartbeat_once(payload, active[0])
 
 
 def serve():
@@ -496,8 +500,17 @@ def serve():
     threading.Thread(target=monitor, args=(stop, payload, active), daemon=True).start()
     try:
         url = cfg.get("url", "")
+        def recover_lease(lease):
+            # Register before sending, including when a lost response requires
+            # the existing retry schedule. The center fences stale leases.
+            active[0] = lease
+            heartbeat_once(payload, lease)
+
         for pending in Path("runs").glob("*/pending.json"):
-            delivery.send(pending, url, files, call)
+            try:
+                delivery.send(pending, url, files, call, on_pending=recover_lease)
+            finally:
+                active[0] = {}
         while True:
             try:
                 job = call(

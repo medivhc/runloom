@@ -1,6 +1,9 @@
 """Test fencing with virtual elapsed time; no production clock changes."""
 
 import importlib.util
+import json
+import urllib.error
+from types import SimpleNamespace
 import sqlite3
 import time
 from pathlib import Path
@@ -8,6 +11,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+import delivery
 import worker
 
 INFO = dict(projects=["core"], routes={"default": "dev", "review": "review"})
@@ -260,3 +264,95 @@ def test_unsupported_next_stage_requests_capability_change(api):
     api("heartbeat", **INFO)
     api(resolve, "owner", choice="approve")
     assert claim(api)["phase"] == "review"
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_restart_recovery_renews_only_original_live_lease(api, tmp_path, monkeypatch, stale):
+    monkeypatch.chdir(tmp_path)
+    api("heartbeat", **INFO)
+    job = claim(api)
+    root = tmp_path / "runs" / job["run"]
+    root.mkdir(parents=True)
+    result = dict(
+        **proof(job), model="dev", session="dev-1", verdict="PASS", report="fixture"
+    )
+    pending = delivery.stage(root, job, result, "local")
+    original = json.loads(pending.read_bytes())["body"]
+    if stale:
+        elapse(tmp_path, 31)
+        api("heartbeat", "worker:backup", **INFO)
+        backup = claim(api, "worker:backup")
+        assert backup["run"] == job["run"] and backup["lease"] != job["lease"]
+    else:
+        elapse(tmp_path, 25)
+
+    monkeypatch.setattr(worker, "cfg", dict(
+        url="local", projects={"core": "."}, routes={"default": {"model": "dev"}}
+    ), raising=False)
+    monkeypatch.setattr(worker, "execute", lambda *_: pytest.fail("re-executed phase"))
+    monkeypatch.setattr(delivery.time, "sleep", lambda _: None)
+    seen, active = [], []
+
+    class Monitor:
+        def __init__(self, *, target, args, daemon):
+            active.append(args[2])
+
+        def start(self):
+            pass  # The immediate renewal and monitored identity are deterministic.
+
+    monkeypatch.setattr(worker, "threading", SimpleNamespace(
+        Thread=Monitor, Event=worker.threading.Event
+    ))
+
+    def post(op, body):
+        if op == "claim":
+            assert active[0][0] == {}
+            raise StopIteration
+        if op == "heartbeat" and "lease" in body:
+            assert {k: body[k] for k in ("run", "lease")} == proof(job)
+            assert active[0][0] == proof(job)
+            response = api(op, code=409 if stale else 200, **body)
+            if stale:
+                raise urllib.error.HTTPError("local", 409, "stale", {}, None)
+            return response
+        if op == "result":
+            assert active[0][0] == proof(job) and original == body
+            seen.append(body)
+            if stale:
+                api(op, code=409, **body)
+                raise urllib.error.HTTPError("local", 409, "stale", {}, None)
+            if len(seen) == 1:
+                elapse(tmp_path, 10)  # Without renewal the original lease has expired.
+                return None  # Uncertain response; same packet is retried.
+        return api(op, **body)
+
+    monkeypatch.setattr(worker, "call", post)
+    with pytest.raises(StopIteration):
+        worker.serve()
+    assert not pending.exists() and active[0][0] == {}
+    state = api("state", "owner")
+    if stale:
+        assert len(seen) == 1
+        (receipt,) = root.glob("unconfirmed-*.json")
+        assert json.loads(receipt.read_bytes())["body"] == original
+        assert state["runs"][0]["history"] == []
+        api("result", "worker:backup", **proof(backup), model="dev",
+            session="backup", verdict="PASS", report="backup fixture")
+    else:
+        assert len(seen) == 2 and seen[0] == seen[1]
+        assert len(state["runs"][0]["history"]) == 1
+        assert state["runs"][0]["phase"] == "review"
+
+
+def test_pending_recovery_scope_validated_before_callback(tmp_path):
+    root = tmp_path / "run"
+    root.mkdir()
+    pending = delivery.stage(root, {"phase": "develop"}, {
+        "run": "other", "lease": "token", "verdict": "PASS", "report": "fixture"
+    }, "local")
+    original = pending.read_bytes()
+    with pytest.raises(ValueError, match="scope mismatch"):
+        delivery.send(pending, "local", worker.files,
+                      lambda *_: pytest.fail("sent result"),
+                      on_pending=lambda *_: pytest.fail("renewed foreign lease"))
+    assert pending.read_bytes() == original
