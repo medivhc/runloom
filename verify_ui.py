@@ -865,6 +865,56 @@ def batch_binding_change(browser, base, team, post, errors):
     page.close()
 
 
+def late_batch_preview(browser, base, team, post, errors):
+    ids = [post("tasks", "owner", project="preview-delay", grade="S", eta=1, title=title)
+           for title in ("first preview", "second preview")]
+    before = post("queue", "owner")
+    page = browser.new_page()
+    page.set_default_timeout(7000)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(base)
+    page.fill("#auth input", team["owner"])
+    page.click("#auth button")
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(1)")
+    page.wait_for_function("!state.history_page")
+    endpoint = base + "/api/batch/preview"
+    held = []
+    page.route(endpoint, lambda route: held.append((route, route.fetch())), times=1)
+    button = page.get_by_role("button", name="核对清单")
+    option = page.locator("#modal [name=dropItem]")
+
+    def select(task):
+        page.fill("#search", task)
+        page.get_by_role("button", name="批量放弃").click()
+        assert option.input_value() == task
+        option.check()
+
+    select(ids[0])
+    with page.expect_request(endpoint) as request:
+        button.click()
+    assert request.value.post_data_json == {"ids": ids[:1]}
+    assert button.is_disabled() and option.is_disabled()
+    page.keyboard.press("Escape")
+    select(ids[1])
+    route, reply = held.pop()
+    with page.expect_response(endpoint) as delayed:
+        route.fulfill(response=reply)
+    assert [item["id"] for item in delayed.value.json()["items"]] == ids[:1]
+    page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    assert option.input_value() == ids[1] and option.is_checked()
+    assert button.is_enabled() and not page.locator("#confirmBatch").count()
+    with page.expect_response(endpoint) as current:
+        button.click()
+    assert current.value.request.post_data_json == {"ids": ids[1:]}
+    page.locator("#confirmBatch").wait_for()
+    assert ids[1] in page.locator("#modal").inner_text() and ids[0] not in page.locator("#modal").inner_text()
+    page.keyboard.press("Escape")
+    assert post("queue", "owner") == before
+    page.close()
+    print("Late batch preview passed: old reply ignored, second selection and queue preserved")
+
+
 def check(base, team):
     def post(op, actor, **data):
         response = httpx.post(
@@ -1166,6 +1216,7 @@ def check(base, team):
         exact_worker_batch(browser, base, team, post, errors)
         control_worker_batches(browser, base, team, post, errors)
         batch_binding_change(browser, base, team, post, errors)
+        late_batch_preview(browser, base, team, post, errors)
         assert not errors, errors
         print(
             "Touch reorder, quota thresholds, freshness, weak review, decision age, reduced motion and Gantt lanes passed in Chromium emulation"

@@ -184,36 +184,49 @@ function batchConflict(message) {
     <button class=main onclick="modal.close(); load()">刷新队列</button>`);
 }
 
+// All dialogs share one element. A later show() replaces the original button.
+function batchDialogActive(button) {
+  return button.isConnected && $("modal").open;
+}
+
 async function previewBatch(button, worker, scope) {
-  const ids = Array.from(
-    document.querySelectorAll("[name=dropItem]:checked"),
-    (x) => x.value,
-  );
+  if (button.disabled || !batchDialogActive(button)) return;
+  const options = Array.from($("modal").querySelectorAll("[name=dropItem]"));
+  const ids = options.filter(x => x.checked).map(x => x.value);
+  button.disabled = true;
+  for (const option of options) option.disabled = true;
   try {
     const reply = await api("batch/preview", { ids, worker });
+    if (!batchDialogActive(button)) return;
     if (reply.worker !== worker) return batchConflict("无法核实执行机范围，请刷新后重试。");
     show(
       `<h3>确认放弃 ${reply.items.length} 项任务</h3>${scope}${reply.items.map((t) => `<p>${esc(t.id)} · ${esc(t.project)} · ${esc(t.title)}</p>`).join("")}<p>确认后将从队列移除，清单 5 分钟内有效。</p><button disabled id=confirmBatch>请等待 10 秒</button>`,
     );
     const confirm = $("confirmBatch");
     setTimeout(() => {
+      if (!batchDialogActive(confirm)) return;
       confirm.disabled = false;
       confirm.textContent = "确认放弃清单内全部任务";
     }, 10000);
     confirm.onclick = () => confirmBatchDrop(confirm, reply.ticket);
   } catch (err) {
+    if (!batchDialogActive(button)) return;
     if (err.conflict === "batch-worker") return batchConflict(err.message);
+    button.disabled = false;
+    for (const option of options) option.disabled = false;
     alert(err.message);
   }
 }
 
 async function confirmBatchDrop(button, ticket) {
+  if (button.disabled || !batchDialogActive(button)) return;
   button.disabled = true;
   try {
     await api("batch/confirm", { ticket, confirm: true });
-    if (button.isConnected) $("modal").close();
+    if (batchDialogActive(button)) $("modal").close();
     await load(true);
   } catch (err) {
+    if (!batchDialogActive(button)) return;
     if (err.conflict === "batch-worker") return batchConflict(err.message);
     button.disabled = false;
     alert(err.message);
