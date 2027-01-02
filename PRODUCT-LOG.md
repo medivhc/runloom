@@ -69,3 +69,9 @@
 ## 2027-01-03 — Recorded real-model evolution regression
 
 Run python -m pytest -q test_model_evolution.py (or python verify_model_evolution.py) to replay six recorded OpenCode Go model responses for a synthetic Pocket Shop project. The fixture exercises proposal, implementation, six actual local checks, multi-dimensional review, independent free-model review, explicit synthetic owner approval, evidence acceptance and the next proposal. It uses sanitized receipt aliases and actual recorded model outputs; no subscription, network or model call is needed in CI. This is a regression test of the end-to-end evidence and policy flow, not proof of unattended production operation, live model availability or model latency. Performance and cost remain unknown when not measured.
+
+
+## 2027-01-03 · 项目群协调建议的硬约束
+
+- 发现资源已经超配时仍返回项目执行建议；受限视图过滤不可见依赖后也会误报项目就绪。隔离 API 基线的两项回归均实际失败。修复后保留全局 ROI 估计，但先建议解除资源冲突；暂停/归档及受限视图不推荐执行，受限身份不能读取无共同项目的项目群，列表计数仅统计授权项目。
+- 候选的 `test_program.py` 与 `test_project_access.py` 共 5 项通过；`verify_vision.py` 在隔离临时账本中确认资源超配优先、完成两个依赖的验收、把资源分配调整至容量后推荐最高估计收益项目，并继续完成独立评审链。未调用外部模型、未部署；这不是实际项目群收益测量。

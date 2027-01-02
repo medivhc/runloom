@@ -14,10 +14,10 @@ def api(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
     client = TestClient(module.app)
 
-    def call(op, actor="owner", code=200, method="POST", **body):
+    def call(op, as_="owner", code=200, method="POST", **body):
         response = client.request(
             method, "/api/" + op,
-            headers={"Authorization": "Bearer " + module.team[actor]},
+            headers={"Authorization": "Bearer " + module.team[as_]},
             json=body if method == "POST" else None,
         )
         assert response.status_code == code, response.text[:200]
@@ -110,3 +110,52 @@ def test_program_dependencies_resources_bottlenecks_and_roi(api):
     assert coordinator.TOOLS["program_view"][0] == "program/view"
     assert coordinator.TOOLS["program_list"][0] == "program/list"
     assert coordinator.TOOLS["loop_view"][0] == "loop/view"
+
+
+def test_program_recommendation_respects_global_resource_and_program_state(api):
+    post, _, _ = api
+    pid = save(post, name="共同目标", objective="两个项目协调")
+    project(post, pid, "frontend", expected_value=90, estimated_cost=1)
+    project(post, pid, "backend", expected_value=20, estimated_cost=2)
+    assert post("program/view", "coordinator", id=pid)["recommended"]["project"] == "frontend"
+    post("program/resource", id=pid, name="shared-runner", unit="slots", capacity=1,
+         allocations=[{"project": "frontend", "amount": 1}, {"project": "backend", "amount": 1}])
+    view = post("program/view", "coordinator", id=pid)
+    assert view["ranking"][0]["project"] == "frontend"  # estimate, not authorization
+    assert view["recommended"]["kind"] == "resource"
+    assert view["recommended"]["resource"] == "shared-runner"
+    assert view["recommendation_status"] == "resource_conflict"
+    post("program/resource", id=pid, name="shared-runner", unit="slots", capacity=2,
+         allocations=[{"project": "frontend", "amount": 1}, {"project": "backend", "amount": 1}])
+    view = post("program/view", "coordinator", id=pid)
+    assert view["recommended"]["project"] == "frontend"
+    assert view["recommendation_status"] == "available"
+    for status in ("paused", "archived"):
+        save(post, id=pid, name="共同目标", objective="两个项目协调", status=status)
+        view = post("program/view", "coordinator", id=pid)
+        assert view["recommended"] is None
+        assert view["recommendation_status"] == "program_inactive"
+
+
+def test_scoped_program_view_cannot_recommend_hidden_dependency_or_discover_unrelated_program(api):
+    post, _, _ = api
+    for name in ("visible", "private-backend", "unrelated"):
+        doc(post, name)
+    pid = save(post, name="项目群", objective="一个目标")
+    project(post, pid, "visible", expected_value=100, estimated_cost=1)
+    project(post, pid, "private-backend")
+    post("program/dependency", id=pid, from_project="visible", to_project="private-backend",
+         requirement="internal contract")
+    other = save(post, name="Unrelated private program", objective="private goal")
+    project(post, other, "unrelated")
+    post("access/save", actor="viewer", project="visible", role="viewer")
+    global_view = post("program/view", "coordinator", id=pid)
+    assert global_view["recommended"]["project"] == "private-backend"
+    partial = post("program/view", "viewer", id=pid)
+    assert partial["partial"] is True
+    assert partial["recommended"] is None and partial["ranking"] == []
+    assert partial["recommendation_status"] == "partial_view"
+    assert partial["dependencies"] == [] and "private-backend" not in str(partial)
+    listed = post("program/list", "viewer")["programs"]
+    assert [(p["id"], p["projects"]) for p in listed] == [(pid, 1)]
+    post("program/view", "viewer", id=other, code=404)

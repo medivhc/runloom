@@ -421,7 +421,7 @@ TOOLS = {
     ),
     "program_view": (
         "program/view",
-        "Read one program's parent objective, subproject requirements, dependency graph, shared resources, integration evidence, bottlenecks and editable estimate ranking. Read-only; no task is dispatched.",
+        "Read one program's parent objective, subproject requirements, dependency graph, shared resources, integration evidence, bottlenecks and editable estimate ranking. Check recommendation_status; rankings are estimates, not dispatch authorization. Resource conflicts take precedence over project recommendations. Read-only; no task is dispatched.",
         {"id": "string"},
     ),
     "loop_view": (
