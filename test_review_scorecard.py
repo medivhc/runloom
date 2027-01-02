@@ -123,3 +123,115 @@ assert.match(ctx.reviewScorecard({phase:"review",review_score_status:"invalid"})
 assert.equal(ctx.reviewScorecard({phase:"develop"}),"");
 """
     subprocess.run(["node", "-e", js], cwd=Path(__file__).parent, check=True)
+
+def test_corrupt_score_history_is_not_used(board, tmp_path):
+    import sqlite3
+    review = review_job(board)
+    submit(board, review, "peer", report="TRIAGE: open=0", review_scores=card())
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        history = json.loads(db.execute("select history from runs where id=?", (review["run"],)).fetchone()[0])
+        history[-1]["review_scores"]["dimensions"]["goal"]["score"] = 0
+        history[-1]["review_scores"]["dimensions"]["goal"]["next"] = "fake"
+        db.execute("update runs set history=? where id=?", (json.dumps(history), review["run"]))
+    assert board("agent/inbox", "coordinator")["review_gaps"] == []
+    assert "review_scores" not in board("runs/" + review["run"])["history"][-1]
+
+def test_subscription_route_uses_exact_model_and_no_direct_key(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from pathlib import Path
+    cli = tmp_path / "opencode"
+    cli.touch()
+    calls = []
+    packet = dict(verdict="CHANGES_REQUESTED", report="TRIAGE: open=1", review_scores=card())
+    events = [dict(type="text", sessionID="real-shape", part=dict(text=json.dumps(packet)))]
+    def run(args, **kw):
+        calls.append((list(map(str,args)),kw))
+        if "--version" in args:
+            return SimpleNamespace(returncode=0,stdout="opencode v2.5.1")
+        return SimpleNamespace(returncode=0,stdout="\n".join(json.dumps(x) for x in events))
+    monkeypatch.setattr(go_review.adapter_io, "run", run)
+    result, sid = go_review.subscription_review("review", "opencode-go/deepseek-v4.1-flash",
+        review_scorecard.prompt(), str(cli.resolve()), "v2.5.1")
+    assert result == packet and sid == "real-shape"
+    args, kw = calls[-1]
+    assert "--standalone" in args and "--archived" in args and "--auto" not in args
+    assert args[args.index("--model")+1] == "opencode-go/deepseek-v4.1-flash"
+    config=json.loads(kw["env"]["OPENCODE_CONFIG_CONTENT"])
+    assert config["permission"] == "deny" and "provider" not in config
+    assert "RUNLOOM_GO_KEY" not in kw["env"] and "OPENCODE_GO" not in kw["env"]
+    assert not Path(kw["cwd"]).exists()
+    for phase, model in (("develop","opencode-go/deepseek-v4.1-flash"),("review","another/model")):
+        with pytest.raises(ValueError):
+            go_review.subscription_review(phase, model, "fixture", str(cli.resolve()), "v2.5.1")
+    events.append(dict(type="tool_use",sessionID="real-shape"))
+    with pytest.raises(ValueError):
+        go_review.subscription_review("review","opencode-go/deepseek-v4.1-flash","fixture",str(cli.resolve()),"v2.5.1")
+
+# Actual 2027-01-02 OpenCode Go subscription DeepSeek Flash 4.1 response,
+# synthetic clamp fixture only. Original response SHA256 observed:
+# bccc408f2956e44136aadf08a33388187344104e340d1372c99763abde740572.
+# This JSON reserializes the returned fields; CI never calls a paid model.
+REAL_SUBSCRIPTION_RECEIPT = json.loads(r'''{
+  "verdict": "CHANGES_REQUESTED",
+  "report": "TRIAGE: open=1\n缺陷：clamp 仅使用 min(x,10) 限制上限，未将负数下限钳制到 0；夹具中 clamp(2)==2 为 PASS，但 clamp(-1)==0 为 FAIL。性能与安全未测量，且除所给夹具外未声称其他测试。",
+  "review_scores": {
+    "version": 1,
+    "dimensions": {
+      "goal": {
+        "score": 1,
+        "basis": "reviewed",
+        "evidence": "夹具显示 clamp(2)==2 PASS，但 clamp(-1)==0 FAIL；实现仅执行 min(x,10)，未将负数提升至 0，因此目标仅部分满足。",
+        "next": "将实现改为同时钳制上下界后重跑夹具。",
+        "metric": null
+      },
+      "correctness": {
+        "score": 1,
+        "basis": "reviewed",
+        "evidence": "负输入返回 -1，违反 0..10 下界要求，clamp(-1)==0 FAIL；非负输入有 clamp(2)==2 PASS。",
+        "next": "修复下界钳制，并补充 -1、0、2、10、11 等边界验证。",
+        "metric": null
+      },
+      "maintainability": {
+        "score": null,
+        "basis": "not_run",
+        "evidence": "未提供项目结构、依赖或维护约束，仅有 clamp 片段，无法评估架构维护性。",
+        "next": "提供代码上下文及维护性检查后再评估。",
+        "metric": null
+      },
+      "safety": {
+        "score": null,
+        "basis": "not_run",
+        "evidence": "本轮未测量安全可靠性，包括异常输入与边界安全。",
+        "next": "补充异常输入、边界值及安全可靠性验证。",
+        "metric": null
+      },
+      "performance": {
+        "score": null,
+        "basis": "not_run",
+        "evidence": "本轮未测量性能资源。",
+        "next": "补充性能测量后再评估。",
+        "metric": null
+      },
+      "evidence": {
+        "score": 2,
+        "basis": "reviewed",
+        "evidence": "夹具提供两项结果：clamp(2)==2 PASS、clamp(-1)==0 FAIL，可支持缺陷定位；但没有修复后复验、独立验证或超出夹具的测试证据。",
+        "next": "修复后重跑夹具，并补充独立复验及边界测试证据。",
+        "metric": null
+      }
+    }
+  }
+}''')
+
+
+def test_actual_subscription_receipt_replays_through_real_api(board):
+    model = "opencode-go/deepseek-v4.1-flash"
+    submit(board, prepare(board, review=model), "dev")
+    job = claim(board, "review")
+    receipt = REAL_SUBSCRIPTION_RECEIPT
+    submit(board, job, model, **receipt)
+    saved = board("runs/" + job["run"])["history"][-1]
+    assert saved["review_scores"] == receipt["review_scores"]
+    assert saved["verdict"] == "CHANGES_REQUESTED" and saved["triage_open"] == 1
+    gap = board("agent/inbox", "coordinator")["review_gaps"][0]
+    assert gap["model"] == model and len(gap["findings"]) == 6

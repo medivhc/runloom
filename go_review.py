@@ -7,6 +7,7 @@ import urllib.request
 from pathlib import Path
 from contextvars import ContextVar
 import math
+import re
 import adapter_io
 from verdicts import valid
 
@@ -53,7 +54,7 @@ def preflight(selected=route):
 
 
 def parse_events(result, key):
-    if result.returncode or key in result.stdout:
+    if result.returncode or (key and key in result.stdout):
         raise ValueError("OpenCode failed or unsafe output")
     events = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
     if any(e.get("type") in ("error", "tool_use", "tool_call") for e in events):
@@ -238,3 +239,54 @@ def review(phase, model, prompt, key):
     if "review_scores" in obj:
         result["review_scores"] = obj["review_scores"]
     return result, session
+
+def subscription_review(phase, model, prompt, cli_path, version):
+    """Use an already configured OpenCode Go subscription, not a new API key.
+
+    Only public, explicitly allowed read-only review routes may call this.
+    The worker supplies the model pinned by the center, never a fallback.
+    """
+    from review_scorecard import PHASES
+    from evolution import SENSITIVE
+
+    if (
+        phase not in PHASES
+        or not re.fullmatch(r"opencode-go/[a-zA-Z0-9._-]+", model)
+        or not isinstance(version, str)
+        or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version)
+    ):
+        raise ValueError("Invalid OpenCode subscription review route")
+    executable = Path(cli_path)
+    if not executable.is_absolute() or not executable.is_file():
+        raise ValueError("OpenCode subscription CLI path must be an existing absolute file")
+    env = {k: os.environ[k] for k in (
+        "HOME", "PATH", "LANG", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+        "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+        "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"
+    ) if k in os.environ}
+    env["OPENCODE_DISABLE_AUTOUPDATE"] = "true"
+    env["OPENCODE_CONFIG_CONTENT"] = json.dumps(dict(
+        permission="deny", model=model, small_model=model
+    ))
+    with tempfile.TemporaryDirectory() as work:
+        installed = adapter_io.run([executable, "--version"], cwd=work, input="",
+                                   env=env, timeout=10)
+        if installed.returncode or installed.stdout.split()[-1:] != [version]:
+            raise ValueError("OpenCode subscription CLI version mismatch")
+        result = adapter_io.run(
+            [executable, "run", "--standalone", "--archived", "--agent", "plan",
+             "--model", model, "--format", "json", "--title", "Runloom subscription review"],
+            cwd=work,
+            input="Use only supplied public material. Never use tools. Return strict JSON.\n" + prompt,
+            env=env, timeout=120,
+        )
+        answer, session = parse_events(result, None)
+    if SENSITIVE.search(answer):
+        raise ValueError("Unsafe subscription review output")
+    obj = parse_response(answer)
+    if not isinstance(obj, dict) or not isinstance(obj.get("report"), str) or not obj["report"].strip() or not valid(obj.get("verdict")):
+        raise ValueError("Invalid subscription review report")
+    data = {"report": obj["report"], "verdict": obj["verdict"]}
+    if "review_scores" in obj:
+        data["review_scores"] = obj["review_scores"]
+    return data, session

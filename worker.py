@@ -222,7 +222,7 @@ def execute(job, cfg, base):
             + "\n"
             + diff
         )
-        if p in review_scorecard.PHASES and route.get("adapter") in (None, "go-review"):
+        if p in review_scorecard.PHASES and route.get("adapter") in (None, "go-review", "opencode-subscription"):
             prompt += review_scorecard.prompt()
         if route.get("adapter") == "go-review" and t["project"] in cfg.get(
             "public_review_projects", []
@@ -339,6 +339,15 @@ def execute(job, cfg, base):
                 git,
                 on_receipt=records.append,
             )
+        elif adapter == "opencode-subscription":
+            from go_review import subscription_review
+
+            if t["project"] not in cfg.get("public_review_projects", []):
+                raise ValueError("项目未授权订阅模型外部评审")
+            data, out["session"] = subscription_review(
+                p, out["model"], prompt, route["cli"], route["version"]
+            )
+            (folder / f"{n}.raw").write_text(json.dumps(data, ensure_ascii=False))
         elif route.get("adapter") == "go-review":
             from go_review import review
 

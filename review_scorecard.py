@@ -77,13 +77,29 @@ def safe_text(card, clean):
     return True
 
 
+def digest(card):
+    return hashlib.sha256(json.dumps(card, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def verified(card, expected):
+    try:
+        return validate(card) if digest(card) == expected else None
+    except (ValueError, TypeError, RecursionError):
+        return None
+
+
 def gaps(q, clean):
     """Bounded recent diagnostic hints. Never auto-publish or change verdicts."""
     result = []
     rows = q("""select r.id,t.project,r.history from runs r
                 join tasks t on t.id=r.task order by r.rowid desc limit 60""")
     for row in rows:
-        history = json.loads(row["history"])
+        try:
+            history = json.loads(row["history"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(history, list) or any(not isinstance(h, dict) for h in history):
+            continue
         seen = set()
         for n in range(len(history), 0, -1):
             h = history[n - 1]
@@ -91,14 +107,19 @@ def gaps(q, clean):
             if phase not in PHASES or phase in seen:
                 continue
             seen.add(phase)
-            card = h.get("review_scores")
-            if card is None:
+            card = verified(h.get("review_scores"), h.get("review_scores_digest"))
+            if card is None or not safe_text(card, clean):
+                continue
+            report = h.get("report")
+            if not isinstance(report, str):
                 continue
             try:
-                validate(card)
-            except ValueError:
+                report_digest = hashlib.sha256(report.encode()).hexdigest()
+            except UnicodeError:
                 continue
-            if not safe_text(card, clean):
+            capture = q("select digest,phase from captures where run=? and n=?",
+                        (row["id"], n)).fetchone()
+            if not capture or capture["digest"] != report_digest or capture["phase"] != phase:
                 continue
             findings = []
             for name, item in card["dimensions"].items():
@@ -109,7 +130,7 @@ def gaps(q, clean):
                 result.append(dict(run=row["id"], project=row["project"], n=n,
                     phase=phase, reviewer=h.get("by"), model=h.get("model"),
                     weak=bool(h.get("weak")), version=VERSION,
-                    report_digest=hashlib.sha256(h["report"].encode()).hexdigest(),
+                    report_digest=report_digest,
                     findings=findings))
                 if len(result) >= 20:
                     return result

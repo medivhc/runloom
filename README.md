@@ -22,7 +22,7 @@ owner 或 member 可向 `POST /api/tasks` 提交 `title`、`project`、`grade`�
 
 ## 多维评审评分（v1）
 
-Review、规格评审、复验和产品评审可随原 `verdict/report` 提交 `review_scores`。通用命令（包括 Codex）和 OpenCode 只读评审接入同一提示及协议，模型路由仍由现有订阅、授权和白名单决定；不新增外部模型服务。评分首版包含 goal、correctness、maintainability、safety、performance、evidence 六维，`version: 1`。每维带 score（0–4 或 null）、basis、evidence、next 及 metric（实测引用：value/unit/source；其他为 null）。0 明确不满足，1 部分满足，2 基本满足但证据或完整性不足，3 有独立证据达到标准，4 有证据超出预设标准；not_run 和 not_applicable 必须为 null。低于 3 或未验证需要下一步建议。报告中的测量值是评审引用，不由评分模块认证为独立实测。
+Review、规格评审、复验和产品评审可随原 `verdict/report` 提交 `review_scores`。通用命令（包括 Codex）和 OpenCode 只读评审接入同一提示及协议，模型路由仍由现有订阅、授权和白名单决定；不新增外部模型服务。如已有 OpenCode Go 订阅，可信执行机可为获准公开评审项目追加路由（例如 review）：`{"adapter":"opencode-subscription","model":"opencode-go/deepseek-v4.1-flash","cli":"/absolute/path/to/opencode","version":"v2.5.1"}`。须使用该执行机已登录的订阅配置；精确版本、模型授权、只读评审和公开项目白名单仍生效。新适配器不传入任何新 API key、不回退模型、不自动升级 CLI；在临时目录以 deny 权限运行并拒绝工具调用事件。调用可能占用你的订阅额度。评分首版包含 goal、correctness、maintainability、safety、performance、evidence 六维，`version: 1`。每维带 score（0–4 或 null）、basis、evidence、next 及 metric（实测引用：value/unit/source；其他为 null）。0 明确不满足，1 部分满足，2 基本满足但证据或完整性不足，3 有独立证据达到标准，4 有证据超出预设标准；not_run 和 not_applicable 必须为 null。低于 3 或未验证需要下一步建议。报告中的测量值是评审引用，不由评分模块认证为独立实测。
 
 评分与原始评审报告同一事务保存，运行详情显示各维度和依据，协调 Agent 的 `agent/inbox.review_gaps` 提供最近运行中低等级及未验证的诊断线索、原评审序号和摘要；可据此决定补证据或提出改进，不自动排队。旧客户端或未评分适配器显示未提交，无效模型评分标记未计分并保留有效原评审，不按评分数值判定任务失败；不凭空补分、无加权总分，不改变原 verdict、TRIAGE、弱评审、权限和独立验收门禁。不同评审阶段不能直接比较，模型声称的执行证据必须另行核验。
 

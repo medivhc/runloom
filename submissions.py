@@ -193,6 +193,7 @@ def submit(
     )
     if card is not None:
         h[-1]["review_scores"] = card
+        h[-1]["review_scores_digest"] = review_scorecard.digest(card)
     elif b.get("review_score_status") == "invalid":
         h[-1]["review_score_status"] = "invalid"
     i = r["id"]
