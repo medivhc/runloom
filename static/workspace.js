@@ -706,6 +706,7 @@ function go(i, focusId = null, snapshot = null) {
     syncTime = new Date().toISOString();
   }
   decisionType = "all";
+  decisionMinWait = 0;
   if ($("extraTabs")) $("extraTabs").hidden = true;
   clearTimeout(runDelay);
   runBusy = false;

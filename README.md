@@ -93,7 +93,25 @@ python migrate_history.py --source export.json --replica old.db --target migrate
 
 test_system.py 使用临时 Git 仓库、脚本执行器与 API 测试客户端覆盖 S/L 阶段、依赖跳过、手工排序、同步隔离、并发领取、越权、重复提交、异构门禁和恢复。报告内容为测试数据。浏览器冒烟检查覆盖登录、创建表单和五个视图。
 
-OpenCode Go 默认规划已用真实免费模型做过端到端连通性验证（`smoke_go.py` 与 `verify_planner.py`）；Codex 路由仍以离线替身测试为主。项目级权限、受控命令执行（执行机本地）、统一脱敏、审批范围校验、独立评审记录与门禁、发布基线示例均已提供实现与离线测试（`test_project_access.py`、`test_command_policy.py`、`test_redaction.py`、`test_independent_review.py`、`test_migrate_history.py`、`test_release_baseline.py`），可复现运行 `python -m pytest -q`。仍待现场验收：真实 Codex 路由、真实外部独立评审模型与完整流程、多主机故障注入与备份恢复演练、真实生产 TLS/切换/回滚与连续 24/72 小时观测；独立裁判与后台会话监测仍需单独验证。执行机命令白名单不解析模型 CLI 在自身沙箱内执行的命令，仍依赖 CLI 沙箱与宿主隔离。禁止接入生产凭据。协调者可建议等级，由负责人批准。
+OpenCode Go 默认规划已用真实免费模型做过端到端连通性验证（`smoke_go.py` 与 `verify_planner.py`）；Codex 路由仍以离线替身测试为主，当前环境 `codex login status` 为未登录，真实 Codex 验收需在已登录执行机补跑。项目级权限、受控命令执行（执行机本地）、统一脱敏、审批范围校验、独立评审记录与门禁、历史迁移、发布基线、可选 Webhook 通知与额度预警均已提供实现与离线测试（`test_project_access.py`、`test_command_policy.py`、`test_redaction.py`、`test_independent_review.py`、`test_migrate_history.py`、`test_release_baseline.py`、`test_notify.py`、`test_quota_panel.py`），可复现运行 `python -m pytest -q`。双执行机租约隔离、超时升级与备份恢复演练使用 `python verify_fault_recovery.py`（同一服务实例内两个独立 worker 身份，验证旧凭证 409、跨执行机转交、两次超时升级待决策和 SQLite/证据恢复），测试 `test_fault_recovery.py`。仍待现场验收：真实 Codex 路由、真实外部独立评审模型与完整流程、真实多台独立主机故障注入、真实生产 TLS/切换/回滚与连续 24/72 小时观测、后台会话长期观察；独立裁判与后台会话监测离线用例已覆盖（`test_review_scorecard.py`、`test_coordinator_reads.py`、`verify_evolution.py`）。执行机命令白名单不解析模型 CLI 在自身沙箱内执行的命令，仍依赖 CLI 沙箱与宿主隔离。禁止接入生产凭据。协调者可建议等级，由负责人批准。
+
+正式版目标（P0/P1/P2）验收对照：
+
+| 目标 | 实现与测试 | 当前状态 |
+| --- | --- | --- |
+| P0-1 项目级权限 | `project_access.py`、`test_project_access.py` | 离线通过（owner/member/viewer 项目隔离、跨项目审批拒绝） |
+| P0-2 受控命令执行 | `command_policy.py`、`policy_exec.py`、`test_command_policy.py` | 离线通过（白名单、危险命令拦截、RLIMIT）；不解析 CLI 内部命令 |
+| P0-3 敏感数据过滤 | `redaction.py`、`test_redaction.py` | 离线通过（提示词/报告/审计/Webhook 与决策原因脱敏） |
+| P0-4 审批范围校验 | `independent_review.py`、`test_independent_review.py`、`test_decision_guards.py` | 离线通过（过期/跨项目/版本冲突 409） |
+| P0-5 独立评审 | `independent_review.py`、`review_scorecard.py`、`test_review_scorecard.py` | 门禁与评分离线通过；真实外部评审模型现场待验 |
+| P0-6 发布与运维基线 | `deploy/Caddyfile.example`、`verify_release_baseline.py`、`verify_endurance.py` | 离线基线与耐久观测脚本通过；生产 TLS/切换/24-72h 现场待验 |
+| P1-1 真实模型与故障恢复 | `smoke_go.py`、`verify_planner.py`、`verify_fault_recovery.py` | OpenCode Go 真实免费模型已通过；双 worker 故障/恢复演练通过；真实 Codex 与真实多主机待验 |
+| P1-2 历史迁移 | `migrate_history.py`、`test_migrate_history.py` | 离线通过（脱敏样本、只读副本核对、显式批准导入） |
+| P1-3 真实设备与 CI | `verify_ui.py`、`verify_history_ui.py`、`.github/workflows/isolated-integration.yml` | 320/390 触摸视口 Chromium 通过，Playwright/Chromium 与 Docker 已纳入 CI 必跑；实体设备现场待验 |
+| P1-4 P05/P06 | `static/evolution.js`、`static/overview.js`、`static/navigation.js`、`verify_ui.py`、`PRODUCT-LOG.md` | P05 精确核查定位与 P06 按等待时长筛选已实现并离线验证 |
+| P2-1 知识治理 | `evolution.py` 知识到期复核/失效/效果计数、`verify_evolution.py`、`test_knowledge_*.py` | 离线轨迹与回归通过；真实项目长期效果待观察 |
+| P2-2 后台会话监测与独立裁判 | `monitoring.py`、`review_scorecard.py`、`test_review_scorecard.py`、`test_coordinator_reads.py` | 离线用例通过；长期后台观察与完整流程现场待验 |
+| P2-3 通知、额度预警与多角色边界 | `notify.py`、`test_notify.py`、`api_policy.py`、`static/overview.js`、`project_access.py` | 可选 Webhook 通知与 80%/95% 额度预警离线通过；当前仍单负责人，项目角色表预留多团队扩展边界 |
 
 历史迁移工具 `migrate_history.py` 支持脱敏样本、映射、只读副本核对与批准导入（`test_migrate_history.py`）；现有 ingest 仅保存来源快照，不能替代历史导入。
 
@@ -336,6 +354,8 @@ go-module 仅限 develop 和 fix。modules 按项目配置 module（根目录内
 
 Agent 中心显示执行机上报的磁盘余量、一分钟负载、执行阶段模型 Token 与费用。缺失值按未上报处理。协调者巡检活跃租约时对心跳中断或超期记录告警；心跳恢复或租约结束后解除。超过预计时长仅告警，续租超时才会回收。
 
+可选外发通知默认关闭。设置 `RUNLOOM_NOTIFY_WEBHOOK` 为不含内嵌凭据的 `http(s)` 地址后，决策创建和额度达到 80%/95% 阈值会写入出件箱；协调者每次 `agent/report` 巡检时投递（不跟随重定向、3 秒超时、失败最多重试 3 次），通知只含运行/决策编号、阶段、脱敏原因与额度数值，不含令牌或报告正文。未设置该环境变量时无网络请求。
+
 ### 更换试用项目
 
 专用公开 Web 路径使用 RUNLOOM_WEB_PROJECT、RUNLOOM_WEB_MODULE、RUNLOOM_WEB_FUNCTION，默认分别为 nexus-next、questions、secondsLeft。在 Compose、pilot.py、check_web.py 和健康检查中设置相同的环境变量，NEXUS_REPO 指向本地可信仓库。确保存在 web/<模块>.mjs 和对应的 .test.mjs，测试已导入目标函数并使用 Node 内置测试框架。仅处理与配置函数匹配的 S 级测试。更改配置前先停止领取并结束现有运行。授权与项目、模块和函数绑定，配置不匹配的领取会被拒绝；升级前的排队授权需要重新核对。verify_web_pilot.py 的固定历史验收仅适用于原始公开样本。
@@ -369,6 +389,8 @@ Agent 中心显示执行机上报的磁盘余量、一分钟负载、执行阶�
 在执行机空闲时运行 `python verify_restore.py --db /path/to/state.db --runs /path/to/runs`。工具只读打开正本，通过 SQLite 在线备份在私有临时目录创建一致快照，复制任务书与阶段报告，再恢复到单独目录。逐文件校验摘要后核对账本、报告和待决策状态。发现活动租约、缺失文件、运行目录或报告软链接、证据不匹配时退出失败。临时目录在退出时清理，打印的摘要不含报告正文。
 
 演练只验证上述文件的可恢复性。请另行安全备份团队凭据、仓库、执行机工作目录及待交卷文件。演练不保留长期备份，也不会启动恢复后的服务或切换生产流量。
+
+`python verify_fault_recovery.py` 在独立临时目录启动真实 FastAPI 应用并登记 `worker:a`/`worker:b` 两个独立身份：首台停止续租后旧凭证返回 409、第二台以新凭证接手同一运行；第二台再次超时后达到 `RUNLOOM_MAX_ATTEMPTS=2` 升级为等待负责人决策，随后对 SQLite 快照与运行证据执行恢复核对。输出 JSON 回执（`lease_fenced`、`escalated_target`、`restore.ok` 等）；`test_fault_recovery.py` 纳入回归。该演练覆盖双执行机租约故障逻辑，不替代真实多台物理主机断电/网络分区与生产备份切换演练。
 
 ## 升级说明与验收
 

@@ -10,6 +10,7 @@
 !project_access.py
 !redaction.py
 !independent_review.py
+!notify.py
 !ledger.py
 !monitoring.py
 !web_policy.py
