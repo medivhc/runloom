@@ -59,6 +59,8 @@ def run():
             assert before["bottlenecks"][0]["to_project"] == "gamma"
             assert before["bottlenecks"][0]["blocks"] == 2
             assert before["resources"][0]["overcommitted"]
+            assert before["recommendation_status"] == "resource_conflict"
+            assert before["recommended"]["kind"] == "resource"
 
             ev1 = post("program/evidence", id=pid, project="gamma", kind="integration",
                        ref="test:gamma-auth", summary="gamma 认证契约离线集成测试")
@@ -73,6 +75,13 @@ def run():
             after = post("program/view", "coordinator", id=pid)
             assert not any(p["blocked"] for p in after["projects"])
             assert after["ranking"][0]["project"] == "alpha"
+            assert after["recommended"]["kind"] == "resource"
+            post("program/resource", id=pid, name="迭代预算", unit="人日", capacity=10,
+                 allocations=[{"project": "alpha", "amount": 4},
+                              {"project": "gamma", "amount": 6}])
+            after = post("program/view", "coordinator", id=pid)
+            assert after["recommended"]["project"] == "alpha"
+            assert after["recommendation_status"] == "available"
 
             # One complete self-loop cycle for project alpha with independent review.
             base = post("product/propose", "coordinator", project="alpha",
@@ -138,7 +147,9 @@ def run():
                     before_ready=before["ranking"][0]["project"],
                     before_top_bottleneck=before["bottlenecks"][0],
                     overcommitted=before["resources"][0]["overcommitted"],
+                    before_recommended=before["recommended"]["kind"],
                     after_ready=after["ranking"][0]["project"],
+                    after_recommended=after["recommended"]["project"],
                     dependencies_met=sum(d["status"] == "met" for d in after["dependencies"]),
                 ),
                 coverage=dict(

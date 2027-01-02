@@ -116,7 +116,9 @@ def _handle_program(q, actor, op, b):
                 continue
             result.append(dict(
                 id=item["id"], name=item["name"], status=item["status"],
-                objective=item["objective"], projects=len(linked), updated=item["updated"],
+                objective=item["objective"],
+                projects=sum(1 for p in linked if scope is None or p in scope),
+                updated=item["updated"],
             ))
         return dict(programs=result)
     if op == "program/save":
@@ -264,6 +266,7 @@ def _handle_program(q, actor, op, b):
         (key,),
     )]
     projects = [p for p in raw_projects if scope is None or p["project"] in scope]
+    check(scope is None or projects, "项目群不存在", 404)
     names = [p["project"] for p in projects]
     name_set = set(names)
     marks = ",".join("?" for _ in names) or "''"
@@ -402,8 +405,27 @@ def _handle_program(q, actor, op, b):
         ready,
         key=lambda p: (-p["unlocks"], -p["roi_estimate"], -p["priority"], p["project"]),
     )
+    # A subset cannot prove global readiness or capacity. Retain visible facts,
+    # but do not hand a scoped reader a globally actionable plan.
     recommended = None
-    if ranking:
+    recommendation_status = "available"
+    resource_conflict = next(
+        (b for b in bottlenecks if b["kind"] == "resource"), None
+    )
+    if scope is not None:
+        ranking = []
+        recommendation_status = "partial_view"
+    elif program["status"] != "active":
+        recommendation_status = "program_inactive"
+    elif resource_conflict:
+        # ROI describes estimated value, not permission to exceed capacity.
+        recommended = dict(
+            **resource_conflict,
+            reason="共享资源超配，先调整分配再安排执行",
+            estimate=True,
+        )
+        recommendation_status = "resource_conflict"
+    elif ranking:
         top = ranking[0]
         recommended = dict(
             kind="project", project=top["project"], reason="可执行且解除阻塞/预估收益优先",
@@ -415,6 +437,8 @@ def _handle_program(q, actor, op, b):
             kind=top["kind"], reason="无就绪子项目，优先处理首个瓶颈", estimate=True,
             **{k: v for k, v in top.items() if k not in ("kind",)},
         )
+    if recommended is None and recommendation_status == "available":
+        recommendation_status = "no_ready_work"
     return dict(
         program=dict(program),
         projects=enriched,
@@ -425,6 +449,7 @@ def _handle_program(q, actor, op, b):
         ranking=[dict(project=p["project"], unlocks=p["unlocks"],
                       roi_estimate=p["roi_estimate"], priority=p["priority"]) for p in ranking],
         recommended=recommended,
+        recommendation_status=recommendation_status,
         estimate_note="ROI 为负责人填写的预期价值/成本估计，可修订，不代表已验证收益",
         partial=scope is not None,
     )
