@@ -663,6 +663,7 @@ def dependency_alerts(browser, base, team, post, errors, parent, run):
     assert set(page.locator("#body .row code").all_text_contents()) == {first, indirect, second}
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     assert not page.get_by_role("button", name="批量放弃").count()
+    assert not page.get_by_role("button", name="查放弃记录").count()
     page.get_by_role("button", name="按文字搜索").tap()
     page.get_by_role("button", name="按绑定执行机筛选").tap()
     post("projects/save", "owner", name="dependent", worker=None, paused=True, version=2)
@@ -918,6 +919,7 @@ def late_batch_preview(browser, base, team, post, errors):
 def batch_receipt(browser, base, team, post, errors):
     post("tasks", "owner", title="保留", project="receipt", grade="S", eta=1)
     task = post("tasks", "owner", title="核对订单", project="receipt", grade="S", eta=1)
+    post("batch/preview", "owner", ids=[task])
     before = post("queue", "owner")
     page = browser.new_page(viewport={"width": 390, "height": 900}, has_touch=True)
     page.set_default_timeout(7000)
@@ -971,6 +973,64 @@ def batch_receipt(browser, base, team, post, errors):
     assert writes == ["POST"] and reads == ["GET", "GET"]
     assert [t["id"] for t in post("queue", "owner")] == [t["id"] for t in before if t["id"] != task]
     print("Batch receipt passed: committed once, lost response, offline lookup, reload, GET recovery")
+    page.close()
+    batch_lookup(browser, base, team, task, errors)
+
+
+def batch_lookup(browser, base, team, task, errors):
+    # A new context cannot use the first tab's ticket or session storage.
+    page = browser.new_page(viewport={"width": 320, "height": 850}, has_touch=True)
+    page.set_default_timeout(7000)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    calls = []
+    page.on("request", lambda req: calls.append(req.method) if "/api/" in req.url else None)
+    page.goto(base)
+    page.fill("#auth input", team["owner"])
+    page.tap("#auth button")
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(1)")
+    page.wait_for_function("!state.history_page")
+    assert page.evaluate("pendingBatch()") is None
+    query = "  " + task.upper() + "  "
+    page.fill("#search", query)
+    lookup = page.get_by_role("button", name="查放弃记录")
+    lookup.tap()
+    modal = page.locator("#modal")
+    results = page.locator("#batchHistory")
+    results.get_by_text("已确认放弃", exact=True).wait_for()
+    assert results.locator(".tag").all_text_contents() == ["已确认放弃", "暂未确认"]
+    assert modal.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert page.locator("#batchTask").input_value() == task.upper()
+    assert modal.locator("button").all_text_contents() == ["关闭", "查询记录"]
+    endpoint = base + "/api/batch/history?task=" + task
+    page.route(endpoint, lambda route: route.abort(), times=1)
+    page.tap("#batchLookup button")
+    results.get_by_text("查询失败", exact=False).wait_for()
+    assert not results.locator(".tag").count()
+    held = []
+    page.route(endpoint, lambda route: held.append((route, route.fetch())), times=1)
+    with page.expect_request(endpoint):
+        page.tap("#batchLookup button")
+    page.fill("#batchTask", "invalid")
+    page.tap("#batchLookup button")
+    with page.expect_response(endpoint) as response:
+        route, reply = held[0]
+        route.fulfill(response=reply)
+    assert response.value.json()["task"] == task
+    assert "12 位" in results.inner_text() and not results.locator(".tag").count()
+    modal.get_by_role("button", name="关闭").tap()
+    assert page.locator("#search").input_value() == query
+    page.fill("#search", "")
+    lookup.tap()
+    assert page.locator("#batchTask").input_value() == ""
+    page.fill("#batchTask", "000000000000")
+    page.tap("#batchLookup button")
+    results.get_by_text("未查到本人", exact=False).wait_for()
+    page.fill("#batchTask", task)
+    page.tap("#batchLookup button")
+    results.get_by_text("已确认放弃", exact=True).wait_for()
+    assert calls and set(calls) == {"GET"}
+    print("Owner batch lookup passed: fresh login, 320px, two lists, network failure, stale reply, GET only")
     page.close()
 
 

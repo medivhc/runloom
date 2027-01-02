@@ -165,6 +165,65 @@ function group(name, list, empty = "暂无记录") {
     "</section>"
   );
 }
+function showBatchHistory() {
+  if (!owner) return;
+  const actor = state.actor;
+  const original = $("search").value.trim();
+  const valid = id => /^[0-9a-f]{12}$/i.test(id);
+  show(`<h3>我的放弃记录</h3>
+    <form id=batchLookup>
+      <label>任务编号<input id=batchTask autocomplete=off placeholder="输入 12 位任务编号"></label>
+      <button class=main>查询记录</button>
+    </form>
+    <p><small>仅查本人记录，任务离队后仍可查。</small></p>
+    <div id=batchHistory role=status></div>`);
+  const form = $("batchLookup"), input = $("batchTask"), box = $("batchHistory");
+  let serial = 0;
+  input.oninput = () => {
+    serial++;
+    box.textContent = "";
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const task = input.value.trim().toLowerCase(), request = ++serial;
+    const active = () => request === serial && batchDialogActive(box) && state.actor === actor;
+    if (!valid(task)) {
+      box.textContent = "请输入完整的 12 位任务编号。";
+      return;
+    }
+    box.textContent = "正在查询…";
+    try {
+      const data = await api("batch/history?task=" + task, undefined, AbortSignal.timeout(10000));
+      if (!active()) return;
+      if (data.actor !== actor || data.task !== task || !Array.isArray(data.items)) throw Error();
+      if (!data.items.length) {
+        box.textContent = "未查到本人包含该任务的批次。请核对编号和登录身份。";
+        return;
+      }
+      const rows = data.items.map(item => {
+        const confirmed = item.status === "confirmed" && item.confirmed_at;
+        const label = confirmed ? "已确认放弃" : item.status === "expired" ? "已过期，未确认" : "暂未确认";
+        const when = confirmed ? "确认于 " + fmt(item.confirmed_at) : "预览于 " + fmt(item.created * 1000);
+        return `<div class=row><div class=grow>
+          <span class="tag ${confirmed ? "ok" : "warn"}">${label}</span>
+          <small>共 ${esc(item.count)} 项</small>
+          <br>清单尾号 <code>${esc(item.suffix)}</code>
+          <br><small>${esc(when)}</small></div></div>`;
+      });
+      box.innerHTML = rows.join("") +
+        (data.more ? "<p>仅显示 10 条，已确认的批次优先，其余按预览时间倒序。</p>" : "") +
+        (data.items.some(item => item.status === "unconfirmed")
+          ? "<p>仅预览不会放弃任务。若刚提交确认，请稍后再查，勿重复提交。</p>" : "");
+    } catch {
+      if (active()) box.textContent = "查询失败，请稍后重试。当前无法确定操作结果。";
+    }
+  };
+  if (!queueScope?.fromCard && valid(original)) {
+    input.value = original;
+    form.requestSubmit();
+  } else input.focus();
+}
+
 function chooseBatch() {
   const items = Q.filter(queueMatcher());
   const worker = queueScope && !queueScope.textOnly ? queueScope.worker : undefined;
