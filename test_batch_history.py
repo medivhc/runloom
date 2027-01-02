@@ -95,3 +95,33 @@ def test_history_keeps_escaped_ids_and_rejects_substrings(api, tmp_path):
         )
     result = history(client, team, task)
     assert [item["suffix"] for item in result["items"]] == [ticket[-6:]]
+
+
+def test_dense_previews_stop_after_filling_the_page(tmp_path):
+    """Count decoded task IDs instead of relying on machine-specific timing."""
+    import json
+    from queue_ops import batch_history
+
+    task = "a" * 12
+    items = json.dumps([{"id": task}])
+    with sqlite3.connect(tmp_path / "dense.db") as db:
+        db.row_factory = sqlite3.Row
+        db.execute("create table batches(id, actor, items, created, confirmed)")
+        db.executemany(
+            "insert into batches values(?, 'owner', ?, 0, ?)",
+            [(f"{i:024x}", items, "done" if i == 0 else None) for i in range(100)],
+        )
+        decoded = []
+
+        def extract(value, path):
+            assert path == "$.id"
+            decoded.append(value)
+            return json.loads(value)["id"]
+
+        db.create_function("json_extract", 2, extract)
+        result = batch_history(db.execute, "owner", task)
+        assert result["more"]
+        assert [item["suffix"] for item in result["items"]] == [
+            f"{i:06x}" for i in [0, *range(99, 90, -1)]
+        ]
+        assert len(decoded) <= 11
