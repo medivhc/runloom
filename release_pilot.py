@@ -23,6 +23,16 @@ IMAGE = re.compile(r"sha256:[a-f0-9]{64}")
 FILES = ("compose.yaml", "compose.pilot.yaml")
 PILOT = "runloom-runloom-1"
 
+# This probe runs INSIDE old and candidate images. Do not import a new host
+# module into an old running image. A local credential must never leave it.
+LOOPBACK_HTTP = """
+import urllib.error,urllib.request
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        raise urllib.error.HTTPError(req.full_url,code,'Board redirect rejected',headers,fp)
+local_open=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect()).open
+"""
+
 
 def docker(*args, data=None, timeout=90):
     env = dict(os.environ)
@@ -102,14 +112,14 @@ def test_candidate(image: str):
             image,
         )
         # Only ephemeral credentials from this container. Do not mount the production workspace.
-        probe = """
+        probe = LOOPBACK_HTTP + """
 import json,urllib.request
 base='http://127.0.0.1:8000'
 for path in ('/', '/static/dashboard.css','/static/boot.js'):
-    if not urllib.request.urlopen(base+path,timeout=3).read(1): raise ValueError()
+    if not local_open(base+path,timeout=3).read(1): raise ValueError()
 token=json.load(open('/data/team.json'))['owner']
 request=urllib.request.Request(base+'/api/state',headers={'Authorization':'Bearer '+token})
-s=json.load(urllib.request.urlopen(request,timeout=3))
+s=json.load(local_open(request,timeout=3))
 if s.get('actor')!='owner' or s.get('tasks')!=[]: raise ValueError()
 if s.get('release_admission')!={'protocol':1,'closed':False}: raise ValueError('Candidate lacks admission support')
 """
@@ -232,11 +242,11 @@ def snapshot(data: Path, folder: Path, *, check_only=False):
 
 def verify_api_admission(closed: bool):
     # Verify the executing API, not merely a table left behind by newer code.
-    probe = """
+    probe = LOOPBACK_HTTP + """
 import json,sys,urllib.request
 token=json.load(open('/data/team.json'))['owner']
 request=urllib.request.Request('http://127.0.0.1:8000/api/state?limit=1',headers={'Authorization':'Bearer '+token})
-view=json.load(urllib.request.urlopen(request,timeout=3)).get('release_admission')
+view=json.load(local_open(request,timeout=3)).get('release_admission')
 if view!={'protocol':1,'closed':sys.argv[1]=='true'}: raise ValueError('Running API admission state is unsupported or unexpected')
 """
     docker("exec", PILOT, "python", "-c", probe, str(closed).lower(), timeout=15)

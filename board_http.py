@@ -11,5 +11,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(req.full_url, code, "Board redirect rejected", headers, fp)
 
 
-def open_board(request, *, timeout):
-    return urllib.request.build_opener(NoRedirect()).open(request, timeout=timeout)
+def open_board(request, *, timeout, direct=False):
+    handlers = [NoRedirect()]
+    if direct:
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
