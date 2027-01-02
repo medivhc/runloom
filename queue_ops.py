@@ -3,6 +3,8 @@
 import json
 import time
 from typing import Callable
+from fastapi import HTTPException
+
 import evolution
 from evolution import check, now, uid
 
@@ -16,7 +18,7 @@ def batch(
     audit: Callable,
     nextphase: Callable,
 ) -> dict | bool:
-    def manifest(ids):
+    def manifest(ids, worker=None):
         check(
             isinstance(ids, list)
             and 1 <= len(ids) <= 50
@@ -34,17 +36,38 @@ def batch(
             ),
             "清单外有任务依赖这些任务",
         )
+        if worker is not None:
+            # Read the same bindings under the write transaction at both gates.
+            projects = sorted({item["project"] for item in items})
+            marks = ",".join("?" for _ in projects)
+            bindings = q(
+                f"select name,worker from projects where name in ({marks})", projects
+            ).fetchall()
+            if len(bindings) != len(projects) or any(row["worker"] != worker for row in bindings):
+                raise HTTPException(
+                    409,
+                    "项目已不在所选执行机的绑定范围内，未放弃任何任务。请刷新队列后重新核对。",
+                    headers={"X-Runloom-Conflict": "batch-worker"},
+                )
+            # Keep the existing list format so earlier readers reject changed manifests.
+            return [dict(item, required_worker=worker) for item in items]
         return items
 
     if op == "batch/preview":
-        items = manifest(b.get("ids"))
+        worker = b.get("worker")
+        if "worker" in b:
+            check(isinstance(worker, str) and worker, "请指定执行机", 422)
+        items = manifest(b.get("ids"), worker)
         ticket = uid() + uid()
         q(
             "insert into batches values(?,?,?,?,null)",
             (ticket, a, json.dumps(items, ensure_ascii=False), time.time()),
         )
         audit(q, a, "预览批量放弃 " + ticket, ", ".join(t["id"] for t in items))
-        return dict(ticket=ticket, items=items)
+        reply = dict(ticket=ticket, items=items)
+        if worker is not None:
+            reply["worker"] = worker
+        return reply
     ticket = b.get("ticket")
     check(
         isinstance(ticket, str)
@@ -64,7 +87,9 @@ def batch(
     )
     items = json.loads(order["items"])
     ids = [t["id"] for t in items]
-    check(manifest(ids) == items, "清单有变，请重新核对")
+    # Scope is part of the server-issued ticket, never supplied by the confirmer.
+    worker = items[0].get("required_worker")
+    check(manifest(ids, worker) == items, "清单有变，请重新核对")
     q("update batches set confirmed=? where id=?", (now(), ticket))
     audit(q, a, "确认批量放弃 " + ticket, ", ".join(ids))
     for item in items:

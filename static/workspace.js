@@ -164,33 +164,58 @@ function group(name, list, empty = "暂无记录") {
   );
 }
 function chooseBatch() {
+  const items = Q.filter(queueMatcher());
+  const worker = queueScope && !queueScope.textOnly ? queueScope.worker : undefined;
+  const scope = worker ? `<div class="notice">绑定执行机 · ${workerLabel(worker)}</div>` : "";
   show(
-    `<h3>选择要放弃的排队任务</h3><p>将停止派发并保留账本。预览不会暂停执行机。</p>${Q.filter(queueMatcher())
+    `<h3>选择要放弃的排队任务</h3>${scope}<p>将停止派发并保留账本。预览不会暂停执行机。</p>${items
       .map(
         (t) =>
           `<label class=row><input type=checkbox name=dropItem value="${esc(t.id)}" style="width:auto">${esc(t.project)} · ${esc(t.title)} <code>${esc(t.id)}</code></label>`,
       )
-      .join("")}<button onclick="previewBatch()">核对清单</button>`,
+      .join("")}<button id=previewBatchButton>核对清单</button>`,
   );
+  const button = $("previewBatchButton");
+  button.onclick = () => previewBatch(button, worker, scope);
 }
-async function previewBatch() {
+
+function batchConflict(message) {
+  show(`<h3>请重新核对清单</h3><p role=alert>${esc(message)}</p>
+    <button class=main onclick="modal.close(); load()">刷新队列</button>`);
+}
+
+async function previewBatch(button, worker, scope) {
   const ids = Array.from(
     document.querySelectorAll("[name=dropItem]:checked"),
     (x) => x.value,
   );
   try {
-    const reply = await api("batch/preview", { ids });
+    const reply = await api("batch/preview", { ids, worker });
+    if (reply.worker !== worker) return batchConflict("无法核实执行机范围，请刷新后重试。");
     show(
-      `<h3>确认放弃 ${reply.items.length} 项任务</h3>${reply.items.map((t) => `<p>${t.id} · ${esc(t.project)} · ${esc(t.title)}</p>`).join("")}<p>确认后将从队列移除，清单 5 分钟内有效。</p><button disabled id=confirmBatch>请等待 10 秒</button>`,
+      `<h3>确认放弃 ${reply.items.length} 项任务</h3>${scope}${reply.items.map((t) => `<p>${esc(t.id)} · ${esc(t.project)} · ${esc(t.title)}</p>`).join("")}<p>确认后将从队列移除，清单 5 分钟内有效。</p><button disabled id=confirmBatch>请等待 10 秒</button>`,
     );
-    const button = $("confirmBatch");
+    const confirm = $("confirmBatch");
     setTimeout(() => {
-      button.disabled = false;
-      button.textContent = "确认放弃清单内全部任务";
+      confirm.disabled = false;
+      confirm.textContent = "确认放弃清单内全部任务";
     }, 10000);
-    button.onclick = () =>
-      act("batch/confirm", { ticket: reply.ticket, confirm: true });
+    confirm.onclick = () => confirmBatchDrop(confirm, reply.ticket);
   } catch (err) {
+    if (err.conflict === "batch-worker") return batchConflict(err.message);
+    alert(err.message);
+  }
+}
+
+async function confirmBatchDrop(button, ticket) {
+  button.disabled = true;
+  try {
+    await api("batch/confirm", { ticket, confirm: true });
+    if (button.isConnected) $("modal").close();
+    await load(true);
+  } catch (err) {
+    if (err.conflict === "batch-worker") return batchConflict(err.message);
+    button.disabled = false;
     alert(err.message);
   }
 }
