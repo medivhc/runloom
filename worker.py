@@ -19,6 +19,7 @@ from verdicts import ACCEPTED, requires_triage, triage_open, valid
 import adapter_io
 import monitoring
 import delivery
+from board_http import open_board
 
 
 def call(path, obj):
@@ -27,7 +28,7 @@ def call(path, obj):
         json.dumps(obj).encode(),
         {"Authorization": "Bearer " + cfg["token"], "Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=20) as f:
+    with open_board(req, timeout=20) as f:
         return json.load(f)
 
 

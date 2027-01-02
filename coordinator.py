@@ -11,6 +11,7 @@ import urllib.error
 import re
 from collections import Counter, defaultdict
 from go_review import credential
+from board_http import open_board
 
 
 def request(path, body=None):
@@ -26,7 +27,7 @@ def request(path, body=None):
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(req, timeout=15) as f:
+    with open_board(req, timeout=15) as f:
         return json.load(f)
 
 
