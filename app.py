@@ -9,6 +9,8 @@ import subprocess
 import sys
 import evolution
 import product_model
+import program
+import self_loop
 import goal_tracking
 import api_policy
 import dashboard_history
@@ -205,6 +207,8 @@ with db() as q:
     release_admission.init(q)
     evolution.init(q)
     product_model.init(q)
+    program.init(q)
+    self_loop.init(q)
     evolution.backfill(q)
 
 
@@ -762,6 +766,12 @@ def api(
         if op.startswith("product/"):
             check(request.method == "POST", "需要 POST", 405)
             return JSONResponse(product_model.handle(q, a, op, b), headers={"Cache-Control": "no-store"})
+        if op.startswith("program/"):
+            check(request.method == "POST", "需要 POST", 405)
+            return JSONResponse(program.handle(q, a, op, b), headers={"Cache-Control": "no-store"})
+        if op.startswith("loop/"):
+            check(request.method == "POST", "需要 POST", 405)
+            return JSONResponse(self_loop.handle(q, a, op, b), headers={"Cache-Control": "no-store"})
         if op == "issues/reconfirm":
             return issue_intake.reconfirm(q, a, b)
         if op.startswith("issues/"):
