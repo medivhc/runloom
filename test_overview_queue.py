@@ -21,7 +21,7 @@ def check_preview(post, expected, *messages, absent=()):
     const ctx = {state, Q: state.tasks.filter(t=>t.status==='queued'), R:[], D:[],
       $:()=>({hidden:true}), row:t=>{ selected.push(t.id); return t.title; },
       wait:t=>t.dep && state.tasks.find(p=>p.id===t.dep)?.status!=='done',
-      icon:()=>'', esc:String, fmt:String, owner:false, page:0};
+      icon:()=>'', esc:String, workerLabel:String, fmt:String, owner:false, page:0};
     vm.runInNewContext(fs.readFileSync('static/overview.js','utf8'), ctx);
     for (const key of ['fleetSummary','decisionRecovery','quotaPanel','projectCheck','metrics'])
       ctx[key]=()=>'';

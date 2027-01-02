@@ -163,7 +163,9 @@ def test_queue_shows_bound_worker_signal_without_changing_row_behavior(render):
     const row = () => ctx.row(task,true);
     const before = JSON.stringify(data);
     assert.match(row(),/绑定执行机.*worker:&lt;lab&gt;.*已暂停派发/s);
-    assert.doesNotMatch(row(),/<lab>|<button|draggable=true|locked|项目已暂停/);
+    assert.doesNotMatch(row(),/<lab>|draggable=true|locked|项目已暂停/);
+    assert.equal((row().match(/<button/g)||[]).length,1);
+    assert.ok(row().includes('onclick="inspectQueueAgent(this.dataset)">核对执行机'));
     assert.doesNotMatch(ctx.row(other,true),/绑定执行机|已暂停派发/);
     assert.equal(JSON.stringify(data),before);
     for (const key of ["history_page","decision_page","run_page","audit_page"]) {
@@ -226,7 +228,9 @@ def test_queue_heartbeat_mismatch_follows_the_exact_project_and_worker(render):
     const row = () => ctx.row(task,true);
     const warning = /上次心跳未上报此项目/;
     assert.match(row(),warning);
-    assert.doesNotMatch(row(),/locked|<button|已暂停派发/);
+    assert.doesNotMatch(row(),/locked|已暂停派发/);
+    assert.equal((row().match(/<button/g)||[]).length,1);
+    assert.ok(row().includes('onclick="inspectQueueAgent(this.dataset)">核对执行机'));
     assert.doesNotMatch(ctx.row({...task,project:"beta"},true),warning);
     data.history_page={};
     assert.doesNotMatch(row(),warning);
@@ -247,4 +251,37 @@ def test_queue_heartbeat_mismatch_follows_the_exact_project_and_worker(render):
     agent.projects=["beta"];
     data.projects[0].worker=null;
     assert.doesNotMatch(row(),warning);
+    """)
+
+
+def test_queue_inspection_keeps_exact_worker_and_rejects_stale_bindings(render):
+    render("""
+    vm.runInContext(fs.readFileSync("static/overview.js","utf8"),ctx);
+    const name="worker:alpha ";
+    const task={id:"first",project:"A",title:"same",grade:"S",status:"queued"};
+    data.tasks=[task];
+    data.runs=[];
+    data.projects=[{name:"A",worker:name},{name:"B",worker:name.trim()}];
+    data.agents=[{name:name.trim(),age:1,online:true,projects:["B"]},
+      {name,age:1,online:true,projects:["<only-A>"]}];
+    vm.runInContext("page=1; owner=true; Q=state.tasks",ctx);
+    const card=()=>ctx.queueAgentCard("first",name);
+    const before=JSON.stringify(data);
+    assert.match(ctx.row(task,true),/核对执行机/);
+    assert.match(card(),/worker:alpha␠/);
+    assert.match(card(),/&lt;only-A&gt;/);
+    assert.match(card(),/A · 上次未上报/);
+    assert.doesNotMatch(card(),/上报项目 B|<button|onclick|<only-A>/);
+    assert.equal(JSON.stringify(data),before);
+    data.agents.reverse();
+    assert.match(card(),/worker:alpha␠/);
+    data.projects[0].worker=name.trim();
+    assert.match(card(),/绑定已变化/);
+    assert.doesNotMatch(card(),/上报项目/);
+    data.projects[0].worker=name;
+    data.agents.shift();
+    assert.match(card(),/找不到原执行机/);
+    assert.doesNotMatch(ctx.row(task,true),/核对执行机/);
+    task.status="running";
+    assert.match(card(),/已不在队列中/);
     """)

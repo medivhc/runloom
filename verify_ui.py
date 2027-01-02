@@ -638,7 +638,17 @@ def dependency_alerts(browser, base, team, post, errors, parent, run):
     text = rows.inner_text()
     assert all(label in text for label in ("上游已放弃", "项目已暂停", "绑定执行机", "worker", "已暂停派发"))
     assert "上次心跳未上报此项目" in text
-    assert not rows.locator("button").count()
+    assert rows.locator("button").all_text_contents() == ["核对执行机"]
+    rows.get_by_role("button", name="核对执行机").tap()
+    assert "dependent · 上次未上报" in modal.inner_text()
+    assert modal.locator("button").all_text_contents() == ["关闭", "刷新绑定"]
+    assert modal.evaluate("el => el.scrollWidth <= el.clientWidth")
+    modal.get_by_role("button", name="刷新绑定").tap()
+    modal.get_by_text("dependent · 上次未上报", exact=True).wait_for()
+    modal.get_by_role("button", name="关闭").tap()
+    assert search.input_value() == first
+    assert rows.locator("code").all_text_contents() == [first]
+    print("Queue agent inspection passed: viewer, exact binding, refresh and search preserved")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     post("agents/pause", "owner", name="worker", paused=False)
     page.evaluate("load(true)")

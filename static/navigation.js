@@ -460,6 +460,10 @@ function render() {
     evolutionView,
     goalsView,
   ][page]();
+  if (page === 1 && $("modal").open && $("queueAgent")) {
+    const box = $("queueAgent");
+    box.innerHTML = queueAgentCard(box.dataset.taskId, JSON.parse(box.dataset.worker));
+  }
   if (page === 2) requestAnimationFrame(connectTasks);
 }
 function ageLabel(value) {
