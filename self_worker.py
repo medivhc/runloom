@@ -41,7 +41,7 @@ def configuration(root, token, subscription=None):
         main = dict(adapter="go-project", model=go_review.route)
         peer = dict(adapter="go-project", model=go_review.alternate)
     else:
-        subscription = project_edit.subscription_configuration(subscription)
+        subscription = go_review.subscription_configuration(subscription)
         main = dict(adapter="opencode-project-subscription", model=subscription["developer"])
         peer = dict(adapter="opencode-project-subscription", model=subscription["reviewer"])
     cfg = dict(
@@ -269,7 +269,7 @@ if __name__ == "__main__":
         path = args.opencode_subscription.absolute()
         if path.resolve() != path or not path.is_file() or path.stat().st_size > 4096:
             raise ValueError("Invalid local subscription route file")
-        subscription = project_edit.subscription_configuration(
+        subscription = go_review.subscription_configuration(
             json.loads(path.read_text(), object_pairs_hook=_unique)
         )
     main(

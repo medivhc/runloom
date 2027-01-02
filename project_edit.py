@@ -163,19 +163,6 @@ def gate(sources: dict, image: str, suite: bytes, log: Path) -> dict:
         return dict(log=log.name, log_sha256=digest(raw), suite_sha256=digest(suite))
 
 
-def subscription_configuration(config):
-    if (
-        not isinstance(config, dict)
-        or set(config) != {"cli", "version", "developer", "reviewer"}
-        or not isinstance(config["cli"], str)
-        or config["developer"] == config["reviewer"]
-    ):
-        raise ValueError("Require pinned distinct OpenCode Go subscription models")
-    for role in ("developer", "reviewer"):
-        go_review.subscription_endpoint(config[role], config["cli"], config["version"])
-    return config
-
-
 def stage(
     job,
     work,
@@ -195,7 +182,7 @@ def stage(
     phase = job["phase"]
     write = phase in ("develop", "fix")
     if subscription is not None:
-        subscription = subscription_configuration(subscription)
+        subscription = go_review.subscription_configuration(subscription)
         role = "developer" if phase in ("grill", "develop", "fix") else "reviewer"
         if phase not in (
             "grill", "develop", "fix", "contract-review", "review",

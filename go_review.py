@@ -256,6 +256,19 @@ def subscription_endpoint(model, cli_path, version):
     return executable
 
 
+def subscription_configuration(config):
+    if (
+        not isinstance(config, dict)
+        or set(config) != {"cli", "version", "developer", "reviewer"}
+        or not isinstance(config["cli"], str)
+        or config["developer"] == config["reviewer"]
+    ):
+        raise ValueError("Require pinned distinct OpenCode Go subscription models")
+    for role in ("developer", "reviewer"):
+        subscription_endpoint(config[role], config["cli"], config["version"])
+    return config
+
+
 def subscription_environment(model):
     # Preserve the existing signed-in application's configuration, not an
     # API key injected by Runloom. Windows needs its normal user/OS paths.

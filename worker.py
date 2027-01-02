@@ -139,7 +139,7 @@ def execute(job, cfg, base):
         project_subscription = None
         project_adapter = "go-project"
         if t["project"] in subscriptions:
-            from project_edit import subscription_configuration
+            from go_review import subscription_configuration
             project_subscription = subscription_configuration(subscriptions[t["project"]])
             project_adapter = "opencode-project-subscription"
             if (
