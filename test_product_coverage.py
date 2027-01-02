@@ -85,3 +85,26 @@ def test_requirement_coverage_links_goals_and_flags_stale_tasks(api):
         requirement=saved["key"], goal=goal,
     ) is True
     assert coordinator.TOOLS["product_coverage"][0] == "product/coverage"
+
+
+def test_manual_unrelated_goal_does_not_certify_coverage_and_retired_count(api):
+    from test_self_loop import build_accepted_goal, DOC
+
+    post = api
+    accepted = build_accepted_goal(post, independent=True)
+    current = post("product/revise", project="core", base=accepted["revision"],
+                   document=DOC + "\n- 支持导出报告\n- 旧预览")
+    before = post("product/coverage", "coordinator", project="core")
+    unrelated = next(r for r in before["requirements"] if r["text"] == "支持导出报告")
+    post("product/link", "member", project="core",
+         requirement=unrelated["key"], goal=accepted["goal"])
+    after = post("product/coverage", "coordinator", project="core")
+    unrelated = next(r for r in after["requirements"] if r["text"] == "支持导出报告")
+    assert unrelated["links"][0]["binding"] == "manual_reference"
+    assert unrelated["state"] == "uncovered"
+    assert after["summary"]["accepted"] == 1
+    post("product/revise", project="core", base=current, document=DOC + "\n- 支持导出报告")
+    final = post("product/coverage", "coordinator", project="core")
+    assert final["summary"]["retired"] == 1
+    assert final["summary"]["stale"] == 0
+    assert final["summary"]["total"] == final["summary"]["active"] + final["summary"]["retired"]

@@ -182,6 +182,7 @@ def _goal_evidence(q, goal):
         status=goal["status"], tasks=tasks, total=len(tasks), done=done,
         verified=verified,
         accepted=goal["status"] == "accepted"
+        and bool(plan) and len(tasks) == len(plan) == done == verified
         and bool(q("select 1 from goal_acceptance where goal=?", (goal["id"],)).fetchone()),
     )
 
@@ -228,6 +229,17 @@ def coverage(q, project, actor):
                     summary_goal = _goal_evidence(q, goal)
                     item["goal"] = summary_goal
                     item["status"] = goal["status"]
+                    # A manual link is context, not proof that a different
+                    # approved goal delivered this exact requirement.
+                    approved = q(
+                        """select target from product_proposals where project=?
+                           and kind='goal' and status='approved' and result=?
+                           and reviewer is not null and resolved is not null""",
+                        (project, goal["id"]),
+                    ).fetchall()
+                    item["binding"] = "approved_proposal" if any(
+                        requirement_key(p["target"]) == row["key"] for p in approved
+                    ) else "manual_reference"
                     if (
                         not active
                         and goal["status"] not in ("accepted", "rejected", "dropped")
@@ -247,18 +259,18 @@ def coverage(q, project, actor):
         goals = [x["goal"] for x in links if x.get("goal")]
         if not active:
             state = "stale" if goals else "retired"
-        elif any(g["accepted"] for g in goals):
+        elif any(x["goal"]["accepted"] for x in links
+                 if x.get("binding") == "approved_proposal"):
             state = "accepted"
-        elif goals and any(
-            g["status"] not in ("rejected", "dropped", "accepted") for g in goals
-        ):
+        elif any(x["goal"]["status"] not in ("rejected", "dropped", "accepted")
+                 for x in links if x.get("binding") == "approved_proposal"):
             state = "in_progress"
         else:
             state = "uncovered"
         summary["total"] += 1
-        summary["active" if active else "stale"] += 1
         if active:
-            summary[state] += 1
+            summary["active"] += 1
+        summary[state] += 1
         requirements.append(dict(
             key=row["key"], text=row["text"], active=active,
             state=state, links=links,
