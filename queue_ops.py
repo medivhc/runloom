@@ -20,14 +20,42 @@ def batch_status(q: Callable, actor: str, ticket: str | None) -> dict:
         (ticket, actor),
     ).fetchone()
     check(order, "找不到该清单", 404)
-    # A task may have been dropped by another batch. Only this transaction counts.
-    status = "unconfirmed"
+    return dict(
+        actor=actor, ticket=ticket, status=_batch_state(order, time.time()),
+        confirmed_at=order["confirmed"], ids=[t["id"] for t in json.loads(order["items"])],
+    )
+
+
+def _batch_state(order, at: float) -> str:
+    # Only this ticket's transaction counts, even when two lists overlap.
     if order["confirmed"]:
-        status = "confirmed"
-    elif time.time() - order["created"] > BATCH_TTL:
-        status = "expired"
-    return dict(actor=actor, ticket=ticket, status=status, confirmed_at=order["confirmed"],
-                ids=[t["id"] for t in json.loads(order["items"])])
+        return "confirmed"
+    return "expired" if at - order["created"] > BATCH_TTL else "unconfirmed"
+
+
+def batch_history(q: Callable, actor: str, task: str) -> dict:
+    check(re.fullmatch("[0-9a-fA-F]{12}", task), "请输入完整的 12 位任务编号", 422)
+    task = task.lower()
+    # The confirmed list can be older than later abandoned previews. Do not
+    # expose usable tickets or unrelated task details in this recovery view.
+    rows = q(
+        """select substr(b.id,-6) as suffix, b.created, b.confirmed,
+                  json_array_length(b.items) as size
+           from batches b
+           where b.actor=? and exists (
+               select 1 from json_each(b.items) item
+               where json_extract(item.value,'$.id')=?
+           )
+           order by b.confirmed is not null desc, b.rowid desc limit 11""",
+        (actor, task),
+    ).fetchall()
+    at = time.time()
+    items = [
+        dict(suffix=row["suffix"], count=row["size"], created=row["created"],
+             confirmed_at=row["confirmed"], status=_batch_state(row, at))
+        for row in rows[:10]
+    ]
+    return dict(actor=actor, task=task, items=items, more=len(rows) > 10)
 
 
 def batch(

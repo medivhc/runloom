@@ -573,11 +573,16 @@ def api(
     check(a, "访问令牌无效", 401)
     role = a.split(":")[0]
     b = b or {}
-    if op == "batch/status":
+    if op in ("batch/status", "batch/history"):
         check(request.method == "GET", "需要读取请求", 405)
         check(role == "owner", "仅负责人可核对批量操作", 403)
         with db(sweep=False, enforce_policy=True) as q:
-            result = queue_ops.batch_status(q, a, request.headers.get("X-Runloom-Batch-Ticket"))
+            if op == "batch/history":
+                ids = request.query_params.getlist("task")
+                check(len(ids) == 1, "请指定一个任务编号", 422)
+                result = queue_ops.batch_history(q, a, ids[0])
+            else:
+                result = queue_ops.batch_status(q, a, request.headers.get("X-Runloom-Batch-Ticket"))
             return JSONResponse(result, headers={"Cache-Control": "no-store"})
     if op == "result":
         api_policy.check_report(b)
