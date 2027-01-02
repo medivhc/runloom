@@ -135,3 +135,38 @@ def test_loop_open_requires_intent_and_scope(api):
     post("loop/open", "viewer", 403, project=PROJECT, name="x", objective="y")
     post("loop/view", loop="missing", code=404)
     post("loop/view", "worker", 403, loop="missing")
+
+
+def test_loop_rejects_unrelated_approved_goal_and_revision(api):
+    post, _, _ = api
+    evidence = build_accepted_goal(post, independent=True)
+    other = post(
+        "product/propose", "coordinator", project=PROJECT,
+        base=evidence["revision"], kind="goal",
+        target="保留离线保存能力", replacement="不同验收目标",
+        rationale="独立提案", evidence="不同目标证据",
+    )
+    other_goal = post("product/resolve", project=PROJECT, id=other,
+                      action="approve")["result"]
+    loop = post("loop/open", project=PROJECT, name="错误链",
+                objective="不能把旧目标算作新提案的成果")["id"]
+    for kind, ref in (
+        ("gap", other), ("proposal", other), ("decision", other),
+        ("goal", evidence["goal"]),
+    ):
+        post("loop/link", loop=loop, kind=kind, ref=ref)
+    post("loop/close", loop=loop, outcome="delivered", code=409)
+    post("loop/link", loop=loop, kind="goal", ref=other_goal)
+    assert not post("loop/view", loop=loop)["loops"][0]["ready_to_close"]
+    post("loop/close", loop=loop, outcome="delivered", code=409)
+
+    post("product/revise", project=PROJECT, base=evidence["revision"],
+         document=DOC + "\n新增要求")
+    new = post("loop/open", project=PROJECT, name="新版本",
+               objective="旧产品版本不能证明新版本交付")["id"]
+    for kind, ref in (
+        ("gap", evidence["proposal"]), ("proposal", evidence["proposal"]),
+        ("decision", evidence["proposal"]), ("goal", evidence["goal"]),
+    ):
+        post("loop/link", loop=new, kind=kind, ref=ref)
+    post("loop/close", loop=new, outcome="delivered", code=409)
