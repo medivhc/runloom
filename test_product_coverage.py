@@ -5,6 +5,8 @@ from fastapi.testclient import TestClient
 import pytest
 
 import coordinator
+import evolution
+import uuid
 
 
 @pytest.fixture()
@@ -108,3 +110,12 @@ def test_manual_unrelated_goal_does_not_certify_coverage_and_retired_count(api):
     assert final["summary"]["retired"] == 1
     assert final["summary"]["stale"] == 0
     assert final["summary"]["total"] == final["summary"]["active"] + final["summary"]["retired"]
+
+
+def test_uid_skips_all_numeric_phone_like_ids(monkeypatch):
+    values = iter([
+        uuid.UUID("12345678901212345678901212345678"),
+        uuid.UUID("abcdefabcdefabcdefabcdefabcdefab"),
+    ])
+    monkeypatch.setattr(evolution.uuid, "uuid4", lambda: next(values))
+    assert evolution.uid() == "abcdefabcdef"
