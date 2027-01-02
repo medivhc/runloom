@@ -25,3 +25,6 @@
 产品需求覆盖（2027-01-03）：产品文档版本、需求锚点与目标已建立可追溯映射。`POST /api/product/coverage` 返回当前版本每条需求的关联目标、任务完成数、已核验最终证据数和覆盖状态；批准产品 `goal` 提议会自动关联需求，也可用 `POST /api/product/link` 补链。文档删改需求后不自动取消已有工作，过时目标/任务单独列出交由负责人核查。协调者可经 MCP `product_coverage` 只读发现覆盖缺口与过时项，再提交待批准提议。离线验证见 `test_product_coverage.py` 与 `verify_vision.py`；真实项目中的需求覆盖质量和长期演进效果仍须用实际运行证据观察，不应把当前计算视图等同于完整自主架构设计或已验证的全局 ROI 优化。
 
 Coverage integrity: manually linked goals are visible as references only; accepted coverage requires an approved proposal bound to the exact requirement and every planned task's verified final evidence. Retired and stale are separate counts.
+
+
+Fenced code examples (backtick or tilde fences) are not requirement anchors. An existing anchor that becomes a code example is retired or flagged stale without erasing its previous links. The plain-body/bullet heuristic is not a full Markdown parser.
