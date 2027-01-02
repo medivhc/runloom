@@ -289,6 +289,21 @@ h3 {
   font-size: 12px;
   max-width: 100%;
 }
+.agentQueueInfo {
+  min-width: 0;
+  max-width: 100%;
+}
+.agentQueueInfo ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.agentQueueInfo + button {
+  flex: none;
+}
 .tag:not(.ok, .warn) {
   color: var(--brand);
   background: var(--tint);

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
 import subprocess
 import sys
@@ -644,6 +645,18 @@ def dependency_alerts(browser, base, team, post, errors, parent, run):
     assert "已暂停派发" not in text and "项目已暂停" in text and "上游已放弃" in text
     print("Queue worker status passed: exact ID, independent holds and refresh")
 
+    page.evaluate("go(7)")
+    bound = page.locator("""button[data-worker='"worker"']""")
+    assert "排队 3" in bound.locator("..").inner_text()
+    bindings = bound.locator("..").get_by_role("list", name="绑定项目")
+    assert bindings.get_by_role("listitem").all_text_contents() == ["dependent · 上次未上报"]
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    queue_mode = page.locator("#queueSearchMode")
+    bound.tap()
+    queue_mode.wait_for()
+    assert search.input_value() == "worker"
+    assert set(page.locator("#body .row code").all_text_contents()) == {first, indirect, second}
+    print("Agent queue link passed: bound names, heartbeat mismatch, viewer navigation and exact scope")
     search.fill("  WORKER  ")
     assert "执行机全名" in search.get_attribute("aria-label")
     page.evaluate("load(true)")
@@ -657,7 +670,11 @@ def dependency_alerts(browser, base, team, post, errors, parent, run):
     assert not page.locator("#body .row code").count()
     assert page.get_by_role("button", name="按文字搜索").is_visible()
     print("Queue worker filter passed: full name, mode toggle and unbind refresh")
-
+    page.evaluate("go(7)")
+    assert not bound.count()
+    assert not page.get_by_role("list", name="绑定项目").count()
+    page.evaluate("go(1)")
+    assert search.input_value() == ""
 
     search.fill("not-a-queue-task")
     assert "暂无匹配任务" in page.locator("#body").inner_text()
@@ -667,6 +684,138 @@ def dependency_alerts(browser, base, team, post, errors, parent, run):
     print("Queue search passed: viewer, same title, exact task ID, refresh, reset and no writes")
     page.close()
     print("Dependency alerts passed: viewer, old scan, two direct tasks, pause, no writes")
+
+
+def exact_worker_batch(browser, base, team, post, errors):
+    plain = "worker:alpha"
+    spaced = plain + " "
+    first, second, reference = [
+        post("tasks", "owner", title=title, project=project, grade="S", eta=1)
+        for project, title in (("scope-a", "first"), ("scope-b", "second"), ("scope-ref", plain))
+    ]
+    for project, worker in (("scope-a", spaced), ("scope-b", plain)):
+        post("projects/save", "owner", name=project, worker=worker, paused=False, version=0)
+    before = post("queue", "owner")
+    page = browser.new_page()
+    page.set_default_timeout(7000)
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    writes = []
+    page.on("request", lambda req: writes.append(req.url) if req.method != "GET" else None)
+    page.goto(base)
+    page.fill("#auth input", team["owner"])
+    page.click("#auth button")
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(7)")
+    page.wait_for_function("!state.history_page")
+    page.locator("""button[data-worker='"worker:alpha "']""").click()
+    search = page.locator("#search")
+    rows = page.locator("#body .row code")
+    mode = page.locator("#queueSearchMode")
+    batch = page.get_by_role("button", name="批量放弃")
+    assert search.input_value() == spaced
+    assert "worker:alpha␠" in page.locator(".queueScope").inner_text()
+    assert rows.all_text_contents() == [first]
+    page.evaluate("load(true)")
+    assert rows.all_text_contents() == [first]
+    mode.click()
+    assert rows.all_text_contents() == [reference]
+    mode.click()
+    assert rows.all_text_contents() == [first]
+    batch.click()
+    options = page.locator("#modal [name=dropItem]")
+    assert options.evaluate_all("els => els.map(el => el.value)") == [first]
+    options.check()
+    with page.expect_response(base + "/api/batch/preview") as preview:
+        page.get_by_role("button", name="核对清单").click()
+    assert [item["id"] for item in preview.value.json()["items"]] == [first]
+    page.locator("#confirmBatch").wait_for()
+    assert page.locator("#modal p").first.inner_text() == f"{first} · scope-a · first"
+    assert page.locator("#confirmBatch").is_disabled()
+    page.keyboard.press("Escape")
+    post("projects/save", "owner", name="scope-a", worker=None, paused=False, version=1)
+    page.evaluate("load(true)")
+    assert not rows.count() and not batch.count()
+    mode.click()
+    assert rows.all_text_contents() == [reference]
+    mode.click()
+    assert not rows.count() and not batch.count()
+    search.press("End")
+    search.press("Backspace")
+    assert search.input_value() == plain and rows.all_text_contents() == [second]
+    search.fill(" " + first.upper() + " ")
+    assert rows.all_text_contents() == [first]
+    assert writes == [base + "/api/batch/preview"], writes
+    assert post("queue", "owner") == before
+    page.close()
+    print("Exact worker passed: trailing space, refresh, text toggle, owner batch preview, unbind and edit")
+
+
+CONTROL_WORKERS = (
+    "worker:pair\rend", "worker:pair\nend", "worker:pair\r\nend",
+    "worker:null\x00end", "worker:null\ufffdend",
+)
+
+
+def control_worker_batches(browser, base, team, post, errors):
+    tasks = {}
+    for i, name in enumerate(CONTROL_WORKERS):
+        project = f"control-{i}"
+        tasks[project] = post("tasks", "owner", title="same", project=project, grade="S", eta=1)
+        post("projects/save", "owner", name=project, worker=name, paused=False, version=0)
+    before = post("queue", "owner")
+    page = browser.new_page()
+    page.set_default_timeout(7000)
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    writes = []
+    page.on("request", lambda req: writes.append(req.url) if req.method != "GET" else None)
+    page.goto(base)
+    page.fill("#auth input", team["owner"])
+    page.click("#auth button")
+    page.wait_for_function("!!state?.history_page")
+    for (project, task_id), name in zip(tasks.items(), CONTROL_WORKERS, strict=True):
+        page.evaluate("go(7)")
+        page.wait_for_function("!state.history_page")
+        # Select the card by its project, independently of the encoded identity.
+        card = page.locator("#body section").filter(has=page.get_by_text(project, exact=True))
+        assert card.locator("strong").first.inner_text() == json.dumps(name)
+        card.get_by_role("button", name="查看绑定任务 →").click()
+        assert page.locator(".queueScope strong").inner_text() == json.dumps(name)
+        rows = page.locator("#body .row code")
+        assert rows.all_text_contents() == [task_id], (project, rows.all_text_contents(), tasks)
+        page.evaluate("load(true)")
+        assert rows.all_text_contents() == [task_id]
+        page.get_by_role("button", name="批量放弃").click()
+        options = page.locator("#modal [name=dropItem]")
+        assert options.evaluate_all("els => els.map(el => el.value)") == [task_id]
+        options.check()
+        with page.expect_response(base + "/api/batch/preview") as preview:
+            page.get_by_role("button", name="核对清单").click()
+        assert [item["id"] for item in preview.value.json()["items"]] == [task_id]
+        page.locator("#confirmBatch").wait_for()
+        assert page.locator("#modal p").first.inner_text() == f"{task_id} · {project} · same"
+        assert page.locator("#confirmBatch").is_disabled()
+        page.keyboard.press("Escape")
+    assert writes == [base + "/api/batch/preview"] * len(tasks), writes
+    assert post("queue", "owner") == before
+
+    # Saving a pause must not silently rebind the project to a different worker.
+    page.evaluate("go(6)")
+    for project, name in zip(tasks, CONTROL_WORKERS, strict=True):
+        card = page.locator("#body section").filter(has=page.get_by_text(project, exact=True))
+        card.get_by_role("button", name="派发设置").click()
+        assert page.locator("#projectForm option:checked").first.inner_text().startswith(json.dumps(name))
+        page.select_option("#projectForm select[name=paused]", "yes")
+        with page.expect_response(base + "/api/projects/save") as saved:
+            page.click("#projectForm button")
+        assert saved.value.ok and saved.value.request.post_data_json["worker"] == name
+        page.wait_for_function(
+            "([project,name]) => state.projects.some(p => p.name === project && p.worker === name && p.paused)",
+            arg=[project, name],
+        )
+    assert writes == [base + "/api/batch/preview"] * len(tasks) + [base + "/api/projects/save"] * len(tasks)
+    assert post("queue", "owner") == before
+    page.close()
+    print("Control worker identities passed: CR, LF, CRLF, NUL and replacement character, owner previews and project saves")
 
 
 def check(base, team):
@@ -771,9 +920,10 @@ def check(base, team):
         page.locator("nav button").last.click()
         page.get_by_text("review-model").wait_for()
         page.on("dialog", lambda d: d.accept())
-        page.get_by_text("暂停派发", exact=True).click()
-        page.get_by_text("恢复派发", exact=True).click()
-        page.get_by_text("暂停派发", exact=True).wait_for()
+        worker_card = page.locator("#body section").filter(has=page.get_by_text("worker", exact=True))
+        worker_card.get_by_role("button", name="暂停派发", exact=True).click()
+        worker_card.get_by_role("button", name="恢复派发", exact=True).click()
+        worker_card.get_by_role("button", name="暂停派发", exact=True).wait_for()
         page.locator("nav button").nth(7).click()
         page.locator("#body button.main").click()
         page.fill("#goalform textarea", "登录页面；回归测试")
@@ -958,7 +1108,7 @@ def check(base, team):
         assert post("state", "owner")["issues"][0]["goal"]
         print("Paused plan progress and GitHub intake passed")
         page.click('nav [onclick="go(7)"]')
-        page.get_by_text("暂停派发", exact=True).first.wait_for()
+        worker_card.get_by_role("button", name="暂停派发", exact=True).wait_for()
         subtitle = page.inner_text("#subtitle")
         assert "180 秒" in subtitle and "45 秒" not in subtitle, subtitle
         print("Agent center shows the server heartbeat timeout", subtitle)
@@ -966,6 +1116,8 @@ def check(base, team):
         unknown_decision(browser, base, team, post, errors)
         parallel_decision(browser, base, team, post, errors)
         dependency_alerts(browser, base, team, post, errors, fault_id, fault["run"])
+        exact_worker_batch(browser, base, team, post, errors)
+        control_worker_batches(browser, base, team, post, errors)
         assert not errors, errors
         print(
             "Touch reorder, quota thresholds, freshness, weak review, decision age, reduced motion and Gantt lanes passed in Chromium emulation"
@@ -975,6 +1127,8 @@ def check(base, team):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as data, socket.socket() as sock:
+        identities = ["owner", "member", "viewer", "worker", "coordinator", "worker:alpha", "worker:alpha ", *CONTROL_WORKERS]
+        (Path(data) / "team.json").write_text(json.dumps({key: secrets.token_urlsafe(32) for key in identities}))
         sock.bind(("127.0.0.1", 0))
         base = f"http://127.0.0.1:{sock.getsockname()[1]}"
         proc = subprocess.Popen(

@@ -83,6 +83,8 @@ function turnRuns(direction) {
   window.scrollTo(0, 0);
 }
 function searchTasks(event) {
+  // Only an input edit leaves an explicit card selection, never a refresh.
+  if (page === 1 && queueScope?.fromCard) queueScope = null;
   if (page !== 4) return render();
   // Invalidate immediately, including the interval before the debounce fires.
   ++loadSerial;
@@ -328,8 +330,9 @@ function go(i, focusId = null, snapshot = null) {
     $("err").textContent = "";
   }
   page = i;
-  $("search").value = "";
-  queueScope = null;
+  const worker = i === 1 ? focusId : null;
+  $("search").value = worker || "";
+  queueScope = worker ? { input: worker, worker, textOnly: false, fromCard: true } : null;
   render();
   if (page === 4 || page === 5 || state.run_page || state.audit_page ||
       (state.decision_page && !compactDecision) || (page === 0) !== !!state.history_page)
@@ -349,6 +352,19 @@ const phaseName = (p) =>
     done: "已完成",
     dropped: "已放弃",
   })[p] || esc(p);
+// JSON escapes CR, LF and NUL before the HTML parser can normalize them.
+// Decode only after reading the DOM value. Presentation never supplies an ID.
+function workerValue(name) {
+  return esc(JSON.stringify(name));
+}
+
+function workerLabel(name) {
+  if (name === name.trim() && !/[\x00-\x1f\x7f-\x9f\ufffd]/.test(name)) return esc(name);
+  const visible = JSON.stringify(name).replaceAll(" ", "␠")
+    .replace(/[\x7f-\x9f\ufffd]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+  return esc(visible);
+}
+
 let queueScope = null;
 function toggleQueueSearch() {
   if (!queueScope) return;
@@ -358,11 +374,13 @@ function toggleQueueSearch() {
 }
 
 function queueMatcher() {
-  const input = $("search").value.trim(), query = input.toLowerCase();
-  if (queueScope && queueScope.input !== input) queueScope = null;
-  if (!query) return () => true;
-  // A known ID wins even if the task has already left the queue.
-  const exact = state.tasks.find(t => String(t.id).toLowerCase() === query);
+  // A worker identity is opaque. Only manual searches normalize and resolve IDs.
+  const fromCard = queueScope?.fromCard;
+  const input = (fromCard ? queueScope.input : $("search").value).trim();
+  const query = input.toLowerCase();
+  if (!fromCard && queueScope && queueScope.input !== input) queueScope = null;
+  if (!fromCard && !query) return () => true;
+  const exact = !fromCard && state.tasks.find(t => String(t.id).toLowerCase() === query);
   if (exact) {
     queueScope = null;
     return t => t.id === exact.id;

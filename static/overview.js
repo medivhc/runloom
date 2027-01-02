@@ -197,7 +197,39 @@ function usagePanel() {
     ),
   );
 }
+function agentQueueSummary() {
+  // Heartbeat projects describe capabilities, not project assignments.
+  const totals = new Map(), bindings = new Map();
+  for (const { name, worker } of state.projects) {
+    if (!worker) continue;
+    if (!totals.has(worker)) totals.set(worker, { projects: [], queued: 0, running: 0 });
+    const count = totals.get(worker);
+    count.projects.push(name);
+    bindings.set(name, count);
+  }
+  for (const t of state.tasks) {
+    const count = bindings.get(t.project);
+    if (count && (t.status === "queued" || t.status === "running")) count[t.status]++;
+  }
+  return totals;
+}
+
+function agentQueueLink(agent, summary) {
+  if (!summary) return "<div class=row><small>暂无绑定项目</small></div>";
+  const { projects, queued, running } = summary;
+  const reported = new Set(agent.projects);
+  const items = projects.map((name) => {
+    const missing = agent.age != null && !reported.has(name);
+    return `<li class="tag${missing ? " warn" : ""}">${esc(name)}${missing ? " · 上次未上报" : ""}</li>`;
+  });
+  return `<div class="row flex"><div class="agentQueueInfo">
+    <small>绑定 ${projects.length} 个项目 · 排队 ${queued} · 执行中 ${running}</small>
+    <ul aria-label="绑定项目">${items.join("")}</ul></div>
+    <button class=link data-worker="${workerValue(agent.name)}" onclick="go(1, JSON.parse(this.dataset.worker))">查看绑定任务 →</button></div>`;
+}
+
 function agents() {
+  const totals = agentQueueSummary();
   return (
     viewerAccess() +
     operatorCard() +
@@ -208,7 +240,7 @@ function agents() {
         const r = state.runs.find((r) => r.id === a.run);
         const t = state.tasks.find((t) => t.run === a.run && a.run);
         const status = `<span class="tag ${a.online ? "ok" : "warn"}"><i class=dot></i>${agentStatus(a)}</span>`;
-        const title = `<div class=row><span class=symbol>${icon(7)}</span><div class=grow><strong>${esc(a.name)}</strong>　${status} ${a.paused ? '<span class="tag warn">已暂停派发</span>' : ""}<br><small>${a.age === null ? "暂无有效执行机心跳" : "上次心跳距同步时 " + a.age + " 秒"} · ${a.projects.length ? esc(a.projects.join(" / ")) : "暂无项目上报"}</small></div>${owner ? `<button onclick="toggleAgent(${i})">${a.paused ? "恢复派发" : "暂停派发"}</button>` : ""}</div>`;
+        const title = `<div class=row><span class=symbol>${icon(7)}</span><div class=grow><strong>${workerLabel(a.name)}</strong>　${status} ${a.paused ? '<span class="tag warn">已暂停派发</span>' : ""}<br><small>${a.age === null ? "暂无有效执行机心跳" : "上次心跳距同步时 " + a.age + " 秒"} · ${a.projects.length ? "上报项目 " + esc(a.projects.join(" / ")) : "暂无项目上报"}</small></div>${owner ? `<button onclick="toggleAgent(${i})">${a.paused ? "恢复派发" : "暂停派发"}</button>` : ""}</div>`;
         const current = r
           ? `<div class=row><div class=grow><b>${esc(t?.title)}</b><br><small>${phaseName(r.phase)} · ${fmt(r.started)} 开始 · ${a.online ? "等待交卷" : "执行状态待核查"}</small></div><button onclick="details('${r.id}')">运行详情 ↗</button></div>`
           : "";
@@ -221,6 +253,7 @@ function agents() {
         return (
           "<section>" +
           title +
+          agentQueueLink(a, totals.get(a.name)) +
           (a.metrics
             ? `<div class=row><small>上次采样 · 磁盘可用 ${(a.metrics.disk_free_mb / 1024).toFixed(1)} / ${(a.metrics.disk_total_mb / 1024).toFixed(1)} GiB · 每核一分钟负载 ${a.metrics.load_pct}%</small>${a.metrics.disk_free_mb * 10 < a.metrics.disk_total_mb ? '<span class="tag warn">磁盘不足 10%</span>' : ""}</div>`
             : "") +
