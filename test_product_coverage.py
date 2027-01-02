@@ -119,3 +119,27 @@ def test_uid_skips_all_numeric_phone_like_ids(monkeypatch):
     ])
     monkeypatch.setattr(evolution.uuid, "uuid4", lambda: next(values))
     assert evolution.uid() == "abcdefabcdef"
+
+
+def test_fenced_examples_are_not_active_requirements(api):
+    post = api
+    doc = (
+        "# Product intent\n```inline example```\n- Offline save\n"
+        "````python\n- Example, not a requirement\n```\n"
+        "still in example\n````\n"
+        "~~~json\n- Another example\n~~~\n"
+        "- Export report\n```\nUnclosed example"
+    )
+    base = post("product/revise", project="core", base=None, document=doc)
+    view = post("product/coverage", "coordinator", project="core")
+    assert [r["text"] for r in view["requirements"] if r["active"]] == [
+        "Offline save", "Export report"
+    ]
+    before = {r["text"]: r["key"] for r in view["requirements"]}
+    post("product/revise", project="core", base=base,
+         document="# Product intent\n- Export report\n```\n- Offline save\n```")
+    after = post("product/coverage", "coordinator", project="core")
+    assert after["summary"]["active"] == 1
+    assert after["summary"]["retired"] == 1
+    saved = next(r for r in after["requirements"] if r["text"] == "Offline save")
+    assert saved["key"] == before["Offline save"] and not saved["active"]

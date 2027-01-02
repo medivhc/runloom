@@ -50,9 +50,26 @@ def extract_requirements(doc):
     creates a new requirement while unrelated document edits keep old links.
     """
     items, seen = [], set()
+    fence = None
     for raw in doc.splitlines():
         line = raw.strip()
-        if not line or line.startswith("#") or line.startswith("```"):
+        # An opening fence may carry a language tag. A closing fence must
+        # use the same marker, at least its opening length, with no body.
+        if line and line[0] in ("`", "~"):
+            marker = line[0]
+            count = len(line) - len(line.lstrip(marker))
+            if count >= 3:
+                if fence is None:
+                    # A backtick fence info string cannot contain backticks.
+                    # Keep inline examples from opening an unterminated block.
+                    if marker == "`" and marker in line[count:]:
+                        continue
+                    fence = (marker, count)
+                    continue
+                if marker == fence[0] and count >= fence[1] and not line[count:].strip():
+                    fence = None
+                    continue
+        if fence is not None or not line or line.startswith("#"):
             continue
         if line[:2] in ("- ", "* ", "+ "):
             line = line[2:].strip()
