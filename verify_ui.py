@@ -1145,6 +1145,34 @@ def hidden_queue_moves(browser, base, team, post, errors):
     assert page.input_value("#search") == ids[1]
     assert f"完整队列第 {len(before)-1} 位" in page.locator("#body [draggable=true]").inner_text()
     print("Filtered order recovery passed: one write, failed read, exact match and later divergence")
+
+    # Ordinary, unfiltered moves use the same recovery. While a response is
+    # outstanding, a rapid second click must not emit a second write.
+    page.fill("#search", "")
+    previous = order()
+    held = []
+    page.route(endpoint, lambda route: held.append((route, route.fetch())), times=1)
+    row = page.locator("#body [draggable=true]").filter(has=page.locator("code", has_text=extra))
+    with page.expect_request(endpoint):
+        row.get_by_role("button", name="上移").tap()
+    page.wait_for_function("!!activeQueueMove()")
+    row.get_by_role("button", name="上移").tap()
+    assert len(held) == 1 and writes == [endpoint] * 4
+    route, reply = held[0]
+    assert reply.status == 200
+    route.abort()
+    status.get_by_text("当前队序与目标一致", exact=False).wait_for()
+    modal.get_by_role("button", name="关闭").tap()
+    page.get_by_role("button", name="核对顺序").wait_for()
+    row.get_by_role("button", name="上移").tap()
+    assert writes == [endpoint] * 4
+    page.get_by_role("button", name="核对顺序").tap()
+    status.get_by_text("当前队序与目标一致", exact=False).wait_for()
+    assert order() == previous[:-2] + [extra, previous[-2]]
+    modal.get_by_role("button", name="刷新队列").tap()
+    page.wait_for_function("!activeQueueMove()")
+    assert writes == [endpoint] * 4 and reads == ["GET"] * 7
+    print("Direct order recovery passed: one write despite duplicate click, reopened read-only check")
     page.close()
 
 

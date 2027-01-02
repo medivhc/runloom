@@ -348,7 +348,7 @@ function queueView() {
   const history = owner ? ' <button class=link onclick="showBatchHistory()">查放弃记录</button>' : "";
   const batch = owner && !pending && queued.length
     ? ' <button class=link onclick="chooseBatch()">批量放弃</button>' : "";
-  return reminder + queueSearchBanner() + group("正在执行", R.filter(matches).map(t => row(t)), "无匹配的运行任务") +
+  return queueMoveNotice() + reminder + queueSearchBanner() + group("正在执行", R.filter(matches).map(t => row(t)), "无匹配的运行任务") +
     group("待派发队列" + batch + history, queued.map(t => row(t, true, positions?.get(t))), "暂无匹配任务");
 }
 
