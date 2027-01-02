@@ -11,6 +11,10 @@ import uuid
 REPORT_LIMIT = 256 * 1024
 
 
+class UnconfirmedReceipt(RuntimeError):
+    """A successful HTTP response did not acknowledge this submission."""
+
+
 def report_error(report):
     """One wire contract for the API and the standalone worker."""
     if not isinstance(report, str):
@@ -70,6 +74,11 @@ def send(path, url, files, call):
     for delay in (1, 2, 4, 8, None):
         try:
             ack = call("result", body)
+            # Valid JSON alone is not an acknowledgement. The server only
+            # returns true for this delivery, or historical for a prior phase.
+            # Keep the exact outbox packet and delivery ID on uncertain replies.
+            if ack is not True and ack != "historical":
+                raise UnconfirmedReceipt("Submission acknowledgement missing or invalid")
             break
         except urllib.error.HTTPError as exc:
             # Immutable outbox entries cannot heal a conflict or validation error.
@@ -83,7 +92,7 @@ def send(path, url, files, call):
                 return
             if exc.code < 500 or delay is None:
                 raise
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError, UnconfirmedReceipt):
             if delay is None:
                 raise
         time.sleep(delay)
