@@ -341,9 +341,12 @@ function queueSearchBanner() {
 function queueView() {
   const matches = queueMatcher();
   const queued = Q.filter(matches);
-  const batch = owner && queued.length
+  const pending = pendingBatch();
+  const reminder = pending ? `<div class="notice">批量放弃结果待核实 · 清单尾号 ${esc(pending.slice(-6))}
+    <button onclick="checkBatchReceipt()">核对结果</button></div>` : "";
+  const batch = owner && !pending && queued.length
     ? ' <button class=link onclick="chooseBatch()">批量放弃</button>' : "";
-  return queueSearchBanner() + group("正在执行", R.filter(matches).map(t => row(t)), "无匹配的运行任务") +
+  return reminder + queueSearchBanner() + group("正在执行", R.filter(matches).map(t => row(t)), "无匹配的运行任务") +
     group("待派发队列" + batch, queued.map(t => row(t, true)), "暂无匹配任务");
 }
 

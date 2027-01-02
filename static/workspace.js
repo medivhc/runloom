@@ -43,11 +43,12 @@ let syncTime,
   task = (id) => state.tasks.find((t) => t.id === id) ??
     state.run_page?.dependencies.find((t) => t.id === id),
   wait = (t, parent = t.dep && task(t.dep)) => t.dep && parent?.status !== "done";
-async function api(path, b, signal) {
+async function api(path, b, signal, headers = {}) {
   let r = await fetch("/api/" + path, {
       method: b ? "POST" : "GET",
       signal,
       headers: {
+        ...headers,
         Authorization: "Bearer " + token,
         "Content-Type": "application/json",
       },
@@ -56,6 +57,7 @@ async function api(path, b, signal) {
     v = await r.json();
   if (!r.ok) {
     const error = Error(v.detail);
+    error.status = r.status;
     error.conflict = r.headers.get("X-Runloom-Conflict");
     error.decisionRejected = r.status === 409 && r.headers.get("X-Runloom-Decision") === "rejected";
     throw error;
@@ -164,36 +166,152 @@ function group(name, list, empty = "暂无记录") {
   );
 }
 function chooseBatch() {
+  const items = Q.filter(queueMatcher());
+  const worker = queueScope && !queueScope.textOnly ? queueScope.worker : undefined;
+  const scope = worker ? `<div class="notice">绑定执行机 · ${workerLabel(worker)}</div>` : "";
   show(
-    `<h3>选择要放弃的排队任务</h3><p>将停止派发并保留账本。预览不会暂停执行机。</p>${Q.filter(queueMatcher())
+    `<h3>选择要放弃的排队任务</h3>${scope}<p>将停止派发并保留账本。预览不会暂停执行机。</p>${items
       .map(
         (t) =>
           `<label class=row><input type=checkbox name=dropItem value="${esc(t.id)}" style="width:auto">${esc(t.project)} · ${esc(t.title)} <code>${esc(t.id)}</code></label>`,
       )
-      .join("")}<button onclick="previewBatch()">核对清单</button>`,
+      .join("")}<button id=previewBatchButton>核对清单</button>`,
   );
+  const button = $("previewBatchButton");
+  button.onclick = () => previewBatch(button, worker, scope);
 }
-async function previewBatch() {
-  const ids = Array.from(
-    document.querySelectorAll("[name=dropItem]:checked"),
-    (x) => x.value,
-  );
+
+function batchConflict(message) {
+  show(`<h3>请重新核对清单</h3><p role=alert>${esc(message)}</p>
+    <button class=main onclick="modal.close(); load()">刷新队列</button>`);
+}
+
+// All dialogs share one element. A later show() replaces the original button.
+function batchDialogActive(button) {
+  return button.isConnected && $("modal").open;
+}
+
+async function previewBatch(button, worker, scope) {
+  if (button.disabled || !batchDialogActive(button)) return;
+  const options = Array.from($("modal").querySelectorAll("[name=dropItem]"));
+  const ids = options.filter(x => x.checked).map(x => x.value);
+  button.disabled = true;
+  for (const option of options) option.disabled = true;
   try {
-    const reply = await api("batch/preview", { ids });
+    const reply = await api("batch/preview", { ids, worker });
+    if (!batchDialogActive(button)) return;
+    if (reply.worker !== worker) return batchConflict("无法核实执行机范围，请刷新后重试。");
     show(
-      `<h3>确认放弃 ${reply.items.length} 项任务</h3>${reply.items.map((t) => `<p>${t.id} · ${esc(t.project)} · ${esc(t.title)}</p>`).join("")}<p>确认后将从队列移除，清单 5 分钟内有效。</p><button disabled id=confirmBatch>请等待 10 秒</button>`,
+      `<h3>确认放弃 ${reply.items.length} 项任务</h3>${scope}${reply.items.map((t) => `<p>${esc(t.id)} · ${esc(t.project)} · ${esc(t.title)}</p>`).join("")}<p>确认后将从队列移除，清单 5 分钟内有效。</p><button disabled id=confirmBatch>请等待 10 秒</button>`,
     );
-    const button = $("confirmBatch");
+    const confirm = $("confirmBatch");
     setTimeout(() => {
-      button.disabled = false;
-      button.textContent = "确认放弃清单内全部任务";
+      if (!batchDialogActive(confirm)) return;
+      confirm.disabled = false;
+      confirm.textContent = "确认放弃清单内全部任务";
     }, 10000);
-    button.onclick = () =>
-      act("batch/confirm", { ticket: reply.ticket, confirm: true });
+    confirm.onclick = () => confirmBatchDrop(confirm, reply.ticket);
   } catch (err) {
+    if (!batchDialogActive(button)) return;
+    if (err.conflict === "batch-worker") return batchConflict(err.message);
+    button.disabled = false;
+    for (const option of options) option.disabled = false;
     alert(err.message);
   }
 }
+
+// Persist only the ticket before sending. Closing the dialog or reloading the
+// queue must never turn an interrupted confirmation into another write.
+const batchKey = actor => "runloom.batch.v1/" + encodeURIComponent(actor);
+
+function pendingBatch() {
+  if (!owner || !state.actor) return null;
+  const ticket = sessionStorage[batchKey(state.actor)];
+  return /^[0-9a-f]{24}$/.test(ticket) ? ticket : null;
+}
+
+function clearBatch(actor, ticket) {
+  if (state.actor !== actor || pendingBatch() !== ticket) return;
+  sessionStorage.removeItem(batchKey(actor));
+  if (page === 1) render();
+}
+
+async function confirmBatchDrop(button, ticket) {
+  if (button.disabled || !batchDialogActive(button) || pendingBatch()) return;
+  const actor = state.actor;
+  try {
+    sessionStorage.setItem(batchKey(actor), ticket);
+  } catch {
+    return batchConflict("无法保存核对凭据，未发送确认请求。请检查浏览器存储。");
+  }
+  button.disabled = true;
+  button.textContent = "正在确认…";
+  render();
+  try {
+    const ok = await api("batch/confirm", { ticket, confirm: true }, AbortSignal.timeout(15000));
+    if (ok !== true) throw Error();
+  } catch (err) {
+    if (state.actor !== actor || pendingBatch() !== ticket) return;
+    if (err.conflict === "batch-worker") {
+      clearBatch(actor, ticket);
+      if (batchDialogActive(button)) batchConflict(err.message);
+    } else if (batchDialogActive(button)) {
+      checkBatchReceipt(err.status === 409 ? err.message : "");
+    }
+    return;
+  }
+  if (state.actor !== actor) return;
+  if (batchDialogActive(button)) {
+    clearBatch(actor, ticket);
+    $("modal").close();
+  }
+  await load(true);
+}
+
+async function checkBatchReceipt(reason = "") {
+  const actor = state.actor, ticket = pendingBatch();
+  if (!ticket) return;
+  show("<h3>核对批量放弃结果</h3><div id=batchResult role=status>正在查询原清单…</div>");
+  const box = $("batchResult");
+  const active = () => batchDialogActive(box) && state.actor === actor && pendingBatch() === ticket;
+  let message = "无法核实结果，原请求仍可能生效。";
+  try {
+    const result = await api("batch/status", undefined, AbortSignal.timeout(10000),
+      { "X-Runloom-Batch-Ticket": ticket });
+    if (!active()) return;
+    if (result.actor !== actor || result.ticket !== ticket || !Array.isArray(result.ids) ||
+        !result.ids.length || !result.ids.every(id => /^[0-9a-f]{12}$/.test(id))) throw Error();
+    const ids = result.ids.map(id => `<code>${esc(id)}</code>`).join(" ");
+    if (result.status === "confirmed" && result.confirmed_at) {
+      box.innerHTML = `<p>已放弃 ${result.ids.length} 项任务 · ${esc(fmt(result.confirmed_at))}</p>${ids}`;
+      clearBatch(actor, ticket);
+      await load(true);
+      return;
+    }
+    if (result.status === "expired") {
+      box.innerHTML = `<p>该清单已过期，未确认。请刷新队列后重新选择。</p>${ids}`;
+      clearBatch(actor, ticket);
+      await load(true);
+      return;
+    }
+    if (result.status === "unconfirmed")
+      message = reason || "暂未查到确认记录，原请求可能仍在处理。";
+  } catch {
+    if (!active()) return;
+  }
+  box.innerHTML = `<p>${esc(message)}请勿重复提交。</p>
+    <p>清单尾号 ${esc(ticket.slice(-6))} · 核对只查询结果。</p>
+    <button class=main id=retryBatch>重新核对</button>
+    <button id=forgetBatch>移除本页提醒</button>`;
+  $("retryBatch").onclick = () => checkBatchReceipt(reason);
+  $("forgetBatch").onclick = () => {
+    if (!active() || !confirm("原请求仍可能生效。移除提醒后将无法在这里核对，确定移除？")) return;
+    clearBatch(actor, ticket);
+    $("modal").close();
+    load(true);
+  };
+}
+
 function selfGrant(t) {
   if (!owner || !t.self_confirmation || ["done", "dropped"].includes(t.status)) return "";
   if (!t.self_eligible) return "";
