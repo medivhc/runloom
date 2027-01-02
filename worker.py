@@ -518,6 +518,17 @@ def monitor(stop, payload, active):
 
 
 def serve():
+    import adapter_io
+    import command_policy
+
+    command_policy.install(cfg)
+    try:
+        _serve()
+    finally:
+        adapter_io.set_policy(None)
+
+
+def _serve():
     payload = capabilities(cfg)
     call("heartbeat", dict(payload, metrics=monitoring.snapshot()))
     stop = threading.Event()

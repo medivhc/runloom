@@ -6,6 +6,7 @@
 !evolution.py
 !go_review.py
 !adapter_io.py
+!command_policy.py
 !ledger.py
 !monitoring.py
 !web_policy.py
