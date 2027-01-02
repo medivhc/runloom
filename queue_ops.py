@@ -38,17 +38,26 @@ def batch_history(q: Callable, actor: str, task: str) -> dict:
     task = task.lower()
     # The confirmed list can be older than later abandoned previews. Do not
     # expose usable tickets or unrelated task details in this recovery view.
-    rows = q(
-        """select substr(b.id,-6) as suffix, b.created, b.confirmed,
+    # Skip JSON parsing for obvious misses. An escaped ID is possible in
+    # older JSON, so keep the exact per-item check for any Unicode escape.
+    # Read both groups in the caller's transaction. In rowid order SQLite
+    # can stop as soon as the page and its one lookahead row are full.
+    query = r"""select substr(b.id,-6) as suffix, b.created, b.confirmed,
                   json_array_length(b.items) as size
            from batches b
-           where b.actor=? and exists (
+           where b.actor=? and (b.confirmed is not null)=?
+             and (instr(b.items, ?) > 0 or instr(b.items, '\u') > 0)
+             and exists (
                select 1 from json_each(b.items) item
                where json_extract(item.value,'$.id')=?
            )
-           order by b.confirmed is not null desc, b.rowid desc limit 11""",
-        (actor, task),
-    ).fetchall()
+           order by b.rowid desc limit ?"""
+    rows = []
+    for confirmed in (True, False):
+        remaining = 11 - len(rows)
+        if not remaining:
+            break
+        rows.extend(q(query, (actor, confirmed, task, task, remaining)))
     at = time.time()
     items = [
         dict(suffix=row["suffix"], count=row["size"], created=row["created"],

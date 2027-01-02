@@ -78,3 +78,50 @@ def test_oldest_preview_confirmed_is_never_hidden(api, monkeypatch):
     assert result["more"] and len(result["items"]) == 10
     assert result["items"][0]["status"] == "confirmed"
     assert result["items"][1]["suffix"] == tickets[-1][-6:]
+
+
+def test_history_keeps_escaped_ids_and_rejects_substrings(api, tmp_path):
+    post, client, team = api
+    task = create(post)
+    ticket = post("batch/preview", ids=[task])["ticket"]
+    # The raw text does not contain the ID, but the JSON item still does.
+    escaped = r"\u%04x" % ord(task[0]) + task[1:]
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("update batches set items=replace(items,?,?) where id=?", (task, escaped, ticket))
+        db.execute(
+            "insert into batches select ?,actor,replace(items,?,?),created,confirmed "
+            "from batches where id=?",
+            ("f" * 24, escaped, task + "0", ticket),
+        )
+    result = history(client, team, task)
+    assert [item["suffix"] for item in result["items"]] == [ticket[-6:]]
+
+
+def test_dense_previews_stop_after_filling_the_page(tmp_path):
+    """Count decoded task IDs instead of relying on machine-specific timing."""
+    import json
+    from queue_ops import batch_history
+
+    task = "a" * 12
+    items = json.dumps([{"id": task}])
+    with sqlite3.connect(tmp_path / "dense.db") as db:
+        db.row_factory = sqlite3.Row
+        db.execute("create table batches(id, actor, items, created, confirmed)")
+        db.executemany(
+            "insert into batches values(?, 'owner', ?, 0, ?)",
+            [(f"{i:024x}", items, "done" if i == 0 else None) for i in range(100)],
+        )
+        decoded = []
+
+        def extract(value, path):
+            assert path == "$.id"
+            decoded.append(value)
+            return json.loads(value)["id"]
+
+        db.create_function("json_extract", 2, extract)
+        result = batch_history(db.execute, "owner", task)
+        assert result["more"]
+        assert [item["suffix"] for item in result["items"]] == [
+            f"{i:06x}" for i in [0, *range(99, 90, -1)]
+        ]
+        assert len(decoded) <= 11
