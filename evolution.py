@@ -166,6 +166,11 @@ def propose(q, actor, b):
         clean(text) and clean(scope, 80), "摘要或范围无效，禁止包含凭据或个人信息", 422
     )
     allowed = {"kind", "run", "n", "summary", "scope", "rule"}
+    automatic_score = "automatic_score" in b
+    if automatic_score:
+        check(actor.split(":")[0] == "coordinator" and kind == "task"
+              and "automatic_lesson" not in b, "评分提议须由协调者提交", 403)
+        allowed.add("automatic_score")
     automatic = b.get("automatic_lesson") is True
     if automatic and actor.split(":")[0] == "coordinator" and kind == "knowledge":
         allowed.add("automatic_lesson")
@@ -175,6 +180,14 @@ def propose(q, actor, b):
         422,
     )
     text, scope = text.strip(), scope.strip()
+    if automatic_score:
+        # The coordinator's snapshot may be stale: recalculate the exact
+        # current finished-run candidate within the same write transaction.
+        matches = [x for x in review_scorecard.followups(q, clean)
+                   if x["project"] == project and x["run"] == run and x["n"] == n
+                   and x["summary"] == text and x["scope"] == scope
+                   and x["automatic_score"] == b["automatic_score"]]
+        check(len(matches) == 1, "评分来源已变化或不适用，请重新巡检", 409)
     if automatic:
         # The API holds BEGIN IMMEDIATE here. Verify the same run/task/project
         # pair as the proof read, even on a retry. Never veto a manual proposal.
@@ -1059,6 +1072,7 @@ def inbox(q, ts, *, automatic=False, backfill=False, seen=None):
         )
         if not clean(t["title"], 2000):
             t["title"] = "[filtered]"
+    review_gaps = review_scorecard.gaps(q, clean)
     data = dict(
         queue=queue,
         tracking=[
@@ -1075,7 +1089,8 @@ def inbox(q, ts, *, automatic=False, backfill=False, seen=None):
             "select t.project,r.id,r.phase,r.started from runs r join tasks t on r.id=t.run where t.status='running'",
         ),
         captures=signals(q, automatic=automatic, backfill=backfill, seen=seen),
-        review_gaps=review_scorecard.gaps(q, clean),
+        review_gaps=review_gaps,
+        score_followups=review_scorecard.followups(q, clean, review_gaps),
         proposals=proposal_refs(q, automatic),
         rules=RULES,
     )

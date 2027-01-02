@@ -161,6 +161,13 @@ def suggestions(data):
         if (e["run"], "task") not in seen:
             seen.add((e["run"], "task"))
             yield dict(**ref, kind="task", summary=goal)
+    # Score feedback is an advisory candidate from a finished run, not a
+    # new gate. Existing open/accepted follow-ups take precedence.
+    for candidate in data.get("score_followups", []):
+        key = (candidate["run"], "task")
+        if key not in seen:
+            seen.add(key)
+            yield {k: v for k, v in candidate.items() if k != "project"}
     for (project, phase, sig), signals in groups.items():
         e = next(iter(signals.values()))
         rule = TRIAL_RULES[sig]
@@ -319,6 +326,7 @@ def proposal_batch(data, *, reserved=()):
         data = dict(data, proposals=[*data["proposals"], *reserved])
     limit = data.get("pending_proposal_limit")
     projects = {event["run"]: event["project"] for event in data["captures"]}
+    projects.update({x["run"]: x["project"] for x in data.get("score_followups", [])})
     pending = Counter(p["project"] for p in data["proposals"] if p["status"] == "pending")
     attempts = len(reserved)
     if attempts >= ATTEMPT_LIMIT:
@@ -342,6 +350,7 @@ def refreshed_batch(data, more):
     first = dict(more, captures=data["captures"], other_mixed_runs=mixed_reviews(more["captures"]))
     ideas = list(proposal_batch(first))
     projects = {e["run"]: e["project"] for e in data["captures"]}
+    projects.update({x["run"]: x["project"] for x in more.get("score_followups", [])})
     reserved = [
         dict(
             project=projects[i["run"]],
