@@ -107,7 +107,7 @@ def inputs(work: Path, policy: dict, folder: Path, git) -> tuple[dict, dict, str
 
 
 def candidate(sources: dict, answer: str) -> dict:
-    edits = json.loads(answer)
+    edits = go_review.parse_response(answer)
     if not isinstance(edits, dict) or not edits or not set(edits) <= set(sources):
         raise ValueError("Expected changes to authorized files only")
     result = sources.copy()
@@ -177,13 +177,36 @@ def stage(
     expected_files=None,
     on_receipt=None,
     expected_stamp=None,
+    subscription=None,
 ):
     phase = job["phase"]
     write = phase in ("develop", "fix")
-    if model not in (go_review.route, go_review.alternate) or (
+    if subscription is not None:
+        subscription = go_review.subscription_configuration(subscription)
+        role = "developer" if phase in ("grill", "develop", "fix") else "reviewer"
+        if phase not in (
+            "grill", "develop", "fix", "contract-review", "review",
+            "re-verify", "product-review", "evidence"
+        ) or model != subscription[role]:
+            raise ValueError("Unsupported subscription project phase/route")
+    elif model not in (go_review.route, go_review.alternate) or (
         write and model != go_review.route
     ):
         raise ValueError("Unsupported project route")
+
+    def generate(request):
+        if subscription is None:
+            return go_review.run(request, key, model)
+        return go_review.subscription_text(
+            model, request, subscription["cli"], subscription["version"]
+        )
+
+    def review(request):
+        if subscription is None:
+            return go_review.review(phase, model, request, key)
+        return go_review.subscription_report(
+            model, request, subscription["cli"], subscription["version"]
+        )
     sources, suites, stamp = inputs(work, policy, folder, git)
     if expected_files is not None and expected_files != {
         k: digest(v.encode()) for k, v in sources.items()
@@ -192,6 +215,21 @@ def stage(
     if expected_stamp is not None and stamp != expected_stamp:
         raise ValueError("Self-development scope changed")
     lock = folder / "project-policy.sha256"
+    backend = folder / "project-subscription.sha256"
+    if backend.is_symlink():
+        raise ValueError("Invalid subscription backend receipt")
+    if subscription is None:
+        if backend.exists():
+            raise ValueError("Cannot fall back from subscription to API credential")
+    else:
+        pin = digest(json.dumps(subscription, sort_keys=True).encode())
+        if backend.exists():
+            if not backend.is_file() or backend.read_text() != pin:
+                raise ValueError("Subscription route changed")
+        elif lock.exists() or job["history"]:
+            raise ValueError("Cannot switch an existing project run to subscription")
+        else:
+            backend.write_text(pin)
     if not lock.exists() and phase in ("grill", "develop") and not job["history"]:
         lock.write_text(stamp)
     if not lock.exists() or lock.read_text() != stamp:
@@ -220,7 +258,7 @@ def stage(
     prompt_file = folder / f"{n}.prompt"
     if phase in ("grill", "contract-review"):
         prompt_file.write_text(request)
-        return go_review.review(phase, model, request, key)
+        return review(request)
 
     changes = sources
     if write:
@@ -238,7 +276,7 @@ def stage(
             "Use only listed files. At most 60 lines and 4096 UTF-8 bytes per field. No tools or Markdown."
         )
         prompt_file.write_text(request)
-        answer, session = go_review.run(request, key, model)
+        answer, session = generate(request)
         changes = candidate(sources, answer)
 
     proof = dict(
@@ -278,7 +316,7 @@ def stage(
                 ):
                     raise ValueError("Inconsistent gate receipt")
             on_receipt("执行机门禁摘要 " + receipt)
-        result, session = go_review.review(phase, model, request, key)
+        result, session = review(request)
         result["report"] += "\n执行机验收记录 " + receipt
         return result, session
 

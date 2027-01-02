@@ -234,3 +234,18 @@ def test_revocation_survives_timeout_and_stale_confirmation(tmp_path, monkeypatc
         and retry["lease"] != job["lease"]
     )
     post("progress", WORKER, 409, run=job["run"], lease=job["lease"], step="execute")
+
+
+def test_self_worker_subscription_config_uses_distinct_existing_routes(tmp_path):
+    setup(tmp_path, "sha256:" + "a" * 64)
+    cli = tmp_path / "opencode"
+    cli.write_text("fixture")
+    dev, peer = "opencode-go/deepseek-v4.1-flash", "opencode-go/iceman-contributor-free"
+    subscription = dict(cli=str(cli), version="v2.5.1", developer=dev, reviewer=peer)
+    cfg = self_worker.configuration(tmp_path, "test-only", subscription=subscription)
+    assert cfg["project_subscriptions"][PROJECT] == subscription
+    assert cfg["routes"]["default"]["model"] == dev
+    for phase in ("review", "re-verify", "contract-review", "evidence", "product-review"):
+        assert cfg["routes"][phase] == dict(adapter="opencode-project-subscription", model=peer)
+    assert "test-only" not in json.dumps(worker.capabilities(cfg))
+    assert str(cli) not in json.dumps(worker.capabilities(cfg))

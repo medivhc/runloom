@@ -240,39 +240,71 @@ def review(phase, model, prompt, key):
         result["review_scores"] = obj["review_scores"]
     return result, session
 
-def subscription_review(phase, model, prompt, cli_path, version):
-    """Use an already configured OpenCode Go subscription, not a new API key.
-
-    Only public, explicitly allowed read-only review routes may call this.
-    The worker supplies the model pinned by the center, never a fallback.
-    """
-    from review_scorecard import PHASES
-    from evolution import SENSITIVE
-
+def subscription_endpoint(model, cli_path, version):
+    """Validate the pinned existing subscription endpoint without credentials."""
     if (
-        phase not in PHASES
+        not isinstance(model, str)
         or not re.fullmatch(r"opencode-go/[a-zA-Z0-9._-]+", model)
         or not isinstance(version, str)
         or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version)
+        or not isinstance(cli_path, (str, Path))
     ):
         raise ValueError("Invalid OpenCode subscription review route")
     executable = Path(cli_path)
     if not executable.is_absolute() or not executable.is_file():
         raise ValueError("OpenCode subscription CLI path must be an existing absolute file")
+    return executable
+
+
+def subscription_configuration(config):
+    if (
+        not isinstance(config, dict)
+        or set(config) != {"cli", "version", "developer", "reviewer"}
+        or not isinstance(config["cli"], str)
+        or config["developer"] == config["reviewer"]
+    ):
+        raise ValueError("Require pinned distinct OpenCode Go subscription models")
+    for role in ("developer", "reviewer"):
+        subscription_endpoint(config[role], config["cli"], config["version"])
+    return config
+
+
+def subscription_environment(model):
+    # Preserve the existing signed-in application's configuration, not an
+    # API key injected by Runloom. Windows needs its normal user/OS paths.
     env = {k: os.environ[k] for k in (
         "HOME", "PATH", "LANG", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
         "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
-        "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"
+        "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "USERPROFILE", "APPDATA",
+        "LOCALAPPDATA", "SystemRoot", "SYSTEMROOT", "WINDIR", "TEMP", "TMP",
+        "COMSPEC", "PATHEXT"
     ) if k in os.environ}
     env["OPENCODE_DISABLE_AUTOUPDATE"] = "true"
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps(dict(
         permission="deny", model=model, small_model=model
     ))
+    return env
+
+
+def subscription_preflight(model, cli_path, version):
+    executable = subscription_endpoint(model, cli_path, version)
+    env = subscription_environment(model)
     with tempfile.TemporaryDirectory() as work:
         installed = adapter_io.run([executable, "--version"], cwd=work, input="",
                                    env=env, timeout=10)
         if installed.returncode or installed.stdout.split()[-1:] != [version]:
             raise ValueError("OpenCode subscription CLI version mismatch")
+    return executable, env
+
+
+def subscription_text(model, prompt, cli_path, version):
+    """Return an input-only answer from the existing subscription, no fallback."""
+    from evolution import SENSITIVE
+
+    if not isinstance(prompt, str) or SENSITIVE.search(prompt):
+        raise ValueError("Unsafe subscription input")
+    executable, env = subscription_preflight(model, cli_path, version)
+    with tempfile.TemporaryDirectory() as work:
         result = adapter_io.run(
             [executable, "run", "--standalone", "--archived", "--agent", "plan",
              "--model", model, "--format", "json", "--title", "Runloom subscription review"],
@@ -283,6 +315,11 @@ def subscription_review(phase, model, prompt, cli_path, version):
         answer, session = parse_events(result, None)
     if SENSITIVE.search(answer):
         raise ValueError("Unsafe subscription review output")
+    return answer, session
+
+
+def subscription_report(model, prompt, cli_path, version):
+    answer, session = subscription_text(model, prompt, cli_path, version)
     obj = parse_response(answer)
     if not isinstance(obj, dict) or not isinstance(obj.get("report"), str) or not obj["report"].strip() or not valid(obj.get("verdict")):
         raise ValueError("Invalid subscription review report")
@@ -290,3 +327,11 @@ def subscription_review(phase, model, prompt, cli_path, version):
     if "review_scores" in obj:
         data["review_scores"] = obj["review_scores"]
     return data, session
+
+
+def subscription_review(phase, model, prompt, cli_path, version):
+    """Use an existing OpenCode Go subscription for an authorized review."""
+    from review_scorecard import PHASES
+    if phase not in PHASES:
+        raise ValueError("Invalid OpenCode subscription review route")
+    return subscription_report(model, prompt, cli_path, version)

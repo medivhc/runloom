@@ -16,7 +16,7 @@ from self_scope import PROJECT, WORKER
 import worker
 
 
-def configuration(root, token):
+def configuration(root, token, subscription=None):
     root = Path(root).resolve()
     repo = root / "repo"
     runs = root / "runs"
@@ -37,9 +37,14 @@ def configuration(root, token):
         folder = Path(temp)
         (folder / "base").write_text(revision)
         _, _, stamp = project_edit.inputs(repo, policy, folder, worker.git)
-    main = dict(adapter="go-project", model=go_review.route)
-    peer = dict(adapter="go-project", model=go_review.alternate)
-    return dict(
+    if subscription is None:
+        main = dict(adapter="go-project", model=go_review.route)
+        peer = dict(adapter="go-project", model=go_review.alternate)
+    else:
+        subscription = go_review.subscription_configuration(subscription)
+        main = dict(adapter="opencode-project-subscription", model=subscription["developer"])
+        peer = dict(adapter="opencode-project-subscription", model=subscription["reviewer"])
+    cfg = dict(
         url="http://127.0.0.1:8080",
         token=token,
         projects={PROJECT: str(repo)},
@@ -53,6 +58,10 @@ def configuration(root, token):
             "contract-review": peer,
         },
     )
+    if subscription is not None:
+        cfg["project_subscriptions"] = {PROJECT: subscription}
+        cfg["routes"].update(evidence=peer, **{"product-review": peer})
+    return cfg
 
 
 def bind_runs(root, url):
@@ -215,19 +224,29 @@ def consume_grant(folder, config, job):
     return grant, old[1]
 
 
-def main(root, *, grant_stream=None):
+def main(root, *, grant_stream=None, subscription=None):
     os.umask(0o077)
     root = Path(root).resolve()
     with (root / "self-worker.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        worker.cfg = configuration(root, os.environ.pop("RUNLOOM_SELF_TOKEN", ""))
+        token = os.environ.pop("RUNLOOM_SELF_TOKEN", "")
+        worker.cfg = (
+            configuration(root, token) if subscription is None
+            else configuration(root, token, subscription=subscription)
+        )
         bind_runs(root, worker.cfg["url"])
         if grant_stream is not None:
             attach_grant(root, worker.cfg, grant_stream)
-        if not go_review.credential():
-            raise ValueError("Missing Go credential")
-        for model in (go_review.route, go_review.alternate):
-            go_review.preflight(model)
+        if subscription is None:
+            if not go_review.credential():
+                raise ValueError("Missing Go credential")
+            for model in (go_review.route, go_review.alternate):
+                go_review.preflight(model)
+        else:
+            for model in (subscription["developer"], subscription["reviewer"]):
+                go_review.subscription_preflight(
+                    model, subscription["cli"], subscription["version"]
+                )
         os.chdir(root)
         worker.serve()
 
@@ -240,5 +259,21 @@ if __name__ == "__main__":
         action="store_true",
         help="Read one evidence grant from stdin",
     )
+    parser.add_argument(
+        "--opencode-subscription", type=Path,
+        help="Explicit local route file: cli, version, developer, reviewer; no API key fallback",
+    )
     args = parser.parse_args()
-    main(args.root, grant_stream=sys.stdin.buffer if args.evidence_grant else None)
+    subscription = None
+    if args.opencode_subscription is not None:
+        path = args.opencode_subscription.absolute()
+        if path.resolve() != path or not path.is_file() or path.stat().st_size > 4096:
+            raise ValueError("Invalid local subscription route file")
+        subscription = go_review.subscription_configuration(
+            json.loads(path.read_text(), object_pairs_hook=_unique)
+        )
+    main(
+        args.root,
+        grant_stream=sys.stdin.buffer if args.evidence_grant else None,
+        subscription=subscription,
+    )

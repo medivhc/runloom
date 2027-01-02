@@ -312,3 +312,82 @@ def test_unbound_machine_gate_stops_before_model(sample, monkeypatch, field):
     r = worker.execute(job, cfg, root)
     assert r["verdict"] == "BLOCKED" and "Inconsistent gate receipt" in r["report"]
     assert worker.triage_open(r["report"]) == 1 and "执行机门禁摘要" not in r["report"]
+
+
+def test_subscription_project_pipeline_pins_backend_and_never_reads_api_key(sample, monkeypatch, tmp_path):
+    cfg, job, base = sample
+    cli = tmp_path / "existing-opencode"
+    cli.write_text("fixture")
+    dev, reviewer = "opencode-go/deepseek-v4.1-flash", "opencode-go/iceman-contributor-free"
+    subscription = dict(cli=str(cli), version="v2.5.1", developer=dev, reviewer=reviewer)
+    cfg["project_subscriptions"] = {"demo": subscription}
+    def route(model):
+        return dict(adapter="opencode-project-subscription", model=model)
+    cfg["routes"] = {"default": route(dev), "review": route(reviewer), "evidence": route(reviewer)}
+    job["model"] = dev
+    import adapter_io
+    import command_policy
+    # The actual worker transport must allow the pinned CLI, not require an
+    # unrestricted host command route or a direct API credential.
+    try:
+        policy = command_policy.install(cfg)
+        policy.check([str(cli), "--version"])
+    finally:
+        adapter_io.set_policy(None)
+    monkeypatch.setattr(project_edit, "gate", fake_gate)
+    monkeypatch.setattr(worker, "credential", lambda: pytest.fail("API credential accessed"))
+    monkeypatch.setattr(go_review, "run", lambda *_: pytest.fail("direct API generation"))
+    monkeypatch.setattr(go_review, "review", lambda *_: pytest.fail("direct API review"))
+    calls = []
+
+    def generate(model, prompt, path, version):
+        assert (model, path, version) == (dev, str(cli), "v2.5.1")
+        assert "Public source data" in prompt and "unique substring" in prompt
+        calls.append(model)
+        return verify_project.generate()
+
+    def review(model, prompt, path, version):
+        assert (model, path, version) == (reviewer, str(cli), "v2.5.1")
+        assert "suite_sha256" in prompt and "developer-only" not in prompt
+        calls.append(model)
+        return verify_project.review("review")
+
+    monkeypatch.setattr(go_review, "subscription_text", generate)
+    monkeypatch.setattr(go_review, "subscription_report", review)
+    first = worker.execute(job, cfg, base)
+    assert first["verdict"] == "PASS", first["report"]
+    folder = base / job["run"]
+    assert (folder / "project-subscription.sha256").is_file()
+    assert len(worker.git(folder / "src", "diff", "--name-only", "HEAD~1").splitlines()) == 2
+    job.update(phase="review", model=reviewer,
+               history=[dict(first, phase="develop", report="developer-only")])
+    subscription["version"] = "v2.5.2"
+    assert worker.execute(job, cfg, base)["verdict"] == "BLOCKED"
+    assert calls == [dev]
+    subscription["version"] = "v2.5.1"
+    second = worker.execute(job, cfg, base)
+    assert second["verdict"] == "PASS", second["report"]
+    assert "review_scores" in (folder / "2.prompt").read_text()
+    assert calls == [dev, reviewer]
+    # Even with an altered local route and removed config an existing run
+    # cannot fall back to direct API credentials or a different adapter.
+    del cfg["project_subscriptions"]
+    cfg["routes"]["review"] = dict(adapter="go-project", model=go_review.alternate)
+    job["model"] = go_review.alternate
+    assert worker.execute(job, cfg, base)["verdict"] == "BLOCKED"
+    assert calls == [dev, reviewer]
+    assert not worker.git(cfg["projects"]["demo"], "status", "--porcelain")
+
+
+def test_subscription_project_rejects_same_model_and_missing_configuration(sample, tmp_path):
+    cfg, job, base = sample
+    job["model"] = "opencode-go/deepseek-v4.1-flash"
+    cfg["routes"]["default"] = dict(adapter="opencode-project-subscription", model=job["model"])
+    assert worker.execute(job, cfg, base)["verdict"] == "BLOCKED"
+    cli = tmp_path / "existing-opencode"
+    cli.write_text("fixture")
+    cfg["project_subscriptions"] = {"demo": dict(
+        cli=str(cli), version="v2.5.1", developer=job["model"], reviewer=job["model"]
+    )}
+    assert worker.execute(job, cfg, base)["verdict"] == "BLOCKED"
+    assert not (base / job["run"] / "src").exists()
