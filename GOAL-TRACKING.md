@@ -28,3 +28,8 @@ Coverage integrity: manually linked goals are visible as references only; accept
 
 
 Fenced code examples (backtick or tilde fences) are not requirement anchors. An existing anchor that becomes a code example is retired or flagged stale without erasing its previous links. The plain-body/bullet heuristic is not a full Markdown parser.
+
+
+Legacy coverage migration: existing product revision histories are checked once at startup; valid historical anchors and uniquely approved goal links are added without rewriting existing references. Coverage returns history_status (complete, invalid_history, history_limit, or not_initialized); invalid or oversized lineage cannot certify recovered evidence. Current requirement state still uses verified final run evidence, not the migration alone.
+
+A goal with more than one approved causal product proposal cannot certify any requirement; ambiguous references remain visible. History migration bounds prevent partially recovered rows, and the proposal-result index keeps the uniqueness check linear per project rather than per proposal.

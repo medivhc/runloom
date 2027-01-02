@@ -143,3 +143,95 @@ def test_fenced_examples_are_not_active_requirements(api):
     assert after["summary"]["retired"] == 1
     saved = next(r for r in after["requirements"] if r["text"] == "Offline save")
     assert saved["key"] == before["Offline save"] and not saved["active"]
+
+
+def test_legacy_coverage_history_migration_preserves_causal_evidence(api, tmp_path):
+    import sqlite3
+    import product_model
+    from test_self_loop import build_accepted_goal, DOC
+
+    post = api
+    accepted = build_accepted_goal(post, independent=True)
+    old = post("product/revise", project="core", base=accepted["revision"],
+               document=DOC + "\n- Export report\n- Retired preview")
+    post("product/revise", project="core", base=old, document=DOC + "\n- Export report")
+    report_key = product_model.requirement_key("Export report")
+    post("product/link", "member", project="core", requirement=report_key, goal=accepted["goal"])
+    other = post("product/revise", project="other", base=None, document=DOC)
+    foreign = post("product/propose", "coordinator", project="other", base=other,
+                   kind="goal", target=DOC.splitlines()[1], replacement="Other goal",
+                   rationale="Old proposal", evidence="Old project")
+    post("product/resolve", project="other", id=foreign, action="approve")
+    bad = post("product/revise", project="bad", base=None, document="Bad history")
+    # Simulate a pre-coverage DB plus one manually added reference from a
+    # partially upgraded DB. Only this test's temporary sqlite file is edited.
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.row_factory = sqlite3.Row
+        q = db.execute
+        q("delete from product_requirements where project!='core' or key!=?", (report_key,))
+        q("delete from product_requirement_links where project!='core' or requirement!=?", (report_key,))
+        if q("select 1 from sqlite_master where name='product_requirement_history_migrations'").fetchone():
+            q("delete from product_requirement_history_migrations")
+        q("update product_proposals set result=? where id=?", (accepted["goal"], foreign))
+        q("update product_revisions set digest='invalid' where id=?", (bad,))
+        product_model.init(q)
+        count = q("select count(*) from product_requirement_links").fetchone()[0]
+        product_model.init(q)
+        assert q("select count(*) from product_requirement_links").fetchone()[0] == count
+    view = post("product/coverage", "coordinator", project="core")
+    assert view["summary"]["accepted"] == 1
+    assert view["summary"]["retired"] == 1
+    assert view["summary"]["uncovered"] == 1
+    assert view["history_status"] == "complete"
+    report = next(r for r in view["requirements"] if r["key"] == report_key)
+    assert report["links"][0]["binding"] == "manual_reference"
+    assert report["state"] == "uncovered"
+    assert next(r for r in view["requirements"] if r["state"] == "accepted")["links"][0]["ref"] == accepted["goal"]
+    foreign_view = post("product/coverage", "coordinator", project="other")
+    assert foreign_view["summary"]["accepted"] == 0 and foreign_view["summary"]["uncovered"] == 1
+    bad_view = post("product/coverage", "coordinator", project="bad")
+    assert bad_view["history_status"] == "invalid_history"
+    assert bad_view["summary"]["accepted"] == 0
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        assert db.execute("select count(*) from product_requirements where project='bad'").fetchone()[0] == 0
+
+
+def test_duplicate_approved_goal_cannot_certify_two_requirements(api, tmp_path):
+    import sqlite3
+    import product_model
+    from test_self_loop import build_accepted_goal, DOC
+
+    accepted = build_accepted_goal(api, independent=True)
+    current = api("product/revise", project="core", base=accepted["revision"],
+                  document=DOC + "\n- Export report")
+    other = api("product/propose", "coordinator", project="core", base=current,
+                kind="goal", target="Export report", replacement="Export verified",
+                rationale="Another requirement", evidence="Document")
+    api("product/resolve", project="core", id=other, action="approve")
+    # Corrupted duplicate causal binding must not elevate a manual reference.
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("update product_proposals set result=? where id=?", (accepted["goal"], other))
+    api("product/link", "member", project="core",
+        requirement=product_model.requirement_key("Export report"), goal=accepted["goal"])
+    view = api("product/coverage", "coordinator", project="core")
+    assert view["summary"]["accepted"] == 0
+    report = next(r for r in view["requirements"] if r["text"] == "Export report")
+    assert all(link["binding"] == "manual_reference" for link in report["links"])
+
+
+def test_history_migration_limit_never_inserts_partial_history(api, tmp_path, monkeypatch):
+    import sqlite3
+    import product_model
+
+    base = api("product/revise", project="limited", base=None, document="- First")
+    api("product/revise", project="limited", base=base, document="- Second")
+    monkeypatch.setattr(product_model, "HISTORY_REVISION_LIMIT", 1)
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.row_factory = sqlite3.Row
+        db.execute("delete from product_requirements where project='limited'")
+        db.execute("delete from product_requirement_history_migrations where project='limited'")
+        product_model.init(db.execute)
+        assert db.execute("select count(*) from product_requirements where project='limited'").fetchone()[0] == 0
+    view = api("product/coverage", "coordinator", project="limited")
+    assert view["history_status"] == "history_limit"
+    assert view["summary"]["accepted"] == 0
