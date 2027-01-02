@@ -64,3 +64,8 @@
 - `product_model.py` 增加稳定需求锚点（按归一化内容哈希）、需求-目标关联表与 `product/coverage`：返回当前版本每条需求的覆盖状态、关联目标/任务完成数/已核验最终证据数，以及 `accepted`/`in_progress`/`uncovered`/`stale`/`retired` 汇总和文档变更后遗留的过时目标/任务。
 - 批准 `goal` 提议自动关联需求；负责人或成员可用 `product/link` 为已有目标补链。文档修改不自动取消既有任务，过时项留给负责人按现有决策流程核查；协调者 MCP 增加只读 `product_coverage`，可发现缺口后通过 `product_propose` 提议。
 - 新增 `test_product_coverage.py` 覆盖需求提取、目标审批自动关联、任务排队、文档修订后过时目标/任务识别与权限；`verify_vision.py` 全链路增加覆盖断言（已验收需求 `verified=1`）。README、VISION、GOAL-TRACKING 同步；真实项目覆盖效果仍需现场运行证据，离线视图不代表自动架构设计或已验证 ROI。
+
+
+## 2027-01-03 — Recorded real-model evolution regression
+
+Run python -m pytest -q test_model_evolution.py (or python verify_model_evolution.py) to replay six recorded OpenCode Go model responses for a synthetic Pocket Shop project. The fixture exercises proposal, implementation, six actual local checks, multi-dimensional review, independent free-model review, explicit synthetic owner approval, evidence acceptance and the next proposal. It uses sanitized receipt aliases and actual recorded model outputs; no subscription, network or model call is needed in CI. This is a regression test of the end-to-end evidence and policy flow, not proof of unattended production operation, live model availability or model latency. Performance and cost remain unknown when not measured.

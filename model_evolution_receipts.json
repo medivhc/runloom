@@ -1,0 +1,114 @@
+[
+  {
+    "model": "opencode-go/deepseek-v4.1-flash",
+    "prompt_digest": "e2f9572523039badb11aa0157ae39c9c36d0b336264c51f467dc77749bcff960",
+    "observed_response_sha256": "41f197b3fd1e94a29337f5a24e6bc601cd3fbf9d861b8e35c9a0d667f8984469",
+    "answer": {
+      "target": "Calculate a shipping-inclusive total: add 500 cents below 5000 cents, otherwise add zero; reject negative subtotal.",
+      "replacement": "对于非负整数分的子项小计，当小计低于 5000 分时，含运费总额为小计加 500 分；当小计达到或超过 5000 分时，含运费总额等于小计；负数小计必须被拒绝。",
+      "rationale": "含运费总额是最终对外金额，直接决定用户应付多少，并包含运费阈值和负小计保护；子项小计只是其前置输入，因此它优先级最高。",
+      "evidence": "仅来自所提供的合成产品说明；没有代码、测试或仓库可供验证或引用。",
+      "plan": "进入实现前，先将上述验收口径提交产品负责人确认，并锁定两项行为：小计等于 5000 分时不加运费；负小计必须拒绝。"
+    },
+    "session": "recorded-synthetic-1"
+  },
+  {
+    "model": "opencode-go/deepseek-v4.1-flash",
+    "prompt_digest": "d9c047856ec91ef10cd0e73aafc2d36b554796d5dc2184c283e72b0dad63aabe",
+    "observed_response_sha256": "de62f02d8fb6509623ca2e874034398635723fda953c8aeaa23351510218167a",
+    "answer": {
+      "code": "def shipping_total(subtotal):\n    if subtotal < 0:\n        raise ValueError\n    if subtotal < 5000:\n        return subtotal + 500\n    return subtotal",
+      "explanation": "函数拒绝负数小计；小计低于 5000 分时返回小计加 500 分，达到或超过 5000 分时直接返回小计。"
+    },
+    "session": "recorded-synthetic-2"
+  },
+  {
+    "model": "opencode-go/deepseek-v4.1-flash",
+    "prompt_digest": "4ac3ec21083e16ad35d07f9c5dbdc404d74407b1cc908cf715acd14604c7dd1b",
+    "observed_response_sha256": "be2430f41ec33b011e8a1bb2a78fac9a7953207658ba23ced7c5c616be58efae",
+    "answer": {
+      "report": "给定实现符合需求：负数小计先抛出 ValueError，0 至 4999 分加收 500 分，5000 分及以上不加收。材料提供的独立本地测试 6/6 全部通过，代码审阅也确认负数拒绝及阈值分支正确，未发现功能缺口。性能未测量，本报告不作性能结论。\nTRIAGE: open=0",
+      "verdict": "PASS",
+      "review_scores": {
+        "version": 1,
+        "dimensions": {
+          "goal": {
+            "score": 3,
+            "basis": "reviewed",
+            "evidence": "代码逻辑逐项覆盖负数拒绝、低于 5000 加收 500 分及 5000 分以上不加收，独立本地测试 6/6 通过，未发现目标遗漏。",
+            "next": "",
+            "metric": null
+          },
+          "correctness": {
+            "score": 3,
+            "basis": "reviewed",
+            "evidence": "独立本地测试 6/6 通过，且代码审阅确认 0、4999、5000 与负数边界的处理符合需求。",
+            "next": "",
+            "metric": null
+          },
+          "maintainability": {
+            "score": 3,
+            "basis": "reviewed",
+            "evidence": "实现短小直接，命名清晰，控制流简单，无冗余依赖或重复逻辑，未发现明显维护风险。",
+            "next": "",
+            "metric": null
+          },
+          "safety": {
+            "score": 3,
+            "basis": "reviewed",
+            "evidence": "负输入被明确拒绝，函数无外部副作用、无输入输出操作，未发现不安全行为。",
+            "next": "",
+            "metric": null
+          },
+          "performance": {
+            "score": null,
+            "basis": "not_run",
+            "evidence": "材料明确说明没有性能基准，未提供延迟或资源测量，无法评分。",
+            "next": "如存在性能约束，请补充基准测试并报告延迟与资源开销。",
+            "metric": null
+          },
+          "evidence": {
+            "score": 3,
+            "basis": "reviewed",
+            "evidence": "材料提供实际生成代码的 SHA256、独立本地测试 6/6 通过结果，以及对未做性能基准的明确说明，足以支持本次功能评审。",
+            "next": "",
+            "metric": null
+          }
+        }
+      }
+    },
+    "session": "recorded-synthetic-3"
+  },
+  {
+    "model": "opencode-go/iceman-contributor-free",
+    "prompt_digest": "c06ec86a6ab7e14aa1517577a0883e7f7c3edf4826b9ea05dcf355cf09af92f0",
+    "observed_response_sha256": "ed0e01c030d6100da7f793c559e5a4fc7961f30feb905510e76e2e90e988f871",
+    "answer": {
+      "verdict": "PASS",
+      "report": "独立审查结论：PASS。基于提供的代码与材料进行静态审查（未亲自运行测试）。代码逻辑与需求一致：当 subtotal < 0 时抛出 ValueError，拒绝负数小计；当 subtotal < 5000 时返回 subtotal + 500（加收 500 分）；当 subtotal >= 5000 时返回 subtotal（加收 0）。边界值 5000 处理正确（5000 返回 5000，4999 返回 5499）。材料显示独立本地测试通过 6/6，代码 SHA256 为 95c1af0774855d177fbb5d9bdf8bd6c035ae22bc3e83e6f6ee3aebaa474b767a。未提供性能基准信息，但需求未要求性能指标。未发现功能性缺陷。"
+    },
+    "session": "recorded-synthetic-4"
+  },
+  {
+    "model": "opencode-go/iceman-contributor-free",
+    "prompt_digest": "ce5ec9e79483fba5eedcb3936c80917297171dc164b2092b7b44153b3f5c3138",
+    "observed_response_sha256": "3b0837313aae783ed1e359811497f662b72d4ebae3b7bfe3f7c816ea8f87d38a",
+    "answer": {
+      "verdict": "PASS",
+      "report": "基于提供的合成代码与测试证据进行审查（未自行运行测试）。代码逻辑与需求一致：当 subtotal < 0 时抛出 ValueError，拒绝负数小计；当 subtotal < 5000 时返回 subtotal + 500；否则返回 subtotal（不加运费）。提供的独立本地测试证据显示 6/6 通过，且无性能基准信息。综合来看，代码满足既定需求，验收通过。"
+    },
+    "session": "recorded-synthetic-5"
+  },
+  {
+    "model": "opencode-go/deepseek-v4.1-flash",
+    "prompt_digest": "5ada736f1c878a0f87d494208e591365772afd66d839867f57e337b0a47bbd0b",
+    "observed_response_sha256": "de2bb1828ddc0b3e348d1f4cbdfd13139f6cfb4cbfc42772383d2180a2935c9b",
+    "answer": {
+      "target": "Calculate an item subtotal in integer cents from unit price and quantity; reject negative inputs.",
+      "replacement": "Replace the accepted shipping-total acceptance focus with subtotal acceptance: compute subtotal = unit price × quantity in integer cents, and reject the calculation when unit price or quantity is negative.",
+      "rationale": "The shipping-inclusive total is already implemented and accepted. The item subtotal is the only remaining unimplemented requirement and is the natural next step because shipping is calculated from a subtotal threshold.",
+      "evidence": "The completed, tested, and reviewed requirement covers adding 500 cents below 5000 cents and rejecting negative subtotals. It does not establish how the subtotal is derived from unit price and quantity or how negative unit price and quantity inputs are rejected; that gap remains in the first requirement."
+    },
+    "session": "recorded-synthetic-6"
+  }
+]
