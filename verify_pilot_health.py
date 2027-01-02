@@ -49,7 +49,7 @@ def check(*, workers=None):
     if (
         age > 145
         or (workers and not 0 <= age < 145)
-        or json.loads(op["summary"]).get("go_project") != policy["project"]
+        or json.loads(op["summary"]).get("go_ready") is not True
     ):
         raise SystemExit("Missing recent Go planner heartbeat")
     agents = {x["name"]: x for x in state["agents"]}

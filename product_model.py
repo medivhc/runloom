@@ -3,6 +3,8 @@
 import hashlib
 import json
 
+import project_access
+
 from evolution import SENSITIVE, audit, check, clean, goal_action, now, uid
 
 
@@ -73,25 +75,35 @@ def patched(doc, kind, target, replacement):
 
 
 def handle(q, actor, op, b):
-    role = actor.split(":")[0]
-    check(role in ("owner", "member", "coordinator"), "无权限", 403)
+    base_role = actor.split(":")[0]
+    check(base_role in ("owner", "member", "coordinator", "viewer"), "无权限", 403)
     if op == "product/list":
         # Keyset pagination stays bounded and does not require a configured repo.
         after = b.get("after", "")
         check(set(b) <= {"after"} and isinstance(after, str)
               and (after == "" or (clean(after, 80) and len(after) <= 80)),
               "产品列表游标无效", 422)
+        scope = project_access.allowed(q, actor)
+        # Global viewers retain the previous deny policy; project-scoped roles
+        # may be granted product access explicitly as member or owner.
+        if scope is None:
+            check(base_role in ("owner", "member", "coordinator"), "无权限", 403)
         rows = [dict(r) for r in q(
             """select h.project, r.id revision, r.digest, r.created,
                       (select count(*) from product_proposals p
                        where p.project=h.project and p.base=h.revision and p.status='pending')
                        pending
                from product_heads h join product_revisions r on r.id=h.revision
-               where h.project>? order by h.project limit 51""", (after,))]
+               where h.project>? and (? or exists (
+                   select 1 from project_access a where a.actor=? and a.project=h.project
+                   and a.role in ('owner','member')))
+               order by h.project limit 51""", (after, scope is None, actor))]
         return dict(items=rows[:50], next=rows[49]["project"] if len(rows) > 50 else None)
     project = b.get("project")
     check(clean(project, 80) and len(project) <= 80, "项目标识无效", 422)
     project = project.strip()
+    role = project_access.role(q, actor, project)
+    check(role in ("owner", "member", "coordinator"), "无权访问该项目", 403)
     current = head(q, project)
     if op == "product/view":
         key = b.get("revision", current)
@@ -153,6 +165,7 @@ def handle(q, actor, op, b):
                 source = " ".join(row["target"].split())[:220]
                 result = goal_action(q, actor, "goals", dict(
                     project=project,
+                    external=False,
                     goal=f"产品版本 {current} · 原文：{source} · 验收目标：{row['replacement']}",
                 ))
             else:

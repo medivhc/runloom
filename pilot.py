@@ -48,7 +48,6 @@ def main():
     }
     env.update(
         RUNLOOM_GO_KEY=key,
-        RUNLOOM_GO_PROJECT=policy["project"],
         RUNLOOM_WEB_PROJECT=policy["project"],
         RUNLOOM_WEB_MODULE=policy["module"],
         RUNLOOM_WEB_FUNCTION=policy["function"],

@@ -63,7 +63,7 @@ def lab(tmp_path, monkeypatch):
             projects=[policy["project"]],
             routes={"default": go_review.route},
         )
-        post("coordinator", "agent/report", go_project=policy["project"])
+        post("coordinator", "agent/report", go_ready=True)
         post(WORKER, "heartbeat", projects=[PROJECT], routes=ROUTES, self_scope=SCOPE)
         post(
             "owner",

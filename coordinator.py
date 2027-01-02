@@ -303,7 +303,7 @@ def plan(call, g):
         )
 
     if g.get("external"):
-        if g["project"] == os.getenv("RUNLOOM_GO_PROJECT") and credential():
+        if credential():
             try:
                 steps = model_steps(g["goal"])
             except Exception as exc:
@@ -397,10 +397,7 @@ def cycle(call=request):
         except urllib.error.HTTPError as e:
             if e.code not in (409, 422):
                 raise
-    return call(
-        "agent/report",
-        {"go_project": os.getenv("RUNLOOM_GO_PROJECT") if credential() else None},
-    )
+    return call("agent/report", {"go_ready": bool(credential())})
 
 
 def watch():

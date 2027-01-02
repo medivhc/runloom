@@ -17,6 +17,9 @@ import queue_ops
 import review_scorecard
 import dispatch
 import self_scope
+import project_access
+import independent_review
+import redaction
 from fastapi.staticfiles import StaticFiles
 import ledger
 import monitoring
@@ -95,8 +98,9 @@ if not config.exists():
         )
     )
 team = json.loads(config.read_text())
-if "coordinator" not in team:
-    team["coordinator"] = secrets.token_urlsafe(32)
+if "coordinator" not in team or "reviewer" not in team:
+    team.setdefault("coordinator", secrets.token_urlsafe(32))
+    team.setdefault("reviewer", secrets.token_urlsafe(32))
     temp = root / ("team-" + uuid.uuid4().hex + ".tmp")
     temp.touch(mode=0o600)
     temp.write_text(json.dumps(team, indent=2))
@@ -153,6 +157,8 @@ trusted_routes = route_policy.load(
 
 with db() as q:
     self_scope.init(q)
+    project_access.init(q)
+    independent_review.init(q)
     q(
         "create table if not exists tasks(id primary key,title,project,grade,eta,dep,status,created,run)"
     )
@@ -205,7 +211,10 @@ def rows(q, s, *a):
 
 
 def audit(q, a, e, d):
-    q("insert into audit values(?,?,?,?)", (now(), a, e, d))
+    q(
+        "insert into audit values(?,?,?,?)",
+        (now(), a, e, redaction.redact(d) if isinstance(d, str) else d),
+    )
 
 
 def tasks(q, *, inbox=False) -> list[dict]:
@@ -360,13 +369,17 @@ PROGRESS = {
 
 def project_view(q, projects, agents):
     policies = {r["name"]: dict(r) for r in q("select * from projects")}
+    planned = {r["project"]: bool(r["go"]) for r in q("select * from project_planner")}
     names = (
         set(policies)
         | {t["project"] for t in projects}
         | {p for a in agents for p in a["projects"]}
     )
     return [
-        policies.get(name, dict(name=name, paused=0, worker=None, version=0))
+        dict(
+            policies.get(name, dict(name=name, paused=0, worker=None, version=0)),
+            go_plan=planned.get(name, False),
+        )
         for name in sorted(names)
     ]
 
@@ -375,6 +388,7 @@ def save_project(q, actor, b):
     name = b.get("name")
     worker = b.get("worker")
     version = b.get("version")
+    go_plan = b.get("go_plan")
     check(
         evolution.clean(name, 80)
         and name.isprintable()
@@ -383,6 +397,7 @@ def save_project(q, actor, b):
         and type(version) is int
         and version >= 0
         and type(b.get("paused")) is bool
+        and (go_plan is None or type(go_plan) is bool)
         and (worker is None or worker in worker_names()),
         "项目、执行机或版本无效",
         422,
@@ -398,6 +413,8 @@ def save_project(q, actor, b):
         )
     previous = q("select * from projects where name=?", (name,)).fetchone()
     check(version == (previous["version"] if previous else 0), "项目配置已变化，请刷新")
+    if go_plan is None:
+        go_plan = evolution.project_go(q, name)
     if worker:
         check(
             not q(
@@ -413,12 +430,22 @@ def save_project(q, actor, b):
         "insert or replace into projects values(?,?,?,?)",
         (name, b["paused"], worker, version + 1),
     )
+    q(
+        "insert or replace into project_planner values(?,?)",
+        (name, int(go_plan)),
+    )
     audit(
         q,
         actor,
         "项目派发配置",
         json.dumps(
-            dict(name=name, worker=worker, paused=b["paused"], version=version + 1),
+            dict(
+                name=name,
+                worker=worker,
+                paused=b["paused"],
+                go_plan=go_plan,
+                version=version + 1,
+            ),
             ensure_ascii=False,
         ),
     )
@@ -426,14 +453,64 @@ def save_project(q, actor, b):
 
 
 def audit_view(q):
+    sources = rows(
+        q,
+        "select name,at,case when name=? then substr(json_extract(payload,'$.summary'),1,512) end as summary from sources",
+        policy["source"],
+    )
+    for item in sources:
+        if isinstance(item.get("summary"), str):
+            item["summary"] = redaction.redact(item["summary"])
     return dict(
         events=rows(q, "select * from audit order by rowid desc limit 100"),
-        sources=rows(
-            q,
-            "select name,at,case when name=? then substr(json_extract(payload,'$.summary'),1,512) end as summary from sources",
-            policy["source"],
-        ),
+        sources=sources,
     )
+
+
+def scoped_audit(q, actor, scope):
+    data = audit_view(q)
+    if scope is None:
+        return data
+    if not scope:
+        data["events"] = [e for e in data["events"] if e["actor"] == actor]
+        return data
+    ids = set(scope)
+    for table, column in (("tasks", "id"), ("tasks", "run"), ("runs", "id")):
+        for (value,) in q(
+            f"select {column} from {table} where project in ({','.join('?' for _ in scope)})"
+            if table == "tasks"
+            else f"select r.id from runs r join tasks t on t.run=r.id where t.project in ({','.join('?' for _ in scope)})",
+            tuple(scope),
+        ):
+            if value:
+                ids.add(value)
+    for table in ("goals", "proposals"):
+        for (value,) in q(
+            f"select id from {table} where project in ({','.join('?' for _ in scope)})",
+            tuple(scope),
+        ):
+            ids.add(value)
+    data["events"] = [
+        e for e in data["events"] if e["detail"] in ids or e["actor"] == actor
+    ]
+    return data
+
+
+def scope_overview(overview, scope):
+    if scope is None:
+        return overview
+    for key in ("proposals", "goals", "versions", "captures"):
+        if isinstance(overview.get(key), list):
+            overview[key] = [
+                x for x in overview[key]
+                if isinstance(x, dict) and x.get("project") in scope
+            ]
+    if isinstance(overview.get("diagnostics"), list):
+        overview["diagnostics"] = [
+            x for x in overview["diagnostics"]
+            if isinstance(x, dict) and x.get("project") in scope
+        ]
+    return overview
 
 
 def pending_count(q):
@@ -602,6 +679,8 @@ def api(
                 result = queue_ops.batch_status(q, a, request.headers.get("X-Runloom-Batch-Ticket"))
             return JSONResponse(result, headers={"Cache-Control": "no-store"})
     if op == "result":
+        if isinstance(b.get("report"), str):
+            b["report"] = redaction.redact(b["report"])
         api_policy.check_report(b)
     check(
         request.method != "GET" or op in ("state", "queue", "audit") or op.startswith("runs/"),
@@ -621,8 +700,17 @@ def api(
     if snapshot:
         check(role == "owner", "仅负责人可读取决策快照", 403)
     with db(sweep=not (source_read or snapshot), enforce_policy=True) as q:
+        scope = (
+            project_access.allowed(q, a)
+            if role in ("member", "viewer")
+            else None
+        )
+        if scope is not None and not scope:
+            scope = set()
         if op.startswith("runs/"):
             check(role in ("owner", "member", "viewer"), "无权限", 403)
+            if scope is not None:
+                project_access.require_run(q, a, path[1])
             if role == "viewer":
                 check(
                     api_policy.setting(q, "viewer-access"),
@@ -654,7 +742,14 @@ def api(
                 else:
                     result = evolution.proposal_source(q, path[1], path[3])
                 return JSONResponse(result, headers={"Cache-Control": "no-store"})
-            return live_run(q, op[5:])
+            result = live_run(q, op[5:])
+            if isinstance(result, dict):
+                result["reviews"] = independent_review.history(q, path[1])
+            return result
+        if op == "reviews/policy":
+            return independent_review.set_policy(q, a, b, now(), audit, check)
+        if op == "reviews/submit":
+            return independent_review.submit(q, a, b, now(), audit, check)
         issue_intake.guard(q, op, b)
         if op.startswith("product/"):
             check(request.method == "POST", "需要 POST", 405)
@@ -671,7 +766,9 @@ def api(
         if op == "audit":
             check(request.method == "GET", "需要读取请求", 405)
             return dict(
-                actor=a, audit_page=dict(pending_count=pending_count(q)), **audit_view(q)
+                actor=a,
+                audit_page=dict(pending_count=pending_count(q)),
+                **scoped_audit(q, a, scope),
             )
         if op == "run-history":
             check(request.method == "POST", "需要查询请求", 405)
@@ -683,6 +780,20 @@ def api(
             ts = []
         else:
             ts = tasks(q, inbox=op in ("agent/inbox", "agent/report"))
+        if scope is not None:
+            ts = [t for t in ts if isinstance(t, dict) and t.get("project") in scope]
+            if op == "run-history":
+                visible_runs = set()
+                if scope:
+                    visible_runs = {
+                        r[0]
+                        for r in q(
+                            "select r.id from runs r join tasks t on t.run=r.id where t.project in (%s)"
+                            % ",".join("?" for _ in scope),
+                            tuple(scope),
+                        )
+                    }
+                rs = [r for r in rs if r["id"] in visible_runs]
         if op in ("state", "queue", "run-history", "self/grant") and role == "owner":
             self_scope.annotate(q, ts, self_scope.current(q))
         if role == "coordinator" and op == "agent/report":
@@ -767,6 +878,20 @@ def api(
                     "select d.*,r.at resolved from decisions d left join resolution_times r using(id) order by created desc",
                 )
                 overview = evolution.overview(q)
+            if scope is not None:
+                visible_runs = set()
+                if scope:
+                    visible_runs = {
+                        r[0]
+                        for r in q(
+                            "select r.id from runs r join tasks t on t.run=r.id where t.project in (%s)"
+                            % ",".join("?" for _ in scope),
+                            tuple(scope),
+                        )
+                    }
+                rs = [r for r in rs if r["id"] in visible_runs]
+                ds = [d for d in ds if d["run"] in visible_runs]
+                overview = scope_overview(overview, scope)
             if role == "owner" and any(not d["choice"] for d in ds):
                 candidates = submissions.fix_candidates(q)
                 guards = {
@@ -778,38 +903,100 @@ def api(
                         d["guard"] = guards[d["id"]]
                     if d["id"] in candidates:
                         d["can_request_fix"] = True
+            visible_projects = project_view(
+                q, overview["diagnostics"] if pagination else ts, agents
+            )
+            issues = issue_intake.overview(q)
+            if scope is not None:
+                visible_projects = [
+                    p for p in visible_projects if p["name"] in scope
+                ]
+                for agent in agents:
+                    if isinstance(agent.get("projects"), list):
+                        agent["projects"] = [
+                            name for name in agent["projects"] if name in scope
+                        ]
+                agents = [
+                    agent for agent in agents
+                    if agent.get("projects") or not scope
+                ]
+                issues = [
+                    item for item in issues
+                    if item.get("project") in scope
+                ]
             return dict(
                 **history,
                 actor=a,
                 release_admission=release_admission.view(q),
-                issues=issue_intake.overview(q),
+                issues=issues,
                 quota=quota,
                 viewer_reports=bool(api_policy.setting(q, "viewer-access")),
                 web_policy=policy,
                 self_scope=self_scope.current(q) if role == "owner" else None,
+                project_access=project_access.listing(q) if role == "owner" else None,
                 watches=rows(q, "select * from watches"),
                 evolution=overview,
                 agents=agents,
                 heartbeat_ttl=HEARTBEAT_TTL,
-                projects=project_view(
-                    q, overview["diagnostics"] if pagination else ts, agents
-                ),
+                projects=visible_projects,
                 tasks=ts,
                 runs=rs,
                 decisions=ds,
-                **audit_view(q),
+                **scoped_audit(q, a, scope),
             )
         check(
             role == "owner"
-            or role == "member"
+            or role in ("member", "viewer")
             and op == "tasks"
+            or role in ("member", "viewer")
+            and len(path) == 3
+            and path[0] == "decisions"
+            and path[2] in ("reserve", "cancel", "resolve")
             or role == "worker"
             and op in ["claim", "claim/web", "result", "heartbeat", "progress"]
             or role == "collector"
-            and op.startswith("ingest/"),
+            and op.startswith("ingest/")
+            or role == "reviewer"
+            and op == "reviews/submit",
             "无权限",
             403,
         )
+        if op == "access/save":
+            check(role == "owner", "仅负责人可配置项目权限", 403)
+            target = b.get("actor")
+            project = b.get("project")
+            new_role = b.get("role") or None
+            check(
+                isinstance(target, str)
+                and target in team
+                and target.split(":", 1)[0] in ("member", "viewer", "owner")
+                and target.split(":", 1)[0] != "owner",
+                "身份无效",
+                422,
+            )
+            check(
+                isinstance(project, str)
+                and evolution.clean(project, 80)
+                and (
+                    q("select 1 from projects where name=?", (project,)).fetchone()
+                    or q("select 1 from tasks where project=? limit 1", (project,)).fetchone()
+                    or q("select 1 from product_heads where project=?", (project,)).fetchone()
+                ),
+                "项目不存在",
+                422,
+            )
+            check(new_role is None or new_role in project_access.ROLES, "项目角色无效", 422)
+            project_access.assign(q, target, project, new_role)
+            audit(
+                q,
+                a,
+                "项目权限",
+                json.dumps(
+                    dict(actor=target, project=project, role=new_role),
+                    ensure_ascii=False,
+                ),
+            )
+            return True
         if op in ("quota", "viewer-access"):
             check(role == "owner", "仅负责人可配置", 403)
             value = api_policy.configure(q, op, b)
@@ -902,6 +1089,10 @@ def api(
             audit(q, a, "暂停派发" if paused else "恢复派发", name)
             return True
         if op == "tasks":
+            if isinstance(b.get("project"), str):
+                project_access.require(
+                    q, a, b["project"], ("owner", "member"), "无权在该项目创建任务"
+                )
             return queue_ops.create(q, a, b, ts, audit)
         if op == "queue/order" or (
             op.startswith("queue/") and op.endswith("/pin-next") and op.count("/") == 2
@@ -944,6 +1135,19 @@ def api(
             _, key, action = path
             d = q("select * from decisions where id=? and choice is null", (key,)).fetchone()
             require_decision(d)
+            decision_project = project_access.run_project(q, d["run"])
+            project_access.require(
+                q, a, decision_project, ("owner",), "仅项目负责人可审批"
+            )
+            latest = q(
+                "select id from decisions where run=? and choice is null order by rowid desc limit 1",
+                (d["run"],),
+            ).fetchone()
+            require_decision(latest and latest["id"] == d["id"], "该决策已过期，请核查最新决策")
+            if "run" in b:
+                require_decision(b.get("run") == d["run"])
+            if "project" in b:
+                require_decision(b.get("project") == decision_project)
             guard = decision_guard(q, key)
             version = guard["version"] if guard else ""
             held = guard and guard["actor"] is not None
@@ -976,6 +1180,16 @@ def api(
                 require_decision(
                     supports_phase(q, d["run"], target),
                     "原执行机尚未声明目标阶段能力",
+                )
+            if action == "resolve" and choice != "drop":
+                phase = q(
+                    "select phase from runs where id=?", (d["run"],)
+                ).fetchone()["phase"]
+                check(
+                    not independent_review.require_enabled(q, decision_project)
+                    or independent_review.has_accepted(q, d["run"], phase),
+                    "该项目要求独立评审记录",
+                    409,
                 )
             if action == "reserve":
                 return change_guard(q, op, a, key, choice)
