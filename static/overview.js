@@ -225,7 +225,7 @@ function agentQueueLink(agent, summary) {
   return `<div class="row flex"><div class="agentQueueInfo">
     <small>绑定 ${projects.length} 个项目 · 排队 ${queued} · 执行中 ${running}</small>
     <ul aria-label="绑定项目">${items.join("")}</ul></div>
-    <button class=link data-worker="${esc(agent.name)}" onclick="go(1, this.dataset.worker)">查看绑定任务 →</button></div>`;
+    <button class=link data-worker="${workerValue(agent.name)}" onclick="go(1, JSON.parse(this.dataset.worker))">查看绑定任务 →</button></div>`;
 }
 
 function agents() {

@@ -352,8 +352,17 @@ const phaseName = (p) =>
     done: "已完成",
     dropped: "已放弃",
   })[p] || esc(p);
+// JSON escapes CR, LF and NUL before the HTML parser can normalize them.
+// Decode only after reading the DOM value. Presentation never supplies an ID.
+function workerValue(name) {
+  return esc(JSON.stringify(name));
+}
+
 function workerLabel(name) {
-  return esc(name === name.trim() ? name : JSON.stringify(name).replaceAll(" ", "␠"));
+  if (name === name.trim() && !/[\x00-\x1f\x7f-\x9f\ufffd]/.test(name)) return esc(name);
+  const visible = JSON.stringify(name).replaceAll(" ", "␠")
+    .replace(/[\x7f-\x9f\ufffd]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+  return esc(visible);
 }
 
 let queueScope = null;

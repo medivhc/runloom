@@ -29,16 +29,20 @@ def test_agent_queue_links_use_bindings_not_reported_projects():
     vm.runInContext(`state=data; owner=false; page=7; viewerAccess=()=>""; fleetSummary=()=>""; usagePanel=()=>"";
       Q=data.tasks.filter(t=>t.status==="queued"); R=data.tasks.filter(t=>t.status==="running");
       render=()=>{};`,ctx);
+    const ids=["worker:pair\rend","worker:pair\nend","worker:pair\r\nend","worker:null\0end","worker:null\ufffdend"];
+    assert.equal(new Set(ids.map(ctx.workerValue)).size,ids.length);
+    assert.equal(new Set(ids.map(ctx.workerLabel)).size,ids.length);
+    for (const name of ids) assert.doesNotMatch(ctx.workerValue(name),/[\r\n\0]/);
     const before=JSON.stringify(data);
     const [primary,backup,spare]=ctx.agents().split("</section>");
     assert.match(primary,/绑定 2 个项目.*排队 2.*执行中 1/s);
-    assert.match(primary,/data-worker="worker"/);
+    assert.match(primary,/data-worker="&quot;worker&quot;"/);
     const badges=card=>Array.from(card.matchAll(/<li [^>]*>(.*?)<\/li>/gs),m=>m[1]);
     assert.deepEqual(badges(primary),["a · 上次未上报","c · 上次未上报"]);
     assert.deepEqual(badges(backup),["b"]);
     assert.deepEqual(badges(spare),[]);
     assert.match(backup,/绑定 1 个项目.*排队 1.*执行中 0/s);
-    assert.match(backup,/data-worker="worker:backup"/);
+    assert.match(backup,/data-worker="&quot;worker:backup&quot;"/);
     assert.match(spare,/暂无绑定项目/);
     assert.doesNotMatch(spare,/查看绑定任务/);
     assert.doesNotMatch(primary,/toggleAgent/);
@@ -59,7 +63,7 @@ def test_agent_queue_links_use_bindings_not_reported_projects():
     data.projects.at(-1).worker=null;
     assert.deepEqual(refreshed(),["a","c"]);
     data.agents[1].name=data.projects[1].worker='worker:"<test>';
-    assert.match(ctx.agents(),/data-worker="worker:&quot;&lt;test&gt;"/);
+    assert.match(ctx.agents(),/data-worker="&quot;worker:\\&quot;&lt;test&gt;&quot;"/);
     """
     subprocess.run(["node", "-e", script], cwd=Path(__file__).parent, check=True)
 
