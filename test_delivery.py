@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -62,6 +63,9 @@ while True:time.sleep(1)
     def post(op, payload):
         if op == "claim":
             raise StopIteration
+        if committed and op == "heartbeat" and "lease" in payload:
+            board(op, "worker", 409, **payload)
+            raise urllib.error.HTTPError("local", 409, "stale", {}, None)
         return board(op, "worker", **payload)
 
     monkeypatch.setattr(
