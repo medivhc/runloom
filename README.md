@@ -541,3 +541,8 @@ python self_worker.py /absolute/self-workspace --evidence-grant < /private/appro
 ### 自研闭环（loop/*）
 
 `self_loop.py` 提供可审计自研循环，全部接口为 `POST /api/loop/...`。`loop/open` 需项目已有产品意图版本；`loop/link` 记录 `gap`（阶段证据 `run:n` 或已有提案）、`proposal`、`decision`（必须引用已批准提案）、`goal`、`knowledge`、`next`；`loop/close` 仅项目负责人可调用，`outcome=delivered` 时重新核对总目标验收、各步骤最终报告摘要与匹配账本捕获、项目独立评审门禁，再记录人工干预、返工阶段、耗时、评审数、费用与缺报等指标。协调者 MCP 提供只读 `loop_view`。完整链路离线演练：`python verify_vision.py`；回归：`python -m pytest -q test_self_loop.py`。
+
+
+### Recorded real-model evolution regression
+
+Run python -m pytest -q test_model_evolution.py (or python verify_model_evolution.py) to replay six recorded OpenCode Go model responses for a synthetic Pocket Shop project. The fixture exercises proposal, implementation, six actual local checks, multi-dimensional review, independent free-model review, explicit synthetic owner approval, evidence acceptance and the next proposal. It uses sanitized receipt aliases and actual recorded model outputs; no subscription, network or model call is needed in CI. This is a regression test of the end-to-end evidence and policy flow, not proof of unattended production operation, live model availability or model latency. Performance and cost remain unknown when not measured.
