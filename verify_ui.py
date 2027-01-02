@@ -637,13 +637,25 @@ def dependency_alerts(browser, base, team, post, errors, parent, run):
     assert rows.locator("code").all_text_contents() == [first]
     text = rows.inner_text()
     assert all(label in text for label in ("上游已放弃", "项目已暂停", "绑定执行机", "worker", "已暂停派发"))
-    assert not rows.locator("button").count()
+    assert "上次心跳未上报此项目" in text
+    assert rows.locator("button").all_text_contents() == ["核对执行机"]
+    rows.get_by_role("button", name="核对执行机").tap()
+    assert "dependent · 上次未上报" in modal.inner_text()
+    assert modal.locator("button").all_text_contents() == ["关闭", "刷新绑定"]
+    assert modal.evaluate("el => el.scrollWidth <= el.clientWidth")
+    modal.get_by_role("button", name="刷新绑定").tap()
+    modal.get_by_text("dependent · 上次未上报", exact=True).wait_for()
+    modal.get_by_role("button", name="关闭").tap()
+    assert search.input_value() == first
+    assert rows.locator("code").all_text_contents() == [first]
+    print("Queue agent inspection passed: viewer, exact binding, refresh and search preserved")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     post("agents/pause", "owner", name="worker", paused=False)
     page.evaluate("load(true)")
     text = rows.inner_text()
     assert "已暂停派发" not in text and "项目已暂停" in text and "上游已放弃" in text
-    print("Queue worker status passed: exact ID, independent holds and refresh")
+    assert "上次心跳未上报此项目" in text
+    print("Queue worker status passed: exact ID, independent holds, missing project and refresh")
 
     page.evaluate("go(7)")
     bound = page.locator("""button[data-worker='"worker"']""")
@@ -656,6 +668,7 @@ def dependency_alerts(browser, base, team, post, errors, parent, run):
     queue_mode.wait_for()
     assert search.input_value() == "worker"
     assert set(page.locator("#body .row code").all_text_contents()) == {first, indirect, second}
+    assert page.get_by_text("上次心跳未上报此项目", exact=True).count() == 3
     print("Agent queue link passed: bound names, heartbeat mismatch, viewer navigation and exact scope")
     search.fill("  WORKER  ")
     assert "执行机全名" in search.get_attribute("aria-label")
@@ -680,6 +693,7 @@ def dependency_alerts(browser, base, team, post, errors, parent, run):
     assert "暂无匹配任务" in page.locator("#body").inner_text()
     search.fill("")
     assert first in page.locator("#body .row code").all_text_contents()
+    assert not page.get_by_text("上次心跳未上报此项目", exact=True).count()
     assert not writes, writes
     print("Queue search passed: viewer, same title, exact task ID, refresh, reset and no writes")
     page.close()
