@@ -75,6 +75,20 @@ def patched(doc, kind, target, replacement):
 def handle(q, actor, op, b):
     role = actor.split(":")[0]
     check(role in ("owner", "member", "coordinator"), "无权限", 403)
+    if op == "product/list":
+        # Keyset pagination stays bounded and does not require a configured repo.
+        after = b.get("after", "")
+        check(set(b) <= {"after"} and isinstance(after, str)
+              and (after == "" or (clean(after, 80) and len(after) <= 80)),
+              "产品列表游标无效", 422)
+        rows = [dict(r) for r in q(
+            """select h.project, r.id revision, r.digest, r.created,
+                      (select count(*) from product_proposals p
+                       where p.project=h.project and p.base=h.revision and p.status='pending')
+                       pending
+               from product_heads h join product_revisions r on r.id=h.revision
+               where h.project>? order by h.project limit 51""", (after,))]
+        return dict(items=rows[:50], next=rows[49]["project"] if len(rows) > 50 else None)
     project = b.get("project")
     check(clean(project, 80) and len(project) <= 80, "项目标识无效", 422)
     project = project.strip()
