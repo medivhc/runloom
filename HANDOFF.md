@@ -1,5 +1,7 @@
 # Runloom 研发交接给 Dot
 
+> **历史交接记录。** 以下仅保留 2026-12-28 候选状态及其当时授权与证据，不是当前主线缺口清单。当前产品方向见 [VISION](VISION.md)，已实现及待验收见 [PRODUCT-LOG](PRODUCT-LOG.md)、[REVIEW-SCORECARD](REVIEW-SCORECARD.md)，实际发布边界见 [RELEASE](RELEASE.md)。
+
 **2026-12-28 UTC · 供接手审阅 · 保持草稿。** 此分支保留候选源码和各自独立的修复补丁。没有发布、改动试点、处理决策或调用模型。接手人请先读[验收与证据](handoff/ACCEPTANCE.md)，再决定下一轮的范围。
 
 ## 先分清三个版本
