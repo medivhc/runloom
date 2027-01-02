@@ -1,6 +1,6 @@
 # Runloom 产品迭代记录
 
-当前目标是让负责人从待办识别项目、核查证据并回到同一条决策。依据 SYSTEM-SPEC §9.1 第 4 项和 §7，在隔离候选上验证，保持现有角色和审批规则。基线为 b994f26。
+以下 P01–P06 是首轮历史记录。该轮目标是让负责人从待办识别项目、核查证据并回到同一条决策。依据 SYSTEM-SPEC §9.1 第 4 项和 §7，在隔离候选上验证，保持现有角色和审批规则。基线为 b994f26。
 
 | 编号 | 优先级 | 状态 | 问题、影响与验收 |
 | --- | --- | --- | --- |
@@ -22,3 +22,19 @@
 ## 后续交接
 
 每轮先看 GitHub 基线和未合入候选，核对本地分支，复现问题、实现改动、执行回归并记录结果。未通过或未执行的检查单列。已验证候选与部署状态分别跟踪。
+
+## 2027-01-02 · 与产品愿景 v0.4 对齐
+
+当前产品目标：从初步结果文档开始的自主产品开发、可变动的需求、可核验的独立多维评审、评分驱动改进和项目群整体价值协调。方向说明见 [VISION](VISION.md)，技术协议见 [REVIEW-SCORECARD](REVIEW-SCORECARD.md)。下列是已合入源码及其当时主线真实检查；不是部署清单或自研闭环完成声明。
+
+| PR | 改进及目标关联 | 真实证据与状态 |
+| --- | --- | --- |
+| [#78](https://github.com/medivhc/runloom/pull/78) | 断开后补交期间续期原租约，避免重复执行 | 主线 d5338af0，872 项和隔离浏览器通过；原凭证失效不会重领或覆盖结果 |
+| [#79](https://github.com/medivhc/runloom/pull/79) / [#80](https://github.com/medivhc/runloom/pull/80) | 防止认证请求和本地维护探针经重定向或代理转发凭据 | 主线 cfc14cb8，891 项和隔离浏览器通过；合成令牌测试，无生产凭据 |
+| [#81](https://github.com/medivhc/runloom/pull/81) | 任务提交回执丢失后可用原请求编号恢复，避免重复排队 | 主线 0339ab09，902 项和隔离浏览器通过；真实 API 并发 5 次同编号仅一个任务，重启可恢复 |
+| [#82](https://github.com/medivhc/runloom/pull/82) | 六维版本化评分、依据、未知与下一步建议，原评审门禁不变 | 主线 c6ec287a；[917 项](https://github.com/medivhc/runloom/actions/runs/53304467956) 与[真实 Chromium](https://github.com/medivhc/runloom/actions/runs/53304467993) 通过；真实 OpenCode Go 评分回执 API 回放通过 |
+| [#83](https://github.com/medivhc/runloom/pull/83) | 将已归档、有效、非弱评分的差距转化为可核查改进提案 | 主线 dfc5b9b0；[919 项](https://github.com/medivhc/runloom/actions/runs/53305792960) 与[真实 Chromium](https://github.com/medivhc/runloom/actions/runs/53305792959) 通过；旧证据/伪造提案拒绝、未自动入队 |
+
+真实 OpenCode Go 订阅 `opencode-go/deepseek-v4.1-flash`（CLI v2.5.1）先完成合成代码六维评分，但第一次 verdict 不符合接口枚举；严格协议的第二次调用返回 CHANGES_REQUESTED / TRIAGE open=1，目标和正确性各 1/4、证据 2/4，其余未验证为 null。实际返回评分结构通过校验，模型无工具事件；受限模拟 API 回放与正式 CI 通过。这不是待验收的真实 Codex、完整 Linux worker 订阅链路或实际项目长期使用结果。未新增付费模型 API 或部署。原始模型输出摘要和可复验的合成结果见 #82 及其测试。
+
+下一轮应优先实现产品文档版本和动态需求与现有目标的映射，随后用实际 Runloom 项目完成自主发现评审差距、产生提议、受控开发、独立验收、更新认知的自用闭环；进一步验证跨子项目协调及 ROI 决策。当前上述 PR 是研发基础能力的逐步落地；任务仍由外部 Agent 推进，不把源码合并数量或 CI 单次通过当作系统已接管自身研发的证明。

@@ -33,3 +33,7 @@ python verify_endurance.py --output "$LOG" --require-worker worker:runloom=Runlo
 5. **成本与退出**　每个额外身份增加少量只读查询。停止新增采样即可退出，保留两份原始记录，不改服务、角色、任务和数据库结构。
 
 运行 `python -m pytest -q test_endurance.py test_release_pilot.py test_dual_pilot.py` 可在临时账本复查真实 API 路径、错误拒绝、原日志保护、重启和合成时间窗口。额外探针通过只能证明采样时的心跳和配置符合所选要求。满载、多人协作及真实连续 24/72 小时需各自取证。
+
+## 与评分和订阅评审的关系
+
+探针的在线、多个执行机及模型路由检查不证明当前模型订阅可调用、评审给分正确或完整研发已通过。同团队多执行机也不等于已经实现项目群全局协调。订阅模型与多维评分的协议、真实回执和待验证边界见 [REVIEW-SCORECARD](REVIEW-SCORECARD.md)；项目群架构方向见 [VISION](VISION.md)。

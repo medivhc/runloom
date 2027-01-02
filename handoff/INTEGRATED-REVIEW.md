@@ -1,5 +1,7 @@
 # Handoff integration review (2026-12-29)
 
+> 历史交接证据，记录原候选当时状况；不替代当前主线的真实验收。最新产品愿景见 [VISION](../VISION.md)，研发状态及新增验证见 [PRODUCT-LOG](../PRODUCT-LOG.md) 和 [REVIEW-SCORECARD](../REVIEW-SCORECARD.md)。
+
 This candidate starts from handoff draft #10 at 066876ab6d48d1a6310debe844c463b8f668db05. It is not a deployment or an approval of the original candidate. The independent branches below remain intact.
 
 | Independent draft | Exact head | Independently verified result |

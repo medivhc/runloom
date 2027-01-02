@@ -60,3 +60,7 @@ python verify_rollback.py --previous "$OLD_IMAGE_ID" --candidate "$NEW_IMAGE_ID"
 ## 区分历史与当前可用性
 
 监测进程应配置与 API 相同的 RUNLOOM_HEARTBEAT_INTERVAL 和 RUNLOOM_LEASE_TTL。旧日志沿用默认 30 秒。阈值变化会断开连续观测区间。当前状态使用 current_ok 和 current_seconds，超过 1.5 个采样间隔没有新样本会标为 stale。当前验收看 current_passed_24h 和 current_passed_72h。historical_passed_24h、historical_passed_72h 与旧版 passed_24h、passed_72h 表示历史上曾达到的最长连续时长，无法说明此刻仍在采样。
+
+## 产品评审与订阅模型的发布边界
+
+[多维评审评分](REVIEW-SCORECARD.md) 和评分产生的改进提案不授予发布、部署或扩大模型权限。未评分的旧执行机兼容原报告协议；新增订阅评审路由依其明确配置及公开输入授权运行，模型和 CLI 版本须单独核对。源码合并、CI 通过、真实模型合成测试与试点切换是不同验收对象；最新源码进度见 [PRODUCT-LOG](PRODUCT-LOG.md)。未完成真实运行验收不得标记已部署。
