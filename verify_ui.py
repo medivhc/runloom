@@ -164,6 +164,13 @@ def forecast_and_age(page):
                 !row.includes("已等待") && !row.includes("1970") && !row.includes("Invalid Date");
             }),
           validWait: waitMinutes("2024-02-29T08:00:00+08:00", Date.parse("2024-02-29T00:02:00Z")) === 2,
+          waitFilter: decisionWaitMatches({created: ago(30)}, 24) &&
+            !decisionWaitMatches({created: ago(30)}, 72) &&
+            decisionWaitMatches({created: ago(80)}, 72) &&
+            !decisionWaitMatches({created: "broken"}, 24) &&
+            !decisionWaitMatches({goal: {}}, 24) &&
+            !decisionWaitMatches({goal: {created: ago(80)}}, 72) &&
+            !decisionWaitMatches({proposal: {created: ago(30)}}, 72),
           weak: weakTag([{weak:true}]).includes("danger"),
           globalAge: $("who").textContent.includes("数据年龄"),
         };
@@ -175,6 +182,7 @@ def forecast_and_age(page):
 def check_inbox(page, role, run_id):
     row = page.locator("#body .row").filter(has_text="rework fixture")
     assert page.locator("#search").is_visible(), "Decision center needs a search field"
+    assert page.locator("#decisionWait option").all_text_contents() == ["全部", "≥ 24 小时", "≥ 72 小时"]
     decision = page.evaluate("run => D.find(d => d.run === run).id", run_id)
     assert run_id in row.inner_text() and decision in row.inner_text()
     assert "probe" in row.inner_text() and "独立评审" in row.inner_text()

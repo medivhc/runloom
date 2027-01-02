@@ -1,4 +1,19 @@
 let decisionType = "all", decisionFocus = null, compactDecision = null;
+let decisionMinWait = 0;
+
+function decisionWaitMinutes(d) {
+  if (d.goal) return null;
+  return waitMinutes(d.created || d.proposal?.created);
+}
+function decisionWaitMatches(d, minHours) {
+  if (!minHours) return true;
+  const minutes = decisionWaitMinutes(d);
+  return minutes !== null && minutes >= minHours * 60;
+}
+function changeDecisionWait(value) {
+  decisionMinWait = Number(value) || 0;
+  render();
+}
 
 function changeDecisionType(type) {
   decisionType = type;
@@ -35,6 +50,7 @@ function decisionInbox() {
     const type = d.goal ? "goal" : d.proposal ? "proposal" : "run";
     const check = d.run && remaining.delete(d.id);
     if (!matchesQuery(d, d.goal || d.proposal || tasks.get(d.run))) continue;
+    if (!decisionWaitMatches(d, decisionMinWait)) continue;
     counts.all++;
     counts[type]++;
     if (check) counts.checks++;
@@ -56,13 +72,19 @@ function decisionInbox() {
       `<button id="decision-${type}" aria-label="${type === "all" ? "全部待办" : "仅看" + label}"
         aria-pressed="${selected === type}" onclick="changeDecisionType('${type}')">${label} ${counts[type]}</button>`)
     .join("");
-  const reset = query || selected !== "all"
+  const reset = query || selected !== "all" || decisionMinWait
     ? '<button class=link onclick="go(3)">清除筛选</button>' : "";
+  const waitSelect = `<label class=decisionWait>等待时长
+    <select id=decisionWait aria-label="按等待时长筛选" onchange="changeDecisionWait(this.value)">
+      ${[[0, "全部"], [24, "≥ 24 小时"], [72, "≥ 72 小时"]]
+        .map(([hours, label]) => `<option value="${hours}"${decisionMinWait === hours ? " selected" : ""}>${label}</option>`)
+        .join("")}
+    </select></label>`;
   const title = checking ? "待核实的提交" : "等待负责人处理";
   const empty = checking ? (total ? "没有匹配的核实项" : "暂无待核实的提交")
     : total ? "没有匹配的待办" : "暂无待处理决策";
   if (checking) rows.push(...removed);
-  return `<div class=decisionFilters role=group aria-label="按待办类型筛选">${tabs}${reset}</div>`
+  return `<div class=decisionFilters role=group aria-label="按待办类型筛选">${tabs}${waitSelect}${reset}</div>`
     + group(`${title} <small id=decisionCount role=status>显示 ${rows.length} / ${total} 项</small>`, rows, empty)
     + (selected === "all" ? removed.join("") : "");
 }

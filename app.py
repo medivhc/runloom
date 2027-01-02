@@ -19,6 +19,7 @@ import dispatch
 import self_scope
 import project_access
 import independent_review
+import notify
 import redaction
 from fastapi.staticfiles import StaticFiles
 import ledger
@@ -157,6 +158,7 @@ trusted_routes = route_policy.load(
 
 with db() as q:
     self_scope.init(q)
+    notify.init(q)
     project_access.init(q)
     independent_review.init(q)
     q(
@@ -259,9 +261,15 @@ def nextphase(q, r: str, p: str) -> None:
 
 
 def decision(q, r, reason, target):
-    q("insert into decisions values(?,?,?,?,null,?)", (uid(), r, reason, target, now()))
+    key = uid()
+    reason = redaction.redact(reason)
+    q("insert into decisions values(?,?,?,?,null,?)", (key, r, reason, target, now()))
     q("update tasks set status='awaiting_decision' where run=?", (r,))
     q("update runs set lease=null where id=?", (r,))
+    notify.enqueue(
+        q, "decision:" + key, "decision",
+        decision=key, run=r, reason=reason, target=target,
+    )
 
 
 HEARTBEAT_TTL = leases.timeout()
@@ -798,6 +806,11 @@ def api(
             self_scope.annotate(q, ts, self_scope.current(q))
         if role == "coordinator" and op == "agent/report":
             monitoring.watch(q, HEARTBEAT_TTL, audit)
+            window = api_policy.setting(q, "quota")
+            if window:
+                runs = rows(q, "select id,phase,worker,started,history from runs")
+                notify.quota(q, api_policy.summarize(runs, window), now())
+            notify.flush(q, now())
         if op == "goals" or op.startswith(("agent/", "evolution/", "goals/")):
             return evolution.handle(q, a, op, b, ts)
         if op in (
