@@ -1,4 +1,5 @@
 import sqlite3
+import hashlib
 import json
 import os
 import secrets
@@ -12,6 +13,7 @@ import api_policy
 import dashboard_history
 import issue_intake
 import queue_ops
+import review_scorecard
 import dispatch
 import self_scope
 from fastapi.staticfiles import StaticFiles
@@ -533,6 +535,18 @@ def live_run(q, run_id: str) -> dict:
             digest=c["digest"],
             signal=c["signal"],
         )
+    for h in r["history"]:
+        if "review_scores" in h:
+            try:
+                valid_report = hashlib.sha256(h["report"].encode()).hexdigest() == h.get("digest")
+            except (KeyError, AttributeError, UnicodeError):
+                valid_report = False
+            if not valid_report or review_scorecard.verified(
+                h["review_scores"], h.get("review_scores_digest")
+            ) is None:
+                h.pop("review_scores", None)
+                h["review_score_status"] = "invalid"
+            h.pop("review_scores_digest", None)
     r["plan"] = chain(r["grade"])
     r["learning"] = evolution.binding(q, run_id, r["grade"])
     r["events"] = rows(

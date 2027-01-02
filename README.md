@@ -20,6 +20,12 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8000
 
 owner 或 member 可向 `POST /api/tasks` 提交 `title`、`project`、`grade`、`eta`（分钟）和可选 `dep`。外部客户端若要在请求超时或回执丢失后安全重试，可同时提交固定的 `request_id`（16–128 个 ASCII 字符，限字母、数字、点、下划线、冒号和连字符；建议随机 UUID）。首次提交与回执同一事务落盘；同一身份、同一编号及相同创建字段重试返回原任务编号，即使任务已经被领取或状态改变。相同编号但创建字段不同返回 409。不同登录身份各自独立；不带编号的旧客户端行为不变。重试须保留原编号，不要为同一操作生成新编号。此接口不改变领取、授权或维护门禁。
 
+## 多维评审评分（v1）
+
+Review、规格评审、复验和产品评审可随原 `verdict/report` 提交 `review_scores`。通用命令（包括 Codex）和 OpenCode 只读评审接入同一提示及协议，模型路由仍由现有订阅、授权和白名单决定；不新增外部模型服务。如已有 OpenCode Go 订阅，可信执行机可为获准公开评审项目追加路由（例如 review）：`{"adapter":"opencode-subscription","model":"opencode-go/deepseek-v4.1-flash","cli":"/absolute/path/to/opencode","version":"v2.5.1"}`。须使用该执行机已登录的订阅配置；精确版本、模型授权、只读评审和公开项目白名单仍生效。新适配器不传入任何新 API key、不回退模型、不自动升级 CLI；在临时目录以 deny 权限运行并拒绝工具调用事件。调用可能占用你的订阅额度。评分首版包含 goal、correctness、maintainability、safety、performance、evidence 六维，`version: 1`。每维带 score（0–4 或 null）、basis、evidence、next 及 metric（实测引用：value/unit/source；其他为 null）。0 明确不满足，1 部分满足，2 基本满足但证据或完整性不足，3 有独立证据达到标准，4 有证据超出预设标准；not_run 和 not_applicable 必须为 null。低于 3 或未验证需要下一步建议。报告中的测量值是评审引用，不由评分模块认证为独立实测。
+
+评分与原始评审报告同一事务保存，运行详情显示各维度和依据，协调 Agent 的 `agent/inbox.review_gaps` 提供最近运行中低等级及未验证的诊断线索、原评审序号和摘要；可据此决定补证据或提出改进，不自动排队。旧客户端或未评分适配器显示未提交，无效模型评分标记未计分并保留有效原评审，不按评分数值判定任务失败；不凭空补分、无加权总分，不改变原 verdict、TRIAGE、弱评审、权限和独立验收门禁。不同评审阶段不能直接比较，模型声称的执行证据必须另行核验。
+
 ## 接入执行机
 
 在专用低权限环境中安装 Git 和已授权的 Codex CLI。复制 worker.example.json 为 worker.json，权限设为 600。填入执行机独有令牌、项目绝对路径、可用模型 ID。项目须有初始提交和本地 Git 提交身份，分支从 HEAD 创建。规格评审选不同模型。可按阶段配置独立 routes，适配命令从 stdin 读任务，stdout 仅输出含 verdict 和 report 的 JSON。每次调用创建新会话。仅受信任的执行机可用，路由声明的模型身份由执行机保证。不同身份请使用不同目录。执行机无需持有中心服务的 data/。

@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 
 import delivery
 import evolution
+import review_scorecard
 from verdicts import ACCEPTED, requires_triage, triage_open, valid
 
 
@@ -162,6 +163,17 @@ def submit(
             "无效用量",
             422,
         )
+    card = None
+    if "review_score_status" in b:
+        check(p in review_scorecard.PHASES and b["review_score_status"] == "invalid"
+              and "review_scores" not in b, "评分状态无效", 422)
+    if "review_scores" in b:
+        check(p in review_scorecard.PHASES, "评分只允许评审阶段", 422)
+        try:
+            card = review_scorecard.validate(b["review_scores"])
+        except ValueError:
+            check(False, "评审评分结构无效", 422)
+        check(review_scorecard.safe_text(card, evolution.clean), "评分证据格式或内容无效", 422)
     h.append(
         dict(
             usage=usage,
@@ -179,6 +191,11 @@ def submit(
             report=b["report"],
         )
     )
+    if card is not None:
+        h[-1]["review_scores"] = card
+        h[-1]["review_scores_digest"] = review_scorecard.digest(card)
+    elif b.get("review_score_status") == "invalid":
+        h[-1]["review_score_status"] = "invalid"
     i = r["id"]
     q("update runs set history=? where id=?", (json.dumps(h), i))
     if ticket is not None:

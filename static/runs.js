@@ -1,3 +1,18 @@
+function reviewScorecard(x) {
+  if (!["contract-review","review","re-verify","product-review"].includes(x.phase)) return "";
+  const card=x.review_scores;
+  if (!card || card.version!==1) return '<p class="muted">评审评分：'+(x.review_score_status==="invalid"?"格式无效，未计分":"未提交")+'</p>';
+  const dimensions={goal:"目标满足度",correctness:"功能正确性",maintainability:"架构维护性",safety:"安全可靠性",performance:"性能资源",evidence:"证据充分性"};
+  const basis={measured:"评审引用测量",reviewed:"评审证据判断",not_run:"未验证",not_applicable:"不适用"};
+  return '<section class="notice"><b>多维评审 · 标准 v1</b><small>诊断用途，不替代实际验收及门禁'+(x.weak?' · 同模型弱评审':'')+'</small>'+
+    Object.entries(dimensions).map(([key,name])=>{
+      const item=card.dimensions?.[key];
+      if(!item) return "";
+      const score=Number.isInteger(item.score)?esc(item.score)+"/4":esc(basis[item.basis]||"未知");
+      const metric=item.metric?'<br><small>'+esc(item.metric.value)+' '+esc(item.metric.unit)+' · '+esc(item.metric.source)+'</small>':"";
+      return '<p><b>'+esc(name)+' · '+score+'</b> · '+esc(basis[item.basis]||"未知")+'<br>'+esc(item.evidence)+metric+(item.next?'<br><small>下一步：'+esc(item.next)+'</small>':"")+'</p>';
+    }).join("")+'</section>';
+}
 function pipeline(r) {
   const seen = new Map(r.history.map((h) => [h.phase, h]));
   const steps = r.plan
@@ -101,7 +116,7 @@ async function refreshRun(id) {
 ${pipeline(r)}${learning(r)}
 ${wait ? `<div class="notice warn"><b>${esc(wait.reason)}</b> · 批准后${wait.target === "done" ? "归档" : "进入" + phaseName(wait.target)}<button class=link data-id="${esc(wait.id)}" onclick="modal.close();go(3,this.dataset.id)">前往决策中心 →</button></div>` : ""}
 ${r.paused && r.status === "running" ? '<p class="tag warn">后续派发已暂停</p>' : ""}
-<div class=rungrid><div><b>阶段报告</b><div class=timeline>${r.history.map((x, i) => `<details data-n="${i}" ${unfolded.has(String(i)) || (i >= previous && i === r.history.length - 1) ? "open" : ""}><summary><b>${phaseName(x.phase)}</b> <span class="tag ${x.weak ? "danger" : ["PASS", "APPROVED", "APPROVED_WITH_NOTES"].includes(x.verdict) ? "ok" : "warn"}">${esc(x.verdict)}</span> ${weakTag([x])}<small>${esc(x.model)} · ${fmt(x.at)} · ${Math.max(0, Math.round((Date.parse(x.at) - Date.parse(x.started)) / 1000))} 秒</small></summary><small style="overflow-wrap:anywhere">${esc(x.artifact)} · ${esc(x.signal)} · SHA-256 ${esc(x.digest)}</small><pre>${esc(x.report)}</pre></details>`).join("") || "<small>等待首份报告</small>"}</div></div>
+<div class=rungrid><div><b>阶段报告</b><div class=timeline>${r.history.map((x, i) => `<details data-n="${i}" ${unfolded.has(String(i)) || (i >= previous && i === r.history.length - 1) ? "open" : ""}><summary><b>${phaseName(x.phase)}</b> <span class="tag ${x.weak ? "danger" : ["PASS", "APPROVED", "APPROVED_WITH_NOTES"].includes(x.verdict) ? "ok" : "warn"}">${esc(x.verdict)}</span> ${weakTag([x])}<small>${esc(x.model)} · ${fmt(x.at)} · ${Math.max(0, Math.round((Date.parse(x.at) - Date.parse(x.started)) / 1000))} 秒</small></summary><small style="overflow-wrap:anywhere">${esc(x.artifact)} · ${esc(x.signal)} · SHA-256 ${esc(x.digest)}</small>${reviewScorecard(x)}<pre>${esc(x.report)}</pre></details>`).join("") || "<small>等待首份报告</small>"}</div></div>
 <div><b>执行日志</b><div class=loglines>${r.events.map((e) => `<div><small>${fmt(e.at)} · ${esc(e.actor)}</small><br>${esc(e.event)}</div>`).join("") || "暂无记录"}</div></div></div>
 ${owner && r.started && r.status === "running" ? `<button id=recover>确认已停机，转入恢复审批</button>` : ""}`;
       if ($("recover"))
