@@ -3,5 +3,7 @@
  "token":"REPLACE_LOCALLY",
  "projects":{"core":"/absolute/path/to/trusted/repository"},
  "routes":{"default":{"model":"REPLACE_MODEL","command":["codex","exec","-m","{model}","--sandbox","{sandbox}","--color","never","-"]},
- "contract-review":{"model":"REPLACE_SECOND_MODEL","command":["codex","exec","-m","{model}","--sandbox","read-only","--color","never","-"]}}
+ "contract-review":{"model":"REPLACE_SECOND_MODEL","command":["codex","exec","-m","{model}","--sandbox","read-only","--color","never","-"]}},
+ "command_allowlist":["codex"],
+ "command_limits":{"file_size_mb":512,"open_files":8192,"core":true}
 }

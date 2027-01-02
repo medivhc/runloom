@@ -3,6 +3,8 @@
 import hashlib
 import diagnostics
 import review_scorecard
+import project_access
+import redaction
 import goal_tracking
 from verdicts import ACCEPTED, gate_summary_only, triage_open
 import json
@@ -43,7 +45,10 @@ def check(ok, detail="状态已变化，请刷新", code=409):
 
 
 def audit(q, a, event, item):
-    q("insert into audit values(?,?,?,?)", (now(), a, event, item))
+    q(
+        "insert into audit values(?,?,?,?)",
+        (now(), a, event, redaction.redact(item) if isinstance(item, str) else item),
+    )
 
 
 def rows(q, sql, *args):
@@ -76,6 +81,7 @@ def init(q):
         "create table if not exists versions(id integer primary key autoincrement,project text,proposal text,event text,at text)",
         "create table if not exists operators(name text primary key,seen text,summary text)",
         "create table if not exists planning(id text primary key,revision text,external integer)",
+        "create table if not exists project_planner(project text primary key,go integer not null)",
         "create table if not exists trial_exclusions(proposal text primary key, records text)",
         "create table if not exists trial_results(proposal text primary key, observations text)",
         "create table if not exists runs_checked(run text primary key,n integer)",
@@ -1118,15 +1124,36 @@ def handle(q, actor, op, b, ts):
     if op in ("goals", "agent/plan", "goals/resolve"):
         return goal_action(q, actor, op, b)
     if op == "evolution/resolve":
-        check(role == "owner", "仅负责人可审批", 403)
+        target = q(
+            "select project from proposals where id=?", (b.get("id"),)
+        ).fetchone()
+        check(
+            role == "owner"
+            or (
+                target
+                and project_access.role(q, actor, target["project"]) == "owner"
+            ),
+            "仅负责人可审批",
+            403,
+        )
         return resolve(q, actor, b)
     if op == "evolution/feedback":
         check(role in ("owner", "coordinator", "member"), "无权限", 403)
+        if project_access.allowed(q, actor) is not None:
+            project_access.require_run(
+                q, actor, b.get("run"), ("owner", "member")
+            )
         return feedback(q, actor, b)
     if op == "evolution/propose":
         check(
             role in ("coordinator", "member"), "提案须由独立协调者或团队成员提交", 403
         )
+        if project_access.allowed(q, actor) is not None:
+            ref = q(
+                "select project from tasks where run=?", (b.get("run"),)
+            ).fetchone()
+            check(ref, "来源运行不存在", 422)
+            project_access.require(q, actor, ref["project"], ("owner", "member"))
         return propose(q, actor, b)
     check(role == "coordinator", "需要协调者身份", 403)
     if op == "agent/inbox":
@@ -1181,13 +1208,13 @@ def handle(q, actor, op, b, ts):
                 if label in diagnostics.ISSUES:
                     k = (item["project"], item["phase"], label)
                     repeats.setdefault(k, set()).add(item["run"])
-        project = b.get("go_project")
+        ready = b.get("go_ready")
         summary = dict(
             dependency_alerts={
                 status: sum(t["dependency_status"] == status for t in data["queue"])
                 for status in ("dropped", "failed", "unknown")
             },
-            go_project=project if clean(project, 80) else None,
+            go_ready=ready is True,
             escalations=[
                 dict(project=k[0], phase=k[1], signal=k[2], count=len(ids))
                 for k, ids in repeats.items()
@@ -1220,10 +1247,25 @@ def handle(q, actor, op, b, ts):
     raise HTTPException(404)
 
 
-def planning(q, role, i, b):
-    external = b.get("external", False)
-    check(type(external) is bool, "授权格式错误", 422)
-    check(not external or role == "owner", "仅负责人可授权外部规划", 403)
+def project_go(q, project):
+    """Owner-managed project default: send new goals to OpenCode Go planning."""
+    row = q("select go from project_planner where project=?", (project,)).fetchone()
+    return bool(row and row["go"])
+
+
+def planning(q, actor, i, project, b):
+    if "external" in b:
+        external = b["external"]
+        check(type(external) is bool, "授权格式错误", 422)
+        check(
+            not external
+            or project_access.role(q, actor, project) == "owner",
+            "仅负责人可授权外部规划",
+            403,
+        )
+    else:
+        # Project default is standing owner authorization for new/revised goals.
+        external = project_go(q, project)
     q("insert or replace into planning values(?,?,?)", (i, uid(), int(external)))
 
 
@@ -1231,18 +1273,21 @@ def goal_action(q, actor, op, b):
     role = actor.split(":")[0]
     i = b.get("id")
     if op == "goals":
-        check(role in ("owner", "member"), "无权限", 403)
         check(
             clean(b.get("goal"), 1000) and clean(b.get("project"), 80),
             "项目和目标必须填写，不能包含凭据",
             422,
         )
+        project = b["project"].strip()
+        project_access.require(
+            q, actor, project, ("owner", "member"), "无权限"
+        )
         i = uid()
         q(
             "insert into goals values(?,?,?,?,?,null,null,'open')",
-            (i, actor, b["project"].strip(), b["goal"].strip(), now()),
+            (i, actor, project, b["goal"].strip(), now()),
         )
-        planning(q, role, i, b)
+        planning(q, actor, i, project, b)
         audit(q, actor, "提交目标", i)
         return i
     check(isinstance(i, str), "目标编号无效", 422)
@@ -1286,7 +1331,12 @@ def goal_action(q, actor, op, b):
         )
         audit(q, actor, "提交拆解方案 · " + method, i)
         return True
-    check(op == "goals/resolve" and role == "owner", "仅负责人可审批", 403)
+    check(
+        op == "goals/resolve"
+        and project_access.role(q, actor, goal["project"]) == "owner",
+        "仅负责人可审批",
+        403,
+    )
     check(goal["status"] in ("pending", "open"))
     action = b.get("action")
     check(action in ("approve", "reject", "revise"), "审批动作无效", 422)
@@ -1320,8 +1370,8 @@ def goal_action(q, actor, op, b):
             (json.dumps(steps, ensure_ascii=False), i),
         )
     elif action == "revise":
-        planning(q, role, i, b)
         check(clean(b.get("goal"), 1000), "请补充目标与约束", 422)
+        planning(q, actor, i, goal["project"], b)
         q(
             "update goals set status='open',plan=null,operator=null,goal=? where id=?",
             (b["goal"], i),

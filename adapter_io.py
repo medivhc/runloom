@@ -9,9 +9,18 @@ import subprocess
 import threading
 import time
 
+from command_policy import PolicyError
+
 # Leave space for an escaped 256 KiB report and the OpenCode event envelope.
 STDOUT_BYTES = 4 * 1024 * 1024
 STDERR_BYTES = 1024 * 1024
+_POLICY = None
+
+
+def set_policy(policy):
+    """Install a worker-local command policy; None restores transport-only use."""
+    global _POLICY
+    _POLICY = policy
 
 
 class AdapterError(RuntimeError):
@@ -121,6 +130,12 @@ def run(args, *, input, timeout, cwd=None, env=None):
     """Return complete text streams or stop the group without parsing a prefix."""
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
         raise AdapterError("适配器超时设置无效")
+    original = args
+    if _POLICY is not None:
+        try:
+            args = _POLICY.wrap(args, timeout)
+        except PolicyError as exc:
+            raise AdapterError(str(exc)) from None
     # The worker is the sole waiter for its adapters. Reject auto-reaping
     # and external SIGCHLD handlers before starting a private process group.
     if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
@@ -153,4 +168,4 @@ def run(args, *, input, timeout, cwd=None, env=None):
                     _stop_group(proc)
                 except ChildProcessError:
                     raise AdapterError("无法确认适配器子进程状态") from None
-    return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
+    return subprocess.CompletedProcess(original, proc.returncode, stdout, stderr)

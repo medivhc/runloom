@@ -119,8 +119,15 @@ def inspect(q: Callable, goal: dict) -> dict:
 
 
 def tracked(q: Callable, active_only=False) -> list[dict]:
-    where = "where status='queued'" if active_only else ""
-    goals = [dict(g) for g in q(f"select * from goals {where} order by created desc")]
+    where = "where g.status='queued'" if active_only else ""
+    goals = [
+        dict(g)
+        for g in q(
+            f"""select g.*,coalesce(p.external,0) as external,
+            coalesce(p.revision,g.id) as revision from goals g
+            left join planning p on p.id=g.id {where} order by g.created desc"""
+        )
+    ]
     for g in goals:
         if g["status"] in ("queued", "accepted"):
             g["progress"] = inspect(q, g)
@@ -129,12 +136,17 @@ def tracked(q: Callable, active_only=False) -> list[dict]:
 
 def review(q: Callable, actor: str, op: str, b: dict) -> str:
     from evolution import audit, check, clean, now, uid
+    import project_access
 
-    check(actor.split(":")[0] == "owner", "仅负责人可验收或重新规划", 403)
     check(isinstance(b.get("id"), str), "目标编号无效", 422)
     key = b["id"]
     goal = q("select * from goals where id=? and status='queued'", (key,)).fetchone()
     check(goal, "目标不可调整")
+    check(
+        project_access.role(q, actor, goal["project"]) == "owner",
+        "仅负责人可验收或重新规划",
+        403,
+    )
     progress = inspect(q, goal)
     check(progress["revision"] == b.get("revision"), "目标进度已变化，请重新核对")
     if op == "goals/accept":

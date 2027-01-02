@@ -1,0 +1,12 @@
+# TLS reverse proxy for Runloom on a trusted internal network or private VPN.
+# Keep compose.yaml bound to 127.0.0.1:8080 and never expose that port publicly.
+{$RUNLOOM_TLS_HOST:runloom.internal} {
+    tls internal
+    reverse_proxy 127.0.0.1:8080
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        -Server
+    }
+}

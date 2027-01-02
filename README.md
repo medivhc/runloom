@@ -44,19 +44,58 @@ python worker.py worker.json
 - 普通命令和 OpenCode CLI 每次调用分别限制标准输出 4 MiB、标准错误 1 MiB。按原始字节计，达到上限仍可正常解析。标准输出限额为转义后的 JSON 和 CLI 事件留出空间，最终报告正文仍按 UTF-8 限 256 KiB。
 - 发送提示、读取两个输出流、等待进程退出共用一次超时预算。普通命令使用 worker.json 中的 `timeout`（正数，单位秒，默认 1800），OpenCode 版本检查为 10 秒，运行命令为 90 秒。核价请求使用独立的网络超时。
 - 每次调用结束时（含成功、非零退出、解码失败和超时），执行器先终止同组残留进程，再回收组长。执行器必须保留默认 SIGCHLD 行为，且由调用方独占回收本次子进程。超时或输出超限时不解析或保存残缺的输出。该阶段记录为 `BLOCKED`，保留工作区供负责人核查。只有收到完整输出后，才能按下文的报告规则保存超限正文。原始输出无法解码为 UTF-8 时也会阻止交卷通过。
-- 此限制不控制子进程自身的内存和磁盘占用，也不能清理主动脱离进程组的后台服务。执行机被强制杀死时仍需人工确认子进程状态。升级时请同时更新 `adapter_io.py`、`worker.py` 和 `go_review.py`。可用 `python -m pytest -q test_adapter_io.py` 离线复验。
+- 输出流与超时限制不控制子进程自身的内存和磁盘占用，也不能清理主动脱离进程组的后台服务；需要资源上限时使用下文的 `command_limits`。执行机被强制杀死时仍需人工确认子进程状态。升级时请同时更新 `adapter_io.py`、`worker.py` 和 `go_review.py`。可用 `python -m pytest -q test_adapter_io.py` 离线复验。
+
+### 受控命令执行（执行机本地）
+
+执行机启动时由 `command_policy.install(cfg)` 安装本地命令策略，适用于经 `adapter_io.py` 启动的普通适配器命令和 OpenCode 订阅/Go 评审 CLI；所有拒绝都发生在子进程启动前，阶段记录为 `BLOCKED`，诊断不包含被拒绝的命令参数。
+
+- **命令白名单**：worker.json 可配置 `command_allowlist`（可执行文件绝对路径或文件名，最多 64 项）。未配置时自动使用各 route 的 `command[0]`、`cli` 以及固定的 OpenCode CLI（`node_modules/.bin/opencode2`）。不在白名单内的命令不会启动。显式白名单需要列出全部会用到的可执行文件；配置了 `opencode-subscription` 等自定义 CLI 时请一并加入。
+- **高风险拦截**：禁止 `sudo`、`su`、`doas`、`pkexec` 权限提升；禁止 `sh`/`bash`/`dash`/`zsh`/`ksh`/`ash`/`cmd`/`powershell`/`pwsh` 的 `-c`、`-lc`、`/c`、`-Command` 包装；拦截递归删除 `/`、`/*`、`~`、`$HOME`，`mkfs`/`dd` 写裸设备，`chmod 777 /`，`curl`/`wget` 管道执行，Fork 炸弹及关机/重启主机等参数模式。
+- **资源限额**：`command_limits` 支持 `cpu_seconds`（未设置时为调用超时 + 30 秒）、`memory_mb`（RLIMIT_AS）、`file_size_mb`（默认 512）、`open_files`（默认 8192）、`processes`（RLIMIT_NPROC）与 `core`（默认 `true` 关闭核心转储）。由 `policy_exec.py` 在 `exec` 前设置，整个适配器子进程树继承；宿主已有更严格的硬限时取较小值，实际墙钟超时和输出上限继续生效。
+- **边界**：只约束执行机拉起的适配器进程及其继承的资源上限，不解析模型 CLI 在自身沙箱内发起的命令，也不替代容器、独立系统用户、文件系统或网络隔离。非 Linux 主机不支持 `resource` 限额。受控执行不能替代负责人审批。
+- **复验**：`python -m pytest -q test_command_policy.py test_adapter_io.py`，测试使用真实本地子进程验证白名单、拦截、限额继承与文件写入超限；不启动模型。
 
 ## 中断与维护
 
 停止执行机前先等在途工作结束。服务端 SQLite 为单一正本，停服后备份 data/，执行机另备份 runs/ 及仓库。若断网或执行机失联，先核查模型服务会话、工作树和阶段报告。确认已停止后，在运行详情撤销旧凭证，再到决策中心批准重跑。重跑沿用工作树，先人工检查未提交改动。手动撤销前核对当前凭证，心跳超时后系统会自动回收。避免多个进程共用一个 worker 身份。
 
+## 项目权限、独立评审与数据脱敏
+
+### 项目级权限
+
+未配置项目角色时保持原有单团队语义：全局 `owner`/`member`/`viewer` 令牌覆盖所有项目。负责人可调用 `POST /api/access/save`，请求体 `{"actor":"member:02","project":"alpha","role":"member"}`（`role` 为 `owner`、`member`、`viewer` 或 `null` 回收单项目授权）为成员/只读身份分配项目角色。首次分配后该身份进入受限状态（`scoped_identities`），即使回收全部项目也不会恢复全局可见；全局 `owner` 与执行机/协调者/采集器身份不受限。`state` 响应中全局负责人可看到 `project_access` 列表。受限后 `state`、`queue`、`run-history`、`runs/{id}`、`audit` 只返回授权项目的数据，任务创建、目标提交/审批/重新规划、提案、知识反馈与决策审批按项目角色校验，跨项目审批与不匹配 `run`/`project` 一律拒绝。离线复验：`python -m pytest -q test_project_access.py test_independent_review.py`。
+
+### 独立评审与审批范围校验
+
+`team.json` 会被自动补一个独立的 `reviewer` 身份令牌（也由 `init_team.py` 生成）。负责人调用 `POST /api/reviews/policy` 传 `{"project":"alpha","required":true}` 可为项目开启独立评审门禁；外部评审者用 `reviewer` 令牌调用 `POST /api/reviews/submit` 提交 `run`、`phase`、`verdict`（`PASS`/`PARTIAL`/`FAIL`/`CHANGES_REQUESTED`/`BLOCKED`）、`report`、`model`，服务端存摘要并只接受当前运行阶段的评审，运行详情 `runs/{id}` 返回 `reviews` 历史。开启门禁后，批准决策（`drop` 除外）要求该运行当前阶段存在 `PASS` 或 `PARTIAL` 独立评审记录。决策解析只接受该运行最新的未决决策，`run` 或 `project` 与账本不一致、过期决策或版本冲突返回 409；跨项目审批由项目角色校验拒绝。离线复验：`python -m pytest -q test_independent_review.py test_decision_guards.py`。
+
+### 敏感数据过滤与隔离
+
+`redaction.py` 对 Bearer 凭据、`oc_sk_`/`sk-`/GitHub 令牌、`token=`/`password=`、私钥块、URL 内凭据、邮箱与手机号统一替换为脱敏标记。执行机在把提示写给磁盘/模型前、解析模型报告后以及 `BLOCKED` 兜底报告落盘前脱敏；服务端对 `result` 报告、审计详情与来源摘要再次脱敏。报告和独立评审正文仍按原有 `viewer-access` 开关控制只读用户读取；适配器环境只透传 `HOME`、`PATH`、`LANG`、`CODEX_HOME`，Git 子进程也剔除 Go 凭据变量。离线复验：`python -m pytest -q test_redaction.py test_worker_binding.py test_report_delivery.py`。
+
+### 历史迁移
+
+`migrate_history.py` 接受 `{"desensitized":true,"projects":[...],"tasks":[...],"runs":[...],"evidence":[...]}` 脱敏样本与只读 SQLite 副本：确定性映射任务/运行编号，核验副本数量、任务/运行/证据时间范围、项目与运行引用关系及各阶段报告摘要，输出 `source_digest` 与映射清单；导入必须显式 `--apply --target 新库 --approve <source_digest>` 且目标表必须为空。示例：
+
+```sh
+python migrate_history.py --source export.json --replica old.db --manifest manifest.json
+python migrate_history.py --source export.json --replica old.db --target migrated.db --approve <source_digest> --apply
+```
+
+离线复验：`python -m pytest -q test_migrate_history.py`。
+
+### TLS 与发布基线
+
+`compose.yaml` 仅绑定 `127.0.0.1:8080`、只读根文件系统、丢弃全部能力并启用 `no-new-privileges`；跨主机访问使用 `deploy/Caddyfile.example` 的可信内网 TLS 反向代理，不要直接暴露 8080。`verify_release_baseline.py` 离线校验回环绑定、只读/降权、TLS 示例、单实例派发门禁、回滚脚本与 24/72 小时耐久观测文档；发布切换、回滚和持续观测步骤仍以 `RELEASE.md` 为准。
+
 ## 验证与边界
 
 test_system.py 使用临时 Git 仓库、脚本执行器与 API 测试客户端覆盖 S/L 阶段、依赖跳过、手工排序、同步隔离、并发领取、越权、重复提交、异构门禁和恢复。报告内容为测试数据。浏览器冒烟检查覆盖登录、创建表单和五个视图。
 
-未验收真实模型、独立外部评审、多主机故障注入或生产安全性。当前执行器依赖 CLI 沙箱和提示词，不能强制拦截全部高风险命令或验证报告事实。禁止接入生产凭据。已提供分道甘特图、开放项计数和额度预警。仍需单独验证独立裁判、后台会话监测及完整流程优化。协调者可建议等级，由负责人批准。上线前应补充项目权限、受控命令执行、敏感数据过滤与隔离、审批范围校验及独立评审。
+OpenCode Go 默认规划已用真实免费模型做过端到端连通性验证（`smoke_go.py` 与 `verify_planner.py`）；Codex 路由仍以离线替身测试为主。项目级权限、受控命令执行（执行机本地）、统一脱敏、审批范围校验、独立评审记录与门禁、发布基线示例均已提供实现与离线测试（`test_project_access.py`、`test_command_policy.py`、`test_redaction.py`、`test_independent_review.py`、`test_migrate_history.py`、`test_release_baseline.py`），可复现运行 `python -m pytest -q`。仍待现场验收：真实 Codex 路由、真实外部独立评审模型与完整流程、多主机故障注入与备份恢复演练、真实生产 TLS/切换/回滚与连续 24/72 小时观测；独立裁判与后台会话监测仍需单独验证。执行机命令白名单不解析模型 CLI 在自身沙箱内执行的命令，仍依赖 CLI 沙箱与宿主隔离。禁止接入生产凭据。协调者可建议等级，由负责人批准。
 
-历史迁移计划为先从旧系统导出脱敏样本，建立项目、任务、Run 和证据映射，再用只读副本核对数量、时间与引用后导入。现有 ingest 仅保存来源快照，不能替代历史导入。
+历史迁移工具 `migrate_history.py` 支持脱敏样本、映射、只读副本核对与批准导入（`test_migrate_history.py`）；现有 ingest 仅保存来源快照，不能替代历史导入。
 
 ## OpenCode v2 免费模型连通性测试
 
@@ -93,7 +132,7 @@ python3 verify_linux.py
 
 ## 工作总览与界面验证
 
-首页区分任务状态与最近采集的 Web 测试快照，显示对应提交和采集时间。快照不会随页面同步自动重跑。项目中心按项目汇总任务。队列与运行记录支持按任务标题、项目和运行编号搜索，运行详情可展开每个阶段的报告。右上角切换深浅模式，偏好保存在本机。
+总览的待办核查入口按目标或提案编号与目标版本精确定位到对应记录；目标离开待办阶段、版本变化或记录不在当前列表时要求刷新后重新核对。首页区分任务状态与最近采集的 Web 测试快照，显示对应提交和采集时间。快照不会随页面同步自动重跑。项目中心按项目汇总任务。队列与运行记录支持按任务标题、项目和运行编号搜索，运行详情可展开每个阶段的报告。右上角切换深浅模式，偏好保存在本机。
 
 决策中心可按运行、目标、提案筛选。搜索支持项目、标题、原因和编号，忽略大小写与首尾空格。同步时保留当前条件，清除筛选可以返回完整列表。从运行详情点击「前往决策中心」只显示当时那条待办。若其他负责人已处理，页面会提示该项已离开待处理列表。点击「全部待办」后再选择其他条目。运行的最近报告和核查提示仅供参考，请先查看证据。目标未记录进入待办的时间，界面会单独标明创建时间。
 
@@ -231,9 +270,9 @@ Compose 默认在 API 容器内启动规则型协调进程，每分钟巡检。�
 
 ### 用 OpenCode Go 拟定计划（可选，仅限公开测试目标）
 
-默认容器继续使用规则规划。要改用模型，在可信 Linux 主机的 Runloom 目录运行 npm ci，设置 RUNLOOM_OPERATOR=0 并使用原数据目录重建 Compose 服务。另起受限用户进程，配置 RUNLOOM_URL、RUNLOOM_COORDINATOR_TOKEN、RUNLOOM_GO_PROJECT（精确匹配单个项目，如 nexus-next）和 RUNLOOM_GO_KEY，运行 `python coordinator.py watch`。密钥通过进程的秘密配置注入，不写入代码、命令参数或团队页面。保持一个协调进程运行。
+默认容器继续使用规则规划。要启用模型规划：在可信 Linux 主机的 Runloom 目录运行 npm ci，设置 RUNLOOM_OPERATOR=0 并使用原数据目录重建 Compose 服务。另起受限用户进程，配置 RUNLOOM_URL、RUNLOOM_COORDINATOR_TOKEN 和 RUNLOOM_GO_KEY，运行 `python coordinator.py watch`。密钥通过进程的秘密配置注入，不写入代码、命令参数或团队页面。保持一个协调进程运行。模型规划不再由环境变量限定单个项目：负责人在「项目中心」→「派发设置」中按项目选择「目标规划：OpenCode Go 规划（失败回退规则）」，可同时开启多个项目；未配置 Go 密钥的协调进程仍按规则生成草案。
 
-负责人在「目标与拆解」新增或补充目标时可单次勾选外部规划，修改后需要重新授权。只有勾选且匹配配置项目时，内置客户端才会将目标文本发给 OpenCode Go。请勿输入内部资料，免费服务可能使用输入训练。外部 MCP 客户端仍可读取收件箱，须单独管控其数据处理。
+项目级开关只对之后提交或补充的目标生效，已提交目标保持原授权。负责人新增或补充单个目标时可勾选或取消「允许将本次公开目标发给 OpenCode Go 规划」：取消优先于项目默认，勾选可对未开启默认的项目单次授权；只有负责人能显式设置，成员提交的目标沿用项目默认。开启默认后，该项目下成员提交的目标同样会发给 OpenCode Go。请勿输入内部资料，免费服务可能使用输入训练。通过公开 Issue 关联的目标固定不开启外部规划。外部 MCP 客户端仍可读取收件箱，须单独管控其数据处理。
 
 规划器复用 OpenCode v2.6.7、iceman-contributor-free 和零价格检查，禁止使用工具。生成的每步附带验收条件和原目标。未配置、价格未确认、超时或格式不符时采用规则草案，页面标注「规则回退」。所有草案均需负责人批准。MCP 客户端调用 plan 时须带回 inbox 中该目标的 revision，遇到 409 时重新读取目标，避免提交过期草案。
 
@@ -256,7 +295,7 @@ python pilot.py
 
 Go 密钥通过宿主进程环境传入。保留原有数据路径及 Compose 项目名。试用覆盖文件关闭内置巡检，禁止默认 worker 使用通用领取接口。普通部署不启用此限制，切勿同时启动其他通用执行机。pilot.py 对数据目录加单实例锁，每五秒检查协调者和执行机子进程，分别传递其角色令牌。主机管理员仍须保护本地目录和进程。支持 systemd 的主机可根据 runloom-pilot.service.example 调整路径和用户，将上述变量和密钥通过权限为 600 的 /etc/runloom/pilot.env 提供，并启用服务。无 systemd 时，宿主进程退出或机器重启后需要重新启动 pilot.py。执行中断遗留的租约需确认旧进程已停止再人工恢复。
 
-1. 「目标与拆解」中负责人可选择外部规划。批准方案仅入队。
+1. 「目标与拆解」中负责人可按项目默认或单次勾选选择外部规划。批准方案仅入队。
 2. 队列中只有项目 nexus-next、S 级、标题含 secondsLeft 和“测试”且通过文本过滤的任务可单独授权公开测试。仅对适合新增字面量断言的公开任务使用。审批前检查项目知识、源文件、历史报告等可发送给免费模型。未领取前可撤回。
 3. 执行机按依赖顺序领取，通过独立工作树追加测试。测试在禁网容器运行。模型评审使用新会话，同一模型会触发弱评审决策。负责人核查原始 TAP 记录与差异后决定是否归档。不会推送项目代码。
 4. 在「自进化」核查改进提案。M 级跟进任务需要另外配置可处理该等级的执行机，当前专用进程不会领取。
@@ -361,7 +400,7 @@ Agent 中心显示执行机上报的磁盘余量、一分钟负载、执行阶�
 
 1. 在候选服务和同步进程中配置相同的 RUNLOOM_ISSUES_REPO，例如 medivhc/runloom。服务端 RUNLOOM_ISSUES_PROJECT 默认 Runloom。未设置仓库时不开启同步。使用协调者身份通过环境变量设置 RUNLOOM_COORDINATOR_TOKEN 和指向候选 API 的 RUNLOOM_URL。
 2. 执行 `python issue_intake.py` 获取一次开放问题快照，或加 `--watch` 每十分钟拉取。只访问公开 GitHub API，不使用 GitHub 写权限。分页失败、超出十页或限流将退出并保留最后一次成功快照。监控进程退出状态，不将旧快照当成最新状态。
-3. 进入目标页，负责人在原始链接中核对问题是否仍存在，独立填写允许的范围及验收条件。标题仅展示，正文仅用于计算版本摘要。一次只关联一个目标，默认不开启外部规划。运行协调者后审核方案，确认后才可入队。来源变化或不再开放时暂停新领取，已在执行的阶段可以交卷。复核前不应推送任何变更。
+3. 进入目标页，负责人在原始链接中核对问题是否仍存在，独立填写允许的范围及验收条件。标题仅展示，正文仅用于计算版本摘要。一次只关联一个目标，不开启外部规划。运行协调者后审核方案，确认后才可入队。来源变化或不再开放时暂停新领取，已在执行的阶段可以交卷。复核前不应推送任何变更。
 4. 在待决策阶段用 `python prepare_change.py --db DATA/state.db --runs RUNS --run ID --output review.zip` 生成本地审阅包。只支持已关联 Issue 且有 go-project 验收证明的任务，文件必须不存在。脚本比对报告、日志、基线和已测试源码。incomplete 表示仍需补证，pending_owner 仅表示待审批。输出可能含项目源代码，审查后再分享。不会调用 GitHub 写接口。
 
 ### 多文件执行

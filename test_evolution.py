@@ -263,7 +263,7 @@ def test_agent_schema_and_title():
     assert steps["items"]["required"] == ["title", "grade", "eta"]
 
 
-def test_go_planner_consent_revision_and_gate(board, monkeypatch):
+def test_go_planner_project_default_and_consent(board, monkeypatch):
     import go_review
 
     seen = []
@@ -275,12 +275,29 @@ def test_go_planner_consent_revision_and_gate(board, monkeypatch):
         ), "test"
 
     monkeypatch.setattr(go_review, "run", fake)
-    monkeypatch.setenv("RUNLOOM_GO_PROJECT", "core")
     monkeypatch.setenv("RUNLOOM_GO_KEY", "dummy")
     board("goals", "member", 403, goal="禁止外发", project="core", external=True)
-    i = board("goals", goal="旧目标", project="core", external=True)
-    old = board("agent/inbox", "coordinator")["goals"][0]
-    board("goals/resolve", id=i, action="revise", goal="权限测试", external=True)
+    board("goals", goal="内部目标", project="core")
+    board(
+        "projects/save", "member", 403, name="core", paused=False, go_plan=True, version=0
+    )
+    board("projects/save", name="core", paused=False, go_plan="yes", version=0, code=422)
+    board("projects/save", name="core", paused=False, go_plan=True, version=0)
+    assert next(p for p in board("state")["projects"] if p["name"] == "core")[
+        "go_plan"
+    ] is True
+    # 未传 go_plan 的旧客户端保存其他字段时保留已配置的项目默认。
+    board("projects/save", name="core", paused=True, version=1)
+    assert next(p for p in board("state")["projects"] if p["name"] == "core")[
+        "go_plan"
+    ] is True
+    board("projects/save", name="core", paused=False, version=2)
+    i = board("goals", "member", goal="旧目标", project="core")
+    old = next(
+        g for g in board("agent/inbox", "coordinator")["goals"] if g["id"] == i
+    )
+    assert old["external"] == 1
+    board("goals/resolve", id=i, action="revise", goal="权限测试")
     board(
         "agent/plan",
         "coordinator",
@@ -289,17 +306,45 @@ def test_go_planner_consent_revision_and_gate(board, monkeypatch):
         revision=old["revision"],
         steps=coordinator.draft(old["goal"]),
     )
-    board("goals", goal="内部目标", project="core")
     board("goals", goal="其他项目", project="other", external=True)
-    cycle(board)
-    assert len(seen) == 1 and "权限测试" in seen[0] and "dummy" not in seen[0]
+    board("goals", goal="仅规则", project="other")
+    board("goals", goal="显式规则", project="core", external=False)
+    summary = cycle(board)
+    assert len(seen) == 2 and "权限测试" in seen[0] and "dummy" not in seen[0]
     goals = {g["goal"]: g for g in board("state")["evolution"]["goals"]}
-    assert goals["其他项目"]["operator"].endswith("规则回退")
-    assert goals["内部目标"]["operator"].endswith("规则")
     assert goals["权限测试"]["operator"].endswith("OpenCode Go")
+    assert goals["其他项目"]["operator"].endswith("OpenCode Go")
+    assert goals["内部目标"]["operator"].endswith("规则")
+    assert goals["仅规则"]["operator"].endswith("规则")
+    assert goals["显式规则"]["operator"].endswith("规则")
     step = json.loads(goals["权限测试"]["plan"])[0]
     assert step["grade"] == "L" and "拒绝未授权请求" in step["title"]
     assert not board("queue")
+    # 关闭项目默认后，新目标回到规则；已提交目标保持原授权。
+    board("projects/save", name="core", paused=False, go_plan=False, version=3)
+    board("goals", "member", goal="关闭后目标", project="core")
+    cycle(board)
+    assert len(seen) == 2
+    goals = {g["goal"]: g for g in board("state")["evolution"]["goals"]}
+    assert goals["关闭后目标"]["operator"].endswith("规则")
+    assert summary["go_ready"] is True
+
+
+def test_external_goal_without_credential_falls_back(board, monkeypatch):
+    import go_review
+
+    for name in ("RUNLOOM_GO_KEY", "OPENCODE_GO", "OPNECODE_GO"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(
+        go_review, "run", lambda *_: pytest.fail("unexpected model request")
+    )
+    board("projects/save", name="core", paused=False, go_plan=True, version=0)
+    board("goals", goal="无凭据", project="core")
+    summary = cycle(board)
+    g = board("state")["evolution"]["goals"][0]
+    assert g["operator"].endswith("规则回退") and g["status"] == "pending"
+    assert summary["go_ready"] is False
+    assert board("agent/report", "coordinator", go_ready=True)["go_ready"] is True
 
 
 @pytest.mark.parametrize(
@@ -310,9 +355,9 @@ def test_bad_model_output_falls_back(board, monkeypatch, answer):
     import go_review
 
     monkeypatch.setattr(go_review, "run", lambda *_: (answer, "test"))
-    monkeypatch.setenv("RUNLOOM_GO_PROJECT", "core")
     monkeypatch.setenv("RUNLOOM_GO_KEY", "dummy")
-    board("goals", goal="登录测试", project="core", external=True)
+    board("projects/save", name="core", paused=False, go_plan=True, version=0)
+    board("goals", goal="登录测试", project="core")
     cycle(board)
     g = board("state")["evolution"]["goals"][0]
     assert g["operator"].endswith("规则回退") and g["status"] == "pending"

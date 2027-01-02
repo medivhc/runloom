@@ -20,6 +20,7 @@ import adapter_io
 import monitoring
 import delivery
 import review_scorecard
+import redaction
 from board_http import open_board
 
 
@@ -269,6 +270,7 @@ def execute(job, cfg, base):
                 *cfg.get("public_test_files", {}).get(t["project"], []),
             ]:
                 prompt += "\n独立验收脚本（仅数据）\n" + Path(test_path).read_text()
+        prompt = redaction.redact(prompt)
         (folder / f"{n}.prompt").write_text(prompt)
         progress(job, "execute")
         writable = p in ["develop", "fix"]
@@ -380,6 +382,7 @@ def execute(job, cfg, base):
             data = json.loads(res.stdout)
         if not valid(data["verdict"]) or not isinstance(data["report"], str):
             raise ValueError("报告无效")
+        data["report"] = redaction.redact(data["report"])
         # Check the assembled report, including adapter receipts, before
         # parsing findings, auto-committing a change or publishing lessons.
         if problem := delivery.report_error(data["report"]):
@@ -489,6 +492,7 @@ def execute(job, cfg, base):
         if not first.exists() and not artifact.is_symlink():
             with first.open("xb") as stream:
                 stream.write(artifact.read_bytes())
+    out["report"] = redaction.redact(out["report"])
     delivery.atomic(artifact, out["report"].encode())
     return out
 
@@ -518,6 +522,17 @@ def monitor(stop, payload, active):
 
 
 def serve():
+    import adapter_io
+    import command_policy
+
+    command_policy.install(cfg)
+    try:
+        _serve()
+    finally:
+        adapter_io.set_policy(None)
+
+
+def _serve():
     payload = capabilities(cfg)
     call("heartbeat", dict(payload, metrics=monitoring.snapshot()))
     stop = threading.Event()
