@@ -106,6 +106,7 @@ def test_retry_delivery_without_reexecution(monkeypatch, tmp_path):
             deliveries.append(body)
             if len(deliveries) == 1:
                 raise TimeoutError
+            return True
 
     monkeypatch.setattr(worker, "call", fake_call)
     monkeypatch.setattr(worker, "execute", fake_execute)
