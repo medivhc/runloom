@@ -360,13 +360,17 @@ PROGRESS = {
 
 def project_view(q, projects, agents):
     policies = {r["name"]: dict(r) for r in q("select * from projects")}
+    planned = {r["project"]: bool(r["go"]) for r in q("select * from project_planner")}
     names = (
         set(policies)
         | {t["project"] for t in projects}
         | {p for a in agents for p in a["projects"]}
     )
     return [
-        policies.get(name, dict(name=name, paused=0, worker=None, version=0))
+        dict(
+            policies.get(name, dict(name=name, paused=0, worker=None, version=0)),
+            go_plan=planned.get(name, False),
+        )
         for name in sorted(names)
     ]
 
@@ -375,6 +379,7 @@ def save_project(q, actor, b):
     name = b.get("name")
     worker = b.get("worker")
     version = b.get("version")
+    go_plan = b.get("go_plan")
     check(
         evolution.clean(name, 80)
         and name.isprintable()
@@ -383,6 +388,7 @@ def save_project(q, actor, b):
         and type(version) is int
         and version >= 0
         and type(b.get("paused")) is bool
+        and (go_plan is None or type(go_plan) is bool)
         and (worker is None or worker in worker_names()),
         "项目、执行机或版本无效",
         422,
@@ -398,6 +404,8 @@ def save_project(q, actor, b):
         )
     previous = q("select * from projects where name=?", (name,)).fetchone()
     check(version == (previous["version"] if previous else 0), "项目配置已变化，请刷新")
+    if go_plan is None:
+        go_plan = evolution.project_go(q, name)
     if worker:
         check(
             not q(
@@ -413,12 +421,22 @@ def save_project(q, actor, b):
         "insert or replace into projects values(?,?,?,?)",
         (name, b["paused"], worker, version + 1),
     )
+    q(
+        "insert or replace into project_planner values(?,?)",
+        (name, int(go_plan)),
+    )
     audit(
         q,
         actor,
         "项目派发配置",
         json.dumps(
-            dict(name=name, worker=worker, paused=b["paused"], version=version + 1),
+            dict(
+                name=name,
+                worker=worker,
+                paused=b["paused"],
+                go_plan=go_plan,
+                version=version + 1,
+            ),
             ensure_ascii=False,
         ),
     )

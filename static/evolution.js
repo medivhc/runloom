@@ -93,7 +93,8 @@ function operatorCard() {
       .map((op) => {
         const recent = Date.now() - Date.parse(op.seen) < 145000;
         const brief = JSON.parse(op.summary);
-        return `<div class=row><span class=symbol>${icon(7)}</span><div class=grow><b>${esc(op.name)}</b> <span class="tag ${recent ? "ok" : "warn"}">${recent ? "巡检中" : "巡检超时"}</span><br><small>${brief.go_project ? "OpenCode Go 已配置 · " + esc(brief.go_project) : "规则规划"} · 最近巡检 ${fmt(op.seen)} · 队列 ${brief.queue} · 执行中 ${brief.running} · 运行决策 ${brief.decisions} · 改进提案 ${brief.suggested}</small>
+        const go = brief.go_ready === true || !!brief.go_project;
+        return `<div class=row><span class=symbol>${icon(7)}</span><div class=grow><b>${esc(op.name)}</b> <span class="tag ${recent ? "ok" : "warn"}">${recent ? "巡检中" : "巡检超时"}</span><br><small>${go ? "OpenCode Go 已配置 · 失败回退规则" : "规则规划"} · 最近巡检 ${fmt(op.seen)} · 队列 ${brief.queue} · 执行中 ${brief.running} · 运行决策 ${brief.decisions} · 改进提案 ${brief.suggested}</small>
           ${dependencyAlerts(brief)}
           ${(brief.escalations || []).map((x) => `<p class="tag warn">${esc(x.project)} · ${phaseName(x.phase)} · ${esc(x.signal)} 已在 ${x.count} 个运行中出现，请人工复核</p>`).join("")}</div></div>`;
       })
@@ -730,13 +731,24 @@ function revertIdea(id) {
     act("evolution/resolve", { id, action: "revert" });
 }
 function goalForm(g) {
+  const project = g?.project || state.projects[0]?.name || state.web_policy.project;
+  const preset = state.projects.find((x) => x.name === project);
+  const goDefault = g ? !!g.external : !!preset?.go_plan;
   show(
-    `<h3>${g ? "补充目标" : "交给协调 Agent"}</h3><form id=goalform>项目标识<input name=project required maxlength=80 ${g ? "readonly" : ""} value="${esc(g?.project || state.projects[0]?.name || state.web_policy.project)}">目标和验收标准<textarea name=goal required maxlength=1000 rows=5 placeholder="例如：先补充倒计时边界回归测试；然后核对移动端倒计时文案">${esc(g?.goal)}</textarea>${owner ? '<label><input type=checkbox id=external style="width:auto"> 允许将本次公开目标发给 OpenCode Go 规划（可能用于训练，未配置或失败时回退到规则）</label>' : ""}<p class=muted>内置协调者按明确步骤拆分和估时，通常 1 分钟内提交草案。负责人批准后才会入队。请勿填写凭据。</p><button class=main>提交目标</button></form>`,
+    `<h3>${g ? "补充目标" : "交给协调 Agent"}</h3><form id=goalform>项目标识<input name=project required maxlength=80 ${g ? "readonly" : ""} value="${esc(project)}">目标和验收标准<textarea name=goal required maxlength=1000 rows=5 placeholder="例如：先补充倒计时边界回归测试；然后核对移动端倒计时文案">${esc(g?.goal)}</textarea>${owner ? `<label><input type=checkbox id=external style="width:auto" ${goDefault ? "checked" : ""}> 允许将本次公开目标发给 OpenCode Go 规划（可能用于训练，未配置或失败时回退到规则）</label>` : ""}<p class=muted>协调者按明确步骤拆分和估时；项目开启默认 OpenCode Go 规划时，提交后默认发给模型，未配置或失败回退到规则。通常 1 分钟内提交草案，负责人批准后才会入队。请勿填写凭据。</p><button class=main>提交目标</button></form>`,
   );
-  $("goalform").onsubmit = (e) => {
+  const form = $("goalform");
+  if (owner && !g)
+    form.elements.project.addEventListener("input", () => {
+      const item = state.projects.find((x) => x.name === form.elements.project.value.trim());
+      $("external").checked = !!item?.go_plan;
+    });
+  form.onsubmit = (e) => {
     e.preventDefault();
     const b = Object.fromEntries(new FormData(e.target));
-    b.external = $("external")?.checked || false;
+    const box = $("external");
+    if (box) b.external = box.checked;
+    else delete b.external;
     act(
       g ? "goals/resolve" : "goals",
       g
@@ -780,7 +792,7 @@ function goalRow(g) {
     owner && ["pending", "open"].includes(g.status)
       ? `<div class=actions><button onclick="goalForm(state.evolution.goals.find(x=>x.id==='${g.id}'))">补充目标</button><button onclick="if(confirm('拒绝此目标？'))act('goals/resolve',{id:'${g.id}',action:'reject'})">拒绝</button>${g.status === "pending" ? `<button class=main onclick="if(confirm('确认按此顺序加入队尾？在线执行机可自动领取。'))act('goals/resolve',{id:'${g.id}',action:'approve'})">批准入队</button>` : ""}</div>`
       : "";
-  return `<div class=row><div class=grow>${statusTag(g.progress?.state || g.status)} <small>${esc(g.project)} · ${esc(g.author)} · 创建于 ${fmt(g.created)}</small> ${g.status === "pending" || g.progress?.can_accept || g.progress?.can_replan ? "<small>待办起始时间未知</small>" : ""}<p><b>${esc(g.goal)}</b></p>${steps.length ? "<small>" + esc(g.operator) + " · 依次执行</small>" : ""}${steps.map((s, i) => `<p>${i + 1}. ${esc(s.title)} <small>${s.grade} · ${s.eta} 分钟</small> ${followup(s.task)}</p>`).join("")}${progressSummary(g)}</div>${actions}</div>`;
+  return `<div class=row><div class=grow>${statusTag(g.progress?.state || g.status)} <small>${esc(g.project)} · ${esc(g.author)} · 创建于 ${fmt(g.created)}</small> ${g.external ? "<small>外部规划已授权</small>" : ""} ${g.status === "pending" || g.progress?.can_accept || g.progress?.can_replan ? "<small>待办起始时间未知</small>" : ""}<p><b>${esc(g.goal)}</b></p>${steps.length ? "<small>" + esc(g.operator) + " · 依次执行</small>" : ""}${steps.map((s, i) => `<p>${i + 1}. ${esc(s.title)} <small>${s.grade} · ${s.eta} 分钟</small> ${followup(s.task)}</p>`).join("")}${progressSummary(g)}</div>${actions}</div>`;
 }
 function learning(r) {
   const l = r.learning;

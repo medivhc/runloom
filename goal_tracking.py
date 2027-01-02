@@ -119,8 +119,14 @@ def inspect(q: Callable, goal: dict) -> dict:
 
 
 def tracked(q: Callable, active_only=False) -> list[dict]:
-    where = "where status='queued'" if active_only else ""
-    goals = [dict(g) for g in q(f"select * from goals {where} order by created desc")]
+    where = "where g.status='queued'" if active_only else ""
+    goals = [
+        dict(g)
+        for g in q(
+            f"""select g.*,coalesce(p.external,0) as external from goals g
+            left join planning p on p.id=g.id {where} order by g.created desc"""
+        )
+    ]
     for g in goals:
         if g["status"] in ("queued", "accepted"):
             g["progress"] = inspect(q, g)

@@ -76,6 +76,7 @@ def init(q):
         "create table if not exists versions(id integer primary key autoincrement,project text,proposal text,event text,at text)",
         "create table if not exists operators(name text primary key,seen text,summary text)",
         "create table if not exists planning(id text primary key,revision text,external integer)",
+        "create table if not exists project_planner(project text primary key,go integer not null)",
         "create table if not exists trial_exclusions(proposal text primary key, records text)",
         "create table if not exists trial_results(proposal text primary key, observations text)",
         "create table if not exists runs_checked(run text primary key,n integer)",
@@ -1181,13 +1182,13 @@ def handle(q, actor, op, b, ts):
                 if label in diagnostics.ISSUES:
                     k = (item["project"], item["phase"], label)
                     repeats.setdefault(k, set()).add(item["run"])
-        project = b.get("go_project")
+        ready = b.get("go_ready")
         summary = dict(
             dependency_alerts={
                 status: sum(t["dependency_status"] == status for t in data["queue"])
                 for status in ("dropped", "failed", "unknown")
             },
-            go_project=project if clean(project, 80) else None,
+            go_ready=ready is True,
             escalations=[
                 dict(project=k[0], phase=k[1], signal=k[2], count=len(ids))
                 for k, ids in repeats.items()
@@ -1220,10 +1221,20 @@ def handle(q, actor, op, b, ts):
     raise HTTPException(404)
 
 
-def planning(q, role, i, b):
-    external = b.get("external", False)
-    check(type(external) is bool, "授权格式错误", 422)
-    check(not external or role == "owner", "仅负责人可授权外部规划", 403)
+def project_go(q, project):
+    """Owner-managed project default: send new goals to OpenCode Go planning."""
+    row = q("select go from project_planner where project=?", (project,)).fetchone()
+    return bool(row and row["go"])
+
+
+def planning(q, role, i, project, b):
+    if "external" in b:
+        external = b["external"]
+        check(type(external) is bool, "授权格式错误", 422)
+        check(not external or role == "owner", "仅负责人可授权外部规划", 403)
+    else:
+        # Project default is standing owner authorization for new/revised goals.
+        external = project_go(q, project)
     q("insert or replace into planning values(?,?,?)", (i, uid(), int(external)))
 
 
@@ -1238,11 +1249,12 @@ def goal_action(q, actor, op, b):
             422,
         )
         i = uid()
+        project = b["project"].strip()
         q(
             "insert into goals values(?,?,?,?,?,null,null,'open')",
-            (i, actor, b["project"].strip(), b["goal"].strip(), now()),
+            (i, actor, project, b["goal"].strip(), now()),
         )
-        planning(q, role, i, b)
+        planning(q, role, i, project, b)
         audit(q, actor, "提交目标", i)
         return i
     check(isinstance(i, str), "目标编号无效", 422)
@@ -1320,8 +1332,8 @@ def goal_action(q, actor, op, b):
             (json.dumps(steps, ensure_ascii=False), i),
         )
     elif action == "revise":
-        planning(q, role, i, b)
         check(clean(b.get("goal"), 1000), "请补充目标与约束", 422)
+        planning(q, role, i, goal["project"], b)
         q(
             "update goals set status='open',plan=null,operator=null,goal=? where id=?",
             (b["goal"], i),

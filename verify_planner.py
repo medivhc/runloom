@@ -14,9 +14,7 @@ def verify():
     if not go_review.credential():
         raise SystemExit("Missing Go credential")
     with tempfile.TemporaryDirectory() as folder:
-        os.environ.update(
-            DATA=folder, RUNLOOM_OPERATOR="0", RUNLOOM_GO_PROJECT="nexus-next"
-        )
+        os.environ.update(DATA=folder, RUNLOOM_OPERATOR="0")
         import app
 
         with TestClient(app.app) as client:
@@ -31,7 +29,12 @@ def verify():
                 return r.json()
 
             goal = "仅为 secondsLeft 补充分钟边界回归测试，固定 now=0，覆盖 deadlineMs 为 59499、59500、60000 毫秒，保持生产代码不变。"
-            post("goals", dict(project="nexus-next", goal=goal, external=True), "owner")
+            post(
+                "projects/save",
+                dict(name="nexus-next", worker=None, paused=False, go_plan=True, version=0),
+                "owner",
+            )
+            post("goals", dict(project="nexus-next", goal=goal), "member")
             start = time.monotonic()
             coordinator.cycle(post)
             state = post("state", role="owner")
