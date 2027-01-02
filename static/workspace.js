@@ -459,8 +459,21 @@ function moveTo(id) {
   requestQueueMove(from, Q.findIndex(t => t.id === id));
 }
 
+// Pending order changes are scoped to the signed-in owner and current tab.
+const queueMoves = new Map();
+function activeQueueMove() {
+  return owner && queueMoves.get(state.actor);
+}
+function queueMoveNotice() {
+  const move = activeQueueMove();
+  if (!move) return "";
+  return move.unknown
+    ? '<div class=notice role=status>排序结果待核对。<button onclick="reviewQueueMove()">核对顺序</button></div>'
+    : '<div class=notice role=status>正在提交排序，请等待结果。</div>';
+}
+
 function requestQueueMove(from, to, pin = false) {
-  if (!owner || !Q[from] || !Q[to] || from === to) return;
+  if (!owner || activeQueueMove() || !Q[from] || !Q[to] || from === to) return;
   const before = Q.map(t => t.id);
   const path = pin ? "queue/" + before[from] + "/pin-next" : "queue/order";
   const expected = before.slice();
@@ -473,7 +486,8 @@ function requestQueueMove(from, to, pin = false) {
   const matches = page === 1 ? queueMatcher() : () => true;
   const crossed = from < to ? Q.slice(from + 1, to + 1) : Q.slice(to, from);
   const hidden = crossed.filter(t => !matches(t));
-  if (!hidden.length) return act(path, body);
+  const move = { actor: state.actor, before, expected, to, path, body, origin: page };
+  if (!hidden.length) return submitQueueMove(move);
 
   const describe = t => `${esc(t.project)} · ${esc(t.title)} <code>${esc(t.id)}</code>`;
   const step = from < to ? "前移" : "后移";
@@ -483,38 +497,78 @@ function requestQueueMove(from, to, pin = false) {
     <p class=notice>筛选隐藏了以下 ${hidden.length} 项，确认后会各${step}一位。</p>
     <div class=loglines>${hidden.map(t => `<div>${describe(t)}</div>`).join("")}</div>
     <button id=confirmMove class=main>确认调整顺序</button>`);
-  const button = $("confirmMove"), actor = state.actor;
-  button.onclick = async () => {
-    if (button.disabled || !owner || !queueDialogActive(button) || state.actor !== actor) return;
+  const button = $("confirmMove");
+  button.onclick = () => {
+    if (button.disabled || !owner || !queueDialogActive(button) ||
+        state.actor !== move.actor || activeQueueMove()) return;
     button.disabled = true;
-    try {
-      // Keep the reviewed order. A concurrent change must fail the server's before check.
-      if (await api(path, body, AbortSignal.timeout(15000)) !== true) throw Error();
-      if (queueDialogActive(button) && state.actor === actor) $("modal").close();
-    } catch (err) {
-      if (queueDialogActive(button)) {
-        if (state.actor !== actor || !owner) return;
-        if (err.status !== 409) return checkQueueMove(actor, before, expected, to);
-        show(`<h3>请重新核对队列</h3><p role=alert>队列已变化，本次未调整。请刷新后查看最新顺序。</p>
-          <button class=main onclick="modal.close(); load()">刷新队列</button>`);
-        return;
-      }
-    }
-    await load(true);
+    submitQueueMove(move, button);
   };
+}
+
+async function submitQueueMove(move, button) {
+  if (!owner || state.actor !== move.actor || activeQueueMove()) return;
+  const { actor, path, body, origin } = move;
+  queueMoves.set(actor, move);
+  if (page === 1) render();
+  const sameOwner = () => owner && state.actor === actor;
+  const visible = () => sameOwner() && (button
+    ? queueDialogActive(button)
+    : page === origin && !$("modal").open);
+  try {
+    // Keep the reviewed order. A concurrent change must fail the server's before check.
+    if (await api(path, body, AbortSignal.timeout(15000)) !== true) throw Error();
+    if (visible() && button) $("modal").close();
+  } catch (err) {
+    if (err.status !== 409) {
+      move.unknown = true;
+      if (sameOwner() && page === 1) render();
+      if (visible()) checkQueueMove(move);
+      return;
+    }
+    // 409 is a definite rejection; never turn a successful read into another POST.
+    if (visible()) {
+      show(`<h3>请重新核对队列</h3><p role=alert>队列已变化，本次未调整。请刷新后查看最新顺序。</p>
+        <button class=main onclick="modal.close(); load()">刷新队列</button>`);
+      queueMoves.delete(actor);
+      if (sameOwner() && page === 1) render();
+      return;
+    }
+  }
+  if (sameOwner()) await load(true);
+  if (queueMoves.get(actor) === move) queueMoves.delete(actor);
+  if (sameOwner() && page === 1) render();
+}
+
+function reviewQueueMove() {
+  const move = activeQueueMove();
+  if (move?.unknown) checkQueueMove(move);
 }
 
 // This is a live comparison, not a receipt for the lost response. A second
 // owner or a worker can change the queue before the snapshot reaches us.
-function checkQueueMove(actor, before, expected, to) {
+function checkQueueMove(move) {
+  const { actor, before, expected, to } = move;
+  if (activeQueueMove() !== move || !move.unknown) return;
   const id = expected[to];
   show(`<h3>核对当前顺序</h3>
     <p>任务 <code>${esc(id)}</code> · 目标第 ${to + 1} 位</p>
     <p id=moveStatus role=status></p>
     <button id=readOrder>重新核对</button>
-    <button class=main onclick="modal.close(); load()">刷新队列</button>`);
+    <p><small>关闭窗口可稍后继续核对；刷新队列将结束本次核对，不会再次提交。</small></p>
+    <button id=finishOrder class=main>刷新队列</button>`);
   const box = $("moveStatus"), read = $("readOrder");
-  const active = () => queueDialogActive(read) && owner && state.actor === actor;
+  const active = () => queueDialogActive(read) && activeQueueMove() === move;
+  $("finishOrder").onclick = async () => {
+    if (!active()) return;
+    // Keep the guard until the refresh has returned, even if the user dismisses the verdict.
+    $("modal").close();
+    move.unknown = false;
+    if (page === 1) render();
+    await load(true);
+    if (queueMoves.get(actor) === move) queueMoves.delete(actor);
+    if (owner && state.actor === actor && page === 1) render();
+  };
   read.onclick = async () => {
     if (read.disabled || !active()) return;
     read.disabled = true;
