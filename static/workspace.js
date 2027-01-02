@@ -459,14 +459,62 @@ function moveTo(id) {
   requestQueueMove(from, Q.findIndex(t => t.id === id));
 }
 
-// Pending order changes are scoped to the signed-in owner and current tab.
+// Persist before dispatch: reload can interrupt a request after the server commits.
 const queueMoves = new Map();
+const orderKey = actor => "runloom.queue-order.v1/" + encodeURIComponent(actor);
+const queueId = /^[0-9a-f]{12}$/;
+function validQueueComparison(move, actor) {
+  if (!move || move.actor !== actor || !Array.isArray(move.before) ||
+      !Array.isArray(move.expected) || move.before.length < 2 ||
+      move.before.length > 10000 || move.expected.length !== move.before.length ||
+      !Number.isSafeInteger(move.to) || move.to < 0 || move.to >= move.before.length)
+    return false;
+  const { before, expected, to } = move;
+  if (!before.every(id => typeof id === "string" && queueId.test(id)) ||
+      !expected.every(id => typeof id === "string" && queueId.test(id)) ||
+      new Set(before).size !== before.length || new Set(expected).size !== expected.length)
+    return false;
+  const from = before.indexOf(expected[to]);
+  if (from < 0 || from === to) return false;
+  const moved = before.slice();
+  moved.splice(from, 1);
+  moved.splice(to, 0, expected[to]);
+  return moved.every((id, i) => id === expected[i]);
+}
 function activeQueueMove() {
-  return owner && queueMoves.get(state.actor);
+  if (!owner) return;
+  const actor = state.actor;
+  if (queueMoves.has(actor)) return queueMoves.get(actor);
+  let move;
+  try {
+    const raw = sessionStorage.getItem(orderKey(actor));
+    if (raw === null) return;
+    // Never restore a path or request body. Restored records are read-only.
+    const saved = raw.length <= 400000 ? JSON.parse(raw) : null;
+    move = validQueueComparison(saved, actor)
+      ? { actor, before: saved.before, expected: saved.expected, to: saved.to, unknown: true }
+      : { actor, invalid: true };
+  } catch {
+    move = { actor, invalid: true };
+  }
+  queueMoves.set(actor, move);
+  return move;
+}
+function clearQueueMove(move) {
+  if (queueMoves.get(move.actor) !== move) return;
+  try {
+    sessionStorage.removeItem(orderKey(move.actor));
+    queueMoves.delete(move.actor);
+  } catch {
+    // A persisted marker could still be restored by reload. Keep the guard.
+    move.unknown = true;
+  }
 }
 function queueMoveNotice() {
   const move = activeQueueMove();
   if (!move) return "";
+  if (move.invalid)
+    return '<div class=notice role=alert>无法读取排序核对记录。已暂停排序；核实当前队列后可退出并重新登录。</div>';
   return move.unknown
     ? '<div class=notice role=status>排序结果待核对。<button onclick="reviewQueueMove()">核对顺序</button></div>'
     : '<div class=notice role=status>正在提交排序，请等待结果。</div>';
@@ -508,7 +556,18 @@ function requestQueueMove(from, to, pin = false) {
 
 async function submitQueueMove(move, button) {
   if (!owner || state.actor !== move.actor || activeQueueMove()) return;
-  const { actor, path, body, origin } = move;
+  const { actor, path, body, origin, before, expected, to } = move;
+  try {
+    const record = { actor, before, expected, to };
+    if (!validQueueComparison(record, actor)) throw Error();
+    sessionStorage.setItem(orderKey(actor), JSON.stringify(record));
+  } catch {
+    if (button?.isConnected) button.disabled = false;
+    const target = button?.isConnected ? button.parentElement : $("body");
+    target.querySelector("[data-order-storage-error]")?.remove();
+    target.insertAdjacentHTML("afterbegin", '<p role=alert data-order-storage-error>无法保存排序核对记录，本次未提交。</p>');
+    return;
+  }
   queueMoves.set(actor, move);
   if (page === 1) render();
   const sameOwner = () => owner && state.actor === actor;
@@ -530,13 +589,13 @@ async function submitQueueMove(move, button) {
     if (visible()) {
       show(`<h3>请重新核对队列</h3><p role=alert>队列已变化，本次未调整。请刷新后查看最新顺序。</p>
         <button class=main onclick="modal.close(); load()">刷新队列</button>`);
-      queueMoves.delete(actor);
+      clearQueueMove(move);
       if (sameOwner() && page === 1) render();
       return;
     }
   }
   if (sameOwner()) await load(true);
-  if (queueMoves.get(actor) === move) queueMoves.delete(actor);
+  clearQueueMove(move);
   if (sameOwner() && page === 1) render();
 }
 
@@ -566,7 +625,7 @@ function checkQueueMove(move) {
     move.unknown = false;
     if (page === 1) render();
     await load(true);
-    if (queueMoves.get(actor) === move) queueMoves.delete(actor);
+    clearQueueMove(move);
     if (owner && state.actor === actor && page === 1) render();
   };
   read.onclick = async () => {
