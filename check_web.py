@@ -9,6 +9,7 @@ import urllib.request
 from pathlib import Path
 
 import gate_logs
+from board_http import open_board
 from web_policy import policy
 
 repo = Path(sys.argv[1]).resolve()
@@ -57,9 +58,7 @@ req = urllib.request.Request(
     ).encode(),
     headers={"Content-Type": "application/json", "Authorization": "Bearer " + token},
 )
-with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
-    req, timeout=10
-) as response:
+with open_board(req, timeout=10, direct=True) as response:
     if json.load(response) is not True:
         raise SystemExit("Upload failed")
 sys.exit(0 if status == "PASS" else 1)
