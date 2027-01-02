@@ -158,24 +158,29 @@ def test_coordinator_mcp_discovers_and_proposes_through_actual_api(api):
 
 
 def test_product_permissions_follow_project_roles_and_revocation(api):
-    post, _, _ = api
+    post, client, team = api
+
+    def grant(actor, project, role):
+        response = client.post('/api/access/save', json=dict(actor=actor, project=project, role=role),
+                               headers={'Authorization': 'Bearer ' + team['owner']})
+        assert response.status_code == 200, response.text
     alpha = post("product/revise", project="alpha", base=None, document="Alpha only")
     beta = post("product/revise", project="beta", base=None, document="Beta only")
-    post("access/save", actor="member", project="alpha", role="member")
+    grant("member", "alpha", "member")
     assert [x["project"] for x in post("product/list", "member")["items"]] == ["alpha"]
     post("product/view", "member", 403, project="beta", revision=beta)
     post("product/propose", "member", 403, project="beta", base=beta,
          kind="add", target="", replacement="bad", rationale="r", evidence="e")
     post("product/revise", "member", 403, project="alpha", base=alpha, document="no")
-    post("access/save", actor="member", project="alpha", role="owner")
+    grant("member", "alpha", "owner")
     new = post("product/revise", "member", project="alpha", base=alpha, document="Updated")
     key = post("product/propose", "coordinator", project="alpha", base=new, kind="goal",
                target="Updated", replacement="Pass acceptance", rationale="r", evidence="e")
     post("product/resolve", "member", project="alpha", id=key, action="approve")
-    post("access/save", actor="member", project="alpha", role=None)
+    grant("member", "alpha", None)
     assert post("product/list", "member")["items"] == []
     post("product/view", "member", 403, project="alpha")
-    post("access/save", actor="viewer", project="beta", role="viewer")
+    grant("viewer", "beta", "viewer")
     assert post("product/list", "viewer")["items"] == []
     post("product/view", "viewer", 403, project="beta")
 
