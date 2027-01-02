@@ -331,9 +331,9 @@ function queueSearchBanner() {
   if (!queueScope) return "";
   const { textOnly, worker, input } = queueScope;
   const label = textOnly ? "文字搜索" : worker ? "绑定执行机" : "执行机重名，请区分大小写";
-  const name = textOnly || !worker ? input : worker;
+  const name = textOnly || !worker ? esc(input.trim()) : workerLabel(worker);
   return `<div class="flex queueScope">
-    <span class=grow role=status>${label} · <strong>${esc(name)}</strong></span>
+    <span class=grow role=status>${label} · <strong>${name}</strong></span>
     <button id=queueSearchMode class=link onclick="toggleQueueSearch()">${textOnly ? "按绑定执行机筛选" : "按文字搜索"}</button>
   </div>`;
 }

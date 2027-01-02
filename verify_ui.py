@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
 import subprocess
 import sys
@@ -685,6 +686,70 @@ def dependency_alerts(browser, base, team, post, errors, parent, run):
     print("Dependency alerts passed: viewer, old scan, two direct tasks, pause, no writes")
 
 
+def exact_worker_batch(browser, base, team, post, errors):
+    plain = "worker:alpha"
+    spaced = plain + " "
+    first, second, reference = [
+        post("tasks", "owner", title=title, project=project, grade="S", eta=1)
+        for project, title in (("scope-a", "first"), ("scope-b", "second"), ("scope-ref", plain))
+    ]
+    for project, worker in (("scope-a", spaced), ("scope-b", plain)):
+        post("projects/save", "owner", name=project, worker=worker, paused=False, version=0)
+    before = post("queue", "owner")
+    page = browser.new_page()
+    page.set_default_timeout(7000)
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    writes = []
+    page.on("request", lambda req: writes.append(req.url) if req.method != "GET" else None)
+    page.goto(base)
+    page.fill("#auth input", team["owner"])
+    page.click("#auth button")
+    page.wait_for_function("!!state?.history_page")
+    page.evaluate("go(7)")
+    page.wait_for_function("!state.history_page")
+    page.locator('button[data-worker="worker:alpha "]').click()
+    search = page.locator("#search")
+    rows = page.locator("#body .row code")
+    mode = page.locator("#queueSearchMode")
+    batch = page.get_by_role("button", name="批量放弃")
+    assert search.input_value() == spaced
+    assert "worker:alpha␠" in page.locator(".queueScope").inner_text()
+    assert rows.all_text_contents() == [first]
+    page.evaluate("load(true)")
+    assert rows.all_text_contents() == [first]
+    mode.click()
+    assert rows.all_text_contents() == [reference]
+    mode.click()
+    assert rows.all_text_contents() == [first]
+    batch.click()
+    options = page.locator("#modal [name=dropItem]")
+    assert options.evaluate_all("els => els.map(el => el.value)") == [first]
+    options.check()
+    with page.expect_response(base + "/api/batch/preview") as preview:
+        page.get_by_role("button", name="核对清单").click()
+    assert [item["id"] for item in preview.value.json()["items"]] == [first]
+    page.locator("#confirmBatch").wait_for()
+    assert page.locator("#modal p").first.inner_text() == f"{first} · scope-a · first"
+    assert page.locator("#confirmBatch").is_disabled()
+    page.keyboard.press("Escape")
+    post("projects/save", "owner", name="scope-a", worker=None, paused=False, version=1)
+    page.evaluate("load(true)")
+    assert not rows.count() and not batch.count()
+    mode.click()
+    assert rows.all_text_contents() == [reference]
+    mode.click()
+    assert not rows.count() and not batch.count()
+    search.press("End")
+    search.press("Backspace")
+    assert search.input_value() == plain and rows.all_text_contents() == [second]
+    search.fill(" " + first.upper() + " ")
+    assert rows.all_text_contents() == [first]
+    assert writes == [base + "/api/batch/preview"], writes
+    assert post("queue", "owner") == before
+    page.close()
+    print("Exact worker passed: trailing space, refresh, text toggle, owner batch preview, unbind and edit")
+
+
 def check(base, team):
     def post(op, actor, **data):
         response = httpx.post(
@@ -982,6 +1047,7 @@ def check(base, team):
         unknown_decision(browser, base, team, post, errors)
         parallel_decision(browser, base, team, post, errors)
         dependency_alerts(browser, base, team, post, errors, fault_id, fault["run"])
+        exact_worker_batch(browser, base, team, post, errors)
         assert not errors, errors
         print(
             "Touch reorder, quota thresholds, freshness, weak review, decision age, reduced motion and Gantt lanes passed in Chromium emulation"
@@ -991,6 +1057,8 @@ def check(base, team):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as data, socket.socket() as sock:
+        identities = ["owner", "member", "viewer", "worker", "coordinator", "worker:alpha", "worker:alpha "]
+        (Path(data) / "team.json").write_text(json.dumps({key: secrets.token_urlsafe(32) for key in identities}))
         sock.bind(("127.0.0.1", 0))
         base = f"http://127.0.0.1:{sock.getsockname()[1]}"
         proc = subprocess.Popen(

@@ -62,3 +62,44 @@ def test_agent_queue_links_use_bindings_not_reported_projects():
     assert.match(ctx.agents(),/data-worker="worker:&quot;&lt;test&gt;"/);
     """
     subprocess.run(["node", "-e", script], cwd=Path(__file__).parent, check=True)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node required for offline rendering")
+def test_explicit_worker_survives_normalization_refresh_and_batch_preview():
+    script = r"""
+    const fs=require("node:fs"), vm=require("node:vm"), assert=require("node:assert/strict");
+    const search={value:""}, plain="worker:alpha", spaced=plain+" ";
+    const data={projects:[{name:"A",worker:spaced},{name:"B",worker:plain}],
+      tasks:[{id:"a",project:"A"},{id:"b",project:"B"},{id:"ref",project:"C",title:plain}]};
+    let picker;
+    const ctx=vm.createContext({data,sessionStorage:{},localStorage:{},show:html=>picker=html,
+      document:{querySelectorAll:()=>[],getElementById:id=>id==="search"?search:{},documentElement:{classList:{toggle(){}}}},
+      window:{scrollTo(){}},clearTimeout(){}});
+    vm.runInContext(fs.readFileSync("static/workspace.js","utf8"),ctx);
+    vm.runInContext("state=data; page=7; Q=data.tasks; owner=true; render=()=>{}",ctx);
+    function check(...expected) {
+      assert.deepEqual(data.tasks.filter(ctx.queueMatcher()).map(t=>t.id),expected);
+      ctx.chooseBatch();
+      assert.deepEqual([...picker.matchAll(/name=dropItem value="([^"]+)"/g)].map(m=>m[1]),expected);
+    }
+    ctx.go(1,spaced);
+    assert.equal(search.value,spaced);
+    check("a");
+    data.projects.reverse();
+    check("a");
+    ctx.toggleQueueSearch();
+    check("ref");
+    ctx.toggleQueueSearch();
+    check("a");
+    data.projects[1].worker=null;
+    check();
+    search.value=plain;
+    ctx.searchTasks({});
+    check("b");
+    search.value="  A  ";
+    ctx.searchTasks({});
+    check("a");
+    ctx.go(1,plain);
+    check("b");
+    """
+    subprocess.run(["node", "-e", script], cwd=Path(__file__).parent, check=True)

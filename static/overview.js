@@ -240,7 +240,7 @@ function agents() {
         const r = state.runs.find((r) => r.id === a.run);
         const t = state.tasks.find((t) => t.run === a.run && a.run);
         const status = `<span class="tag ${a.online ? "ok" : "warn"}"><i class=dot></i>${agentStatus(a)}</span>`;
-        const title = `<div class=row><span class=symbol>${icon(7)}</span><div class=grow><strong>${esc(a.name)}</strong>　${status} ${a.paused ? '<span class="tag warn">已暂停派发</span>' : ""}<br><small>${a.age === null ? "暂无有效执行机心跳" : "上次心跳距同步时 " + a.age + " 秒"} · ${a.projects.length ? "上报项目 " + esc(a.projects.join(" / ")) : "暂无项目上报"}</small></div>${owner ? `<button onclick="toggleAgent(${i})">${a.paused ? "恢复派发" : "暂停派发"}</button>` : ""}</div>`;
+        const title = `<div class=row><span class=symbol>${icon(7)}</span><div class=grow><strong>${workerLabel(a.name)}</strong>　${status} ${a.paused ? '<span class="tag warn">已暂停派发</span>' : ""}<br><small>${a.age === null ? "暂无有效执行机心跳" : "上次心跳距同步时 " + a.age + " 秒"} · ${a.projects.length ? "上报项目 " + esc(a.projects.join(" / ")) : "暂无项目上报"}</small></div>${owner ? `<button onclick="toggleAgent(${i})">${a.paused ? "恢复派发" : "暂停派发"}</button>` : ""}</div>`;
         const current = r
           ? `<div class=row><div class=grow><b>${esc(t?.title)}</b><br><small>${phaseName(r.phase)} · ${fmt(r.started)} 开始 · ${a.online ? "等待交卷" : "执行状态待核查"}</small></div><button onclick="details('${r.id}')">运行详情 ↗</button></div>`
           : "";

@@ -83,6 +83,8 @@ function turnRuns(direction) {
   window.scrollTo(0, 0);
 }
 function searchTasks(event) {
+  // Only an input edit leaves an explicit card selection, never a refresh.
+  if (page === 1 && queueScope?.fromCard) queueScope = null;
   if (page !== 4) return render();
   // Invalidate immediately, including the interval before the debounce fires.
   ++loadSerial;
@@ -330,7 +332,7 @@ function go(i, focusId = null, snapshot = null) {
   page = i;
   const worker = i === 1 ? focusId : null;
   $("search").value = worker || "";
-  queueScope = worker ? { input: worker, worker, textOnly: false } : null;
+  queueScope = worker ? { input: worker, worker, textOnly: false, fromCard: true } : null;
   render();
   if (page === 4 || page === 5 || state.run_page || state.audit_page ||
       (state.decision_page && !compactDecision) || (page === 0) !== !!state.history_page)
@@ -350,6 +352,10 @@ const phaseName = (p) =>
     done: "已完成",
     dropped: "已放弃",
   })[p] || esc(p);
+function workerLabel(name) {
+  return esc(name === name.trim() ? name : JSON.stringify(name).replaceAll(" ", "␠"));
+}
+
 let queueScope = null;
 function toggleQueueSearch() {
   if (!queueScope) return;
@@ -359,11 +365,13 @@ function toggleQueueSearch() {
 }
 
 function queueMatcher() {
-  const input = $("search").value.trim(), query = input.toLowerCase();
-  if (queueScope && queueScope.input !== input) queueScope = null;
-  if (!query) return () => true;
-  // A known ID wins even if the task has already left the queue.
-  const exact = state.tasks.find(t => String(t.id).toLowerCase() === query);
+  // A worker identity is opaque. Only manual searches normalize and resolve IDs.
+  const fromCard = queueScope?.fromCard;
+  const input = (fromCard ? queueScope.input : $("search").value).trim();
+  const query = input.toLowerCase();
+  if (!fromCard && queueScope && queueScope.input !== input) queueScope = null;
+  if (!fromCard && !query) return () => true;
+  const exact = !fromCard && state.tasks.find(t => String(t.id).toLowerCase() === query);
   if (exact) {
     queueScope = null;
     return t => t.id === exact.id;
