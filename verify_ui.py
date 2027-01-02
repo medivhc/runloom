@@ -1180,7 +1180,12 @@ def hidden_queue_moves(browser, base, team, post, errors):
     assert page.evaluate("key => sessionStorage.getItem(key)", marker) is None
     previous = order()
     held.clear()
-    page.route(endpoint, lambda route: held.append((route, route.fetch())), times=1)
+
+    def lose_reload_reply(route):
+        held.append(route.fetch().status)
+        route.abort()
+
+    page.route(endpoint, lose_reload_reply, times=1)
     row = page.locator("#body [draggable=true]").filter(has=page.locator("code", has_text=extra))
     with page.expect_request(endpoint):
         row.get_by_role("button", name="下移").tap()
@@ -1188,9 +1193,10 @@ def hidden_queue_moves(browser, base, team, post, errors):
     record = page.evaluate("key => JSON.parse(sessionStorage.getItem(key))", marker)
     assert record == {"actor": "owner", "before": previous,
                       "expected": previous[:-2] + [previous[-1], extra], "to": len(previous)-1}
-    route, reply = held[0]
-    assert reply.status == 200
-    route.abort()
+    # expect_request fires before the interception callback necessarily runs.
+    # Wait for the actual lost-response recovery, not a fixed sleep or list race.
+    status.get_by_text("当前队序与目标一致", exact=False).wait_for()
+    assert held == [200] and writes == [endpoint] * 5
     page.reload()
     page.wait_for_function("!!state?.history_page")
     page.evaluate("go(1)")
