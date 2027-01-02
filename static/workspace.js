@@ -426,8 +426,10 @@ function row(t, q = false) {
     !state.history_page && !state.run_page && !state.decision_page && !state.audit_page;
   const project = fullQueue && state.projects.find(p => p.name === t.project);
   const paused = project?.paused;
-  const worker = project?.worker && boundWorkerNotice(project.worker);
-  const workerLine = worker ? `<br><small>${worker.html}</small>` : "";
+  const worker = project?.worker && boundWorkerNotice(project);
+  const inspect = worker?.known
+    ? `<button class=link data-task-id="${esc(t.id)}" data-worker="${workerValue(project.worker)}" onclick="inspectQueueAgent(this.dataset)">核对执行机</button>` : "";
+  const workerLine = worker ? `<br><small>${worker.html}</small>${inspect}` : "";
   let upstream = "", problem = "", status = late ? "已超预估，需核查" : labels[t.status];
   if (waiting && fullQueue) {
     const source = parent ? `${esc(parent.project)} · ${esc(parent.title)}` : "未找到上游任务";
