@@ -32,7 +32,11 @@ function pendingPreview(d) {
   const registered = owner && d.guard?.actor ? ' <span class="tag warn">已登记</span>' : "";
   const action = d.run
     ? `<button onclick="details('${d.run}')">查看证据</button>`
-    : '<button onclick="go(3)">核查</button>';
+    : d.proposal
+      ? `<button onclick="inspectProposal('${esc(d.proposal.id)}')">核查</button>`
+      : d.goal
+        ? `<button onclick="inspectGoal('${esc(d.goal.id)}','${esc(d.goal.revision ?? "")}')">核查</button>`
+        : '<button onclick="go(3)">核查</button>';
   return `<div class=row><div class=grow><small>${context}</small>
     ${d.run ? "<div><strong>" + esc(item?.title) + "</strong></div>" : ""}
     <div>${esc(d.reason)}</div>${age}${registered}</div>${action}</div>`;

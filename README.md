@@ -60,13 +60,42 @@ python worker.py worker.json
 
 停止执行机前先等在途工作结束。服务端 SQLite 为单一正本，停服后备份 data/，执行机另备份 runs/ 及仓库。若断网或执行机失联，先核查模型服务会话、工作树和阶段报告。确认已停止后，在运行详情撤销旧凭证，再到决策中心批准重跑。重跑沿用工作树，先人工检查未提交改动。手动撤销前核对当前凭证，心跳超时后系统会自动回收。避免多个进程共用一个 worker 身份。
 
+## 项目权限、独立评审与数据脱敏
+
+### 项目级权限
+
+未配置项目角色时保持原有单团队语义：全局 `owner`/`member`/`viewer` 令牌覆盖所有项目。负责人可调用 `POST /api/access/save`，请求体 `{"actor":"member:02","project":"alpha","role":"member"}`（`role` 为 `owner`、`member`、`viewer` 或 `null` 回收单项目授权）为成员/只读身份分配项目角色。首次分配后该身份进入受限状态（`scoped_identities`），即使回收全部项目也不会恢复全局可见；全局 `owner` 与执行机/协调者/采集器身份不受限。`state` 响应中全局负责人可看到 `project_access` 列表。受限后 `state`、`queue`、`run-history`、`runs/{id}`、`audit` 只返回授权项目的数据，任务创建、目标提交/审批/重新规划、提案、知识反馈与决策审批按项目角色校验，跨项目审批与不匹配 `run`/`project` 一律拒绝。离线复验：`python -m pytest -q test_project_access.py test_independent_review.py`。
+
+### 独立评审与审批范围校验
+
+`team.json` 会被自动补一个独立的 `reviewer` 身份令牌（也由 `init_team.py` 生成）。负责人调用 `POST /api/reviews/policy` 传 `{"project":"alpha","required":true}` 可为项目开启独立评审门禁；外部评审者用 `reviewer` 令牌调用 `POST /api/reviews/submit` 提交 `run`、`phase`、`verdict`（`PASS`/`PARTIAL`/`FAIL`/`CHANGES_REQUESTED`/`BLOCKED`）、`report`、`model`，服务端存摘要并只接受当前运行阶段的评审，运行详情 `runs/{id}` 返回 `reviews` 历史。开启门禁后，批准决策（`drop` 除外）要求该运行当前阶段存在 `PASS` 或 `PARTIAL` 独立评审记录。决策解析只接受该运行最新的未决决策，`run` 或 `project` 与账本不一致、过期决策或版本冲突返回 409；跨项目审批由项目角色校验拒绝。离线复验：`python -m pytest -q test_independent_review.py test_decision_guards.py`。
+
+### 敏感数据过滤与隔离
+
+`redaction.py` 对 Bearer 凭据、`oc_sk_`/`sk-`/GitHub 令牌、`token=`/`password=`、私钥块、URL 内凭据、邮箱与手机号统一替换为脱敏标记。执行机在把提示写给磁盘/模型前、解析模型报告后以及 `BLOCKED` 兜底报告落盘前脱敏；服务端对 `result` 报告、审计详情与来源摘要再次脱敏。报告和独立评审正文仍按原有 `viewer-access` 开关控制只读用户读取；适配器环境只透传 `HOME`、`PATH`、`LANG`、`CODEX_HOME`，Git 子进程也剔除 Go 凭据变量。离线复验：`python -m pytest -q test_redaction.py test_worker_binding.py test_report_delivery.py`。
+
+### 历史迁移
+
+`migrate_history.py` 接受 `{"desensitized":true,"projects":[...],"tasks":[...],"runs":[...],"evidence":[...]}` 脱敏样本与只读 SQLite 副本：确定性映射任务/运行编号，核验副本数量、任务/运行/证据时间范围、项目与运行引用关系及各阶段报告摘要，输出 `source_digest` 与映射清单；导入必须显式 `--apply --target 新库 --approve <source_digest>` 且目标表必须为空。示例：
+
+```sh
+python migrate_history.py --source export.json --replica old.db --manifest manifest.json
+python migrate_history.py --source export.json --replica old.db --target migrated.db --approve <source_digest> --apply
+```
+
+离线复验：`python -m pytest -q test_migrate_history.py`。
+
+### TLS 与发布基线
+
+`compose.yaml` 仅绑定 `127.0.0.1:8080`、只读根文件系统、丢弃全部能力并启用 `no-new-privileges`；跨主机访问使用 `deploy/Caddyfile.example` 的可信内网 TLS 反向代理，不要直接暴露 8080。`verify_release_baseline.py` 离线校验回环绑定、只读/降权、TLS 示例、单实例派发门禁、回滚脚本与 24/72 小时耐久观测文档；发布切换、回滚和持续观测步骤仍以 `RELEASE.md` 为准。
+
 ## 验证与边界
 
 test_system.py 使用临时 Git 仓库、脚本执行器与 API 测试客户端覆盖 S/L 阶段、依赖跳过、手工排序、同步隔离、并发领取、越权、重复提交、异构门禁和恢复。报告内容为测试数据。浏览器冒烟检查覆盖登录、创建表单和五个视图。
 
-未验收真实模型、独立外部评审、多主机故障注入或生产安全性。执行机本地已提供适配器命令白名单、高风险参数拦截与继承的资源限额（见「受控命令执行」及 `test_command_policy.py`），但模型 CLI 在自身沙箱内执行的命令仍依赖 CLI 沙箱与宿主隔离，不能视为全部受控执行。禁止接入生产凭据。已提供分道甘特图、开放项计数和额度预警。仍需单独验证独立裁判、后台会话监测及完整流程优化。协调者可建议等级，由负责人批准。上线前应补充项目权限、受控命令执行、敏感数据过滤与隔离、审批范围校验及独立评审。
+OpenCode Go 默认规划已用真实免费模型做过端到端连通性验证（`smoke_go.py` 与 `verify_planner.py`）；Codex 路由仍以离线替身测试为主。项目级权限、受控命令执行（执行机本地）、统一脱敏、审批范围校验、独立评审记录与门禁、发布基线示例均已提供实现与离线测试（`test_project_access.py`、`test_command_policy.py`、`test_redaction.py`、`test_independent_review.py`、`test_migrate_history.py`、`test_release_baseline.py`），可复现运行 `python -m pytest -q`。仍待现场验收：真实 Codex 路由、真实外部独立评审模型与完整流程、多主机故障注入与备份恢复演练、真实生产 TLS/切换/回滚与连续 24/72 小时观测；独立裁判与后台会话监测仍需单独验证。执行机命令白名单不解析模型 CLI 在自身沙箱内执行的命令，仍依赖 CLI 沙箱与宿主隔离。禁止接入生产凭据。协调者可建议等级，由负责人批准。
 
-历史迁移计划为先从旧系统导出脱敏样本，建立项目、任务、Run 和证据映射，再用只读副本核对数量、时间与引用后导入。现有 ingest 仅保存来源快照，不能替代历史导入。
+历史迁移工具 `migrate_history.py` 支持脱敏样本、映射、只读副本核对与批准导入（`test_migrate_history.py`）；现有 ingest 仅保存来源快照，不能替代历史导入。
 
 ## OpenCode v2 免费模型连通性测试
 
@@ -103,7 +132,7 @@ python3 verify_linux.py
 
 ## 工作总览与界面验证
 
-首页区分任务状态与最近采集的 Web 测试快照，显示对应提交和采集时间。快照不会随页面同步自动重跑。项目中心按项目汇总任务。队列与运行记录支持按任务标题、项目和运行编号搜索，运行详情可展开每个阶段的报告。右上角切换深浅模式，偏好保存在本机。
+总览的待办核查入口按目标或提案编号与目标版本精确定位到对应记录；目标离开待办阶段、版本变化或记录不在当前列表时要求刷新后重新核对。首页区分任务状态与最近采集的 Web 测试快照，显示对应提交和采集时间。快照不会随页面同步自动重跑。项目中心按项目汇总任务。队列与运行记录支持按任务标题、项目和运行编号搜索，运行详情可展开每个阶段的报告。右上角切换深浅模式，偏好保存在本机。
 
 决策中心可按运行、目标、提案筛选。搜索支持项目、标题、原因和编号，忽略大小写与首尾空格。同步时保留当前条件，清除筛选可以返回完整列表。从运行详情点击「前往决策中心」只显示当时那条待办。若其他负责人已处理，页面会提示该项已离开待处理列表。点击「全部待办」后再选择其他条目。运行的最近报告和核查提示仅供参考，请先查看证据。目标未记录进入待办的时间，界面会单独标明创建时间。
 

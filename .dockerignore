@@ -7,6 +7,9 @@
 !go_review.py
 !adapter_io.py
 !command_policy.py
+!project_access.py
+!redaction.py
+!independent_review.py
 !ledger.py
 !monitoring.py
 !web_policy.py
@@ -31,5 +34,4 @@
 
 !review_scorecard.py
 
-!product_model.py
 !product_model.py
