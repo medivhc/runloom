@@ -4,7 +4,6 @@ import hashlib
 from fastapi import HTTPException
 
 import delivery
-import project_access
 import redaction
 
 VERDICTS = {"PASS", "PARTIAL", "FAIL", "CHANGES_REQUESTED", "BLOCKED"}
